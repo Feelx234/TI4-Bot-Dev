@@ -41,8 +41,10 @@ fn main() {
     }
     let us = t0.elapsed().as_secs_f64() * 1e6 / (reps * recs.len()).max(1) as f64;
     println!(
-        "{} records ({:.1} options each), {reps} reps: {us:.1} us per record (checksum {sink:.3})",
+        "{} records ({:.1} options each), {reps} reps, simd {}, d {}: {us:.1} us per record (checksum {sink:.3})",
         recs.len(),
-        opts as f64 / recs.len().max(1) as f64
+        opts as f64 / recs.len().max(1) as f64,
+        ti4_mcts_net::simd(),
+        net.cfg.d
     );
 }
