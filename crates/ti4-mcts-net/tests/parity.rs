@@ -21,6 +21,9 @@ fn check(dir: &Path) -> (usize, f32) {
     let (mut at, mut worst) = (0usize, 0f32);
     for (i, e) in recs.iter().enumerate() {
         let out = net.forward(e, &mut s);
+        let value = net.forward_value(e, &mut s);
+        assert_eq!((&value.win, &value.vp), (&out.win, &out.vp), "the value-only pass gives the same value");
+        assert!(value.logits.is_empty());
         for k in 0..seats {
             worst = worst.max((out.win[k] - win.f[i * seats + k]).abs());
             worst = worst.max((out.vp[k] - vp.f[i * seats + k]).abs());

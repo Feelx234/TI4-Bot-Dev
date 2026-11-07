@@ -162,12 +162,19 @@ def evaluate(net: Net, held: list[Shard], batch: int, prior: dict[int, float]) -
 
 def train_stream(paths: list[str], out: Path, epochs: int = 3, batch: int = 256, lr: float = 1e-3, weight_decay: float = 1e-4, seed: int = 0,
                  cfg: Config | None = None, pool: int = 6, held_every: int = 20, held_max: int = 8, value_per_game: float = 10.0,
-                 max_minutes: float | None = None, max_train_shards: int | None = None, fixtures: int = 200, log=print) -> dict:
+                 max_minutes: float | None = None, max_train_shards: int | None = None, fixtures: int = 200, log=print,
+                 held_shards: list[str] | None = None) -> dict:
+    """`held_shards` (shard directories) replaces the every-`held_every`-th split: those are held out, every other shard trains."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     out.mkdir(parents=True, exist_ok=True)
     all_shards = find_shards(paths)
-    train_paths, held_paths = split_shards(all_shards, held_every, held_max)
+    if held_shards:
+        held_paths = [Path(p) for p in held_shards]
+        names = {p.resolve() for p in held_paths}
+        train_paths = [s for s in all_shards if s.resolve() not in names]
+    else:
+        train_paths, held_paths = split_shards(all_shards, held_every, held_max)
     if max_train_shards:
         train_paths = train_paths[:max_train_shards]
     held = [load(p, value_per_game) for p in held_paths]
@@ -182,7 +189,7 @@ def train_stream(paths: list[str], out: Path, epochs: int = 3, batch: int = 256,
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps_total, pct_start=0.03)
     meta = {"train_shards": len(train_paths), "held_shards": [str(p) for p in held_paths], "held_records": sum(len(s) for s in held),
             "parameters": parameter_count(net), "kind_weights": dict(zip(TREE_KINDS, kw.round(3).tolist())), "faction_prior": prior,
-            "value_per_game": value_per_game, "epochs": epochs, "batch": batch, "lr": lr}
+            "value_per_game": value_per_game, "epochs": epochs, "batch": batch, "lr": lr, "config": net.cfg.to_dict()}
     log(json.dumps(meta))
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     started = time.time()
@@ -231,3 +238,13 @@ def train_stream(paths: list[str], out: Path, epochs: int = 3, batch: int = 256,
             break
     manifest = write_fixtures(net, held[0] if held else first, out / "fixtures", n=fixtures, seed=seed)
     return {"history": history, "fixtures": manifest, "parameters": parameter_count(net), "meta": meta}
+
+
+def evaluate_saved(model_path: str | Path, held_shards: list[str], prior_shard: str | Path, value_per_game: float = 10.0) -> dict:
+    """The held-out report of a saved `model.pt` on `held_shards` (the faction prior from `prior_shard`): to compare two runs on
+    one held-out set."""
+    state = torch.load(model_path, map_location="cpu", weights_only=False)
+    held = [load(Path(p), value_per_game) for p in held_shards]
+    net = Net(held[0].schema, Config(**state["config"]))
+    net.load_state_dict(state["state"])
+    return evaluate(net, held, 512, faction_prior([load(Path(prior_shard), value_per_game)]))

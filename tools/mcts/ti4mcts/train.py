@@ -147,8 +147,21 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--held-max", type=int, default=8)
     ap.add_argument("--value-per-game", type=float, default=10.0)
     ap.add_argument("--max-train-shards", type=int, default=None)
+    ap.add_argument("--held-shards", nargs="*", default=None, help="--stream: these shard directories are the held-out set (instead of every --held-every-th)")
+    ap.add_argument("--eval-model", default=None, help="only report MODEL.pt on --held-shards (faction prior from the first --shards shard) into OUT/eval.json")
+    for name, default in Config().to_dict().items():
+        ap.add_argument("--" + name.replace("_", "-"), type=int, default=default, help=f"model width (default {default})")
     args = ap.parse_args(argv)
     torch.set_num_threads(args.threads)
+    cfg = Config(**{k: getattr(args, k) for k in Config().to_dict()})
+    if args.eval_model:
+        from .stream import evaluate_saved, find_shards
+
+        rep = evaluate_saved(args.eval_model, args.held_shards, find_shards(args.shards)[0], args.value_per_game)
+        Path(args.out).mkdir(parents=True, exist_ok=True)
+        (Path(args.out) / "eval.json").write_text(json.dumps(rep, indent=1))
+        print(json.dumps(rep))
+        return
     out = Path(args.out)
     paths = list(args.shards)
     if args.synthetic:
@@ -160,10 +173,10 @@ def main(argv: list[str] | None = None) -> None:
 
         result = train_stream(paths, out, epochs=args.epochs, batch=args.batch, lr=args.lr, seed=args.seed, pool=args.pool, held_every=args.held_every,
                               held_max=args.held_max, value_per_game=args.value_per_game, max_minutes=args.max_minutes,
-                              max_train_shards=args.max_train_shards, fixtures=args.fixtures)
+                              max_train_shards=args.max_train_shards, fixtures=args.fixtures, cfg=cfg, held_shards=args.held_shards)
         print(json.dumps({"parameters": result["parameters"], "final": result["history"][-1] if result["history"] else None}))
         return
-    result = train(paths, out, epochs=args.epochs, batch=args.batch, lr=args.lr, seed=args.seed, fixtures=args.fixtures, max_minutes=args.max_minutes)
+    result = train(paths, out, epochs=args.epochs, batch=args.batch, lr=args.lr, seed=args.seed, fixtures=args.fixtures, max_minutes=args.max_minutes, cfg=cfg)
     print(json.dumps({"parameters": result["parameters"], "final": result["history"][-1] if result["history"] else None}))
 
 

@@ -85,15 +85,26 @@ fn exp_shifted(x: &mut [f32], max: f32) -> f32 {
     const LN2_HI: f32 = 0.693_145_75;
     const LN2_LO: f32 = 1.428_606_8e-6;
     const ROUND: f32 = 12_582_912.0; // 1.5 * 2^23: adding and subtracting it rounds to an integer.
+    // Selects and integer bit operations only (no `f32::max`, no saturating `as` casts): every step vectorises.
     for v in x.iter_mut() {
-        let z = (*v - max).max(-87.0);
-        let k = (z * LOG2E + ROUND) - ROUND;
+        let z = *v - max;
+        let z = if z < -87.0 { -87.0 } else { z };
+        let kr = z * LOG2E + ROUND;
+        let k = kr - ROUND;
+        // The integer `k` is in the low mantissa bits of `kr` (|k| < 2^22).
+        let ki = kr.to_bits().wrapping_sub(ROUND.to_bits());
         let r = (z - k * LN2_HI) - k * LN2_LO;
         // exp(r) on |r| <= ln2/2: Taylor to degree 6.
         let p = 1.0 + r * (1.0 + r * (0.5 + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0 + r * (1.0 / 720.0))))));
-        let scale = f32::from_bits(((k as i32 + 127) as u32) << 23);
+        let scale = f32::from_bits(ki.wrapping_add(127) << 23);
         *v = p * scale;
     }
+    sum(x)
+}
+
+/// The sum of `x` in eight lanes (vectorises; a plain `iter().sum()` of floats is a sequential chain).
+#[inline(always)]
+fn sum(x: &[f32]) -> f32 {
     let mut acc = [0.0f32; 8];
     let full = x.len() / 8 * 8;
     for c in x[..full].chunks_exact(8) {
@@ -104,17 +115,21 @@ fn exp_shifted(x: &mut [f32], max: f32) -> f32 {
     acc.iter().sum::<f32>() + x[full..].iter().sum::<f32>()
 }
 
-/// `y += inv * sum_j p[j] * v[j]` (`v` is `[t][dh]`, `y` is `[dh]`).
-#[inline(never)]
-fn weighted_rows(y: &mut [f32], p: &[f32], inv: f32, v: &[f32]) {
-    let dh = y.len();
-    for (j, pj) in p.iter().enumerate() {
-        let a = pj * inv;
-        let row = &v[j * dh..(j + 1) * dh];
-        for c in 0..dh {
-            y[c] += a * row[c];
+/// The maximum of `x` (finite inputs) in eight lanes; `f32::MIN` when empty.
+#[inline(always)]
+fn max_of(x: &[f32]) -> f32 {
+    let mut acc = [f32::MIN; 8];
+    let full = x.len() / 8 * 8;
+    for c in x[..full].chunks_exact(8) {
+        for l in 0..8 {
+            acc[l] = if c[l] > acc[l] { c[l] } else { acc[l] };
         }
     }
+    let mut m = f32::MIN;
+    for v in acc.iter().chain(x[full..].iter()) {
+        m = if *v > m { *v } else { m };
+    }
+    m
 }
 
 #[inline(always)]
@@ -162,68 +177,202 @@ impl Linear {
         }
     }
 
-    /// Every row of `x` (`rows x n_in`) into `y` (`rows x n_out`, resized): a register-blocked product, tiles of four rows by
-    /// eight outputs accumulated over the whole input (the accumulators stay in registers; the outer-product form was bound
-    /// by the loads and stores of `y`).
-    fn rows(&self, x: &[f32], rows: usize, y: &mut Vec<f32>) {
-        let (ni, no) = (self.n_in, self.n_out);
-        y.clear();
-        y.resize(rows * no, 0.0);
-        let full_r = rows / 4 * 4;
-        let full_o = no / TILE * TILE;
-        for r in (0..full_r).step_by(4) {
-            let xs = &x[r * ni..(r + 4) * ni];
-            for o in (0..full_o).step_by(TILE) {
-                let acc = tile(xs, ni, &self.wt, no, o);
-                for (k, row) in acc.iter().enumerate() {
-                    let at = (r + k) * no + o;
-                    for l in 0..TILE {
-                        y[at + l] = row[l] + self.b[o + l];
-                    }
-                }
-            }
-            for k in 0..4 {
-                for o in full_o..no {
-                    let mut v = self.b[o];
-                    for i in 0..ni {
-                        v += xs[k * ni + i] * self.wt[i * no + o];
-                    }
-                    y[(r + k) * no + o] = v;
-                }
+    /// Every row of `x` (`rows x n_in`) into `y` (`rows x n_out`, resized): `y = b + x W^T` through [`gemm`].
+    fn rows(&self, x: &[f32], rows: usize, y: &mut Vec<f32>, buf: &mut GemmBuf) {
+        y.resize(rows * self.n_out, 0.0);
+        gemm(Mat { a: x, stride: self.n_in }, rows, self.n_in, Mat { a: &self.wt, stride: self.n_out }, self.n_out, y, self.n_out, Some(&self.b), buf);
+    }
+}
+
+/// Output columns per register tile of [`gemm`]: two vectors of the widest unit this build targets (AVX: 8 lanes, else SSE2: 4).
+#[cfg(target_feature = "avx")]
+pub const TILE: usize = 16;
+#[cfg(not(target_feature = "avx"))]
+pub const TILE: usize = 8;
+/// Rows per register tile of [`gemm`]: `2 * ROWS` vector accumulators (12 of the 16 vector registers).
+const ROWS: usize = 6;
+/// [`gemm`] packs the input rows of a tile when the product has at least this many column blocks.
+const PACK_MIN_BLOCKS: usize = 3;
+
+/// The vector extensions this build of the forward pass uses: `tools/mcts/build_bins.sh` builds the search and evaluation
+/// binaries with `-C target-cpu=x86-64-v3` ("avx2+fma"); every other build (production, wasm, plain `cargo`) is "baseline".
+#[must_use]
+pub const fn simd() -> &'static str {
+    if cfg!(all(target_feature = "fma", target_feature = "avx2")) {
+        "avx2+fma"
+    } else if cfg!(target_feature = "avx") {
+        "avx"
+    } else {
+        "baseline"
+    }
+}
+
+/// `a * b + c`, fused when the build targets FMA (one rounding); without FMA `mul_add` is a slow library call, so not used.
+#[inline(always)]
+fn fmadd(a: f32, b: f32, c: f32) -> f32 {
+    #[cfg(target_feature = "fma")]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(target_feature = "fma"))]
+    {
+        a * b + c
+    }
+}
+
+/// A row-major matrix view: row `r` starts at `a[r * stride]`.
+#[derive(Clone, Copy)]
+struct Mat<'a> {
+    a: &'a [f32],
+    stride: usize,
+}
+
+/// `y[r * ys + o] = bias[o] + sum_i x[r][i] * w[i][o]` for `r < rows`, `o < no`, `i < ni` (no `bias`: 0).
+///
+/// Register tiles of [`ROWS`] rows by [`TILE`] columns accumulate over the whole `ni` in registers, then the bias is added and
+/// the tile stored. The `ROWS` input rows of a tile are first packed column-major (`[ni][ROWS]`, one contiguous load per step);
+/// a last partial column block is copied once into a zero-padded `[ni][TILE]` block so that every tile is full width; the last
+/// rows run through a one-row tile. The slices are cut once per tile so that the inner loops carry no bounds checks (no
+/// `unsafe`).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn gemm(x: Mat<'_>, rows: usize, ni: usize, w: Mat<'_>, no: usize, y: &mut [f32], ys: usize, bias: Option<&[f32]>, buf: &mut GemmBuf) {
+    let full_o = no / TILE * TILE;
+    let part = no - full_o;
+    if part > 0 {
+        buf.pad.clear();
+        buf.pad.resize(ni * TILE, 0.0);
+        for i in 0..ni {
+            buf.pad[i * TILE..i * TILE + part].copy_from_slice(&w.a[i * w.stride + full_o..i * w.stride + no]);
+        }
+    }
+    let mut r = 0;
+    // Few column blocks (the attention products): packing would cost as much as the product, so the rows are read in place.
+    let packed = full_o / TILE + usize::from(part > 0) >= PACK_MIN_BLOCKS;
+    while !packed && r + ROWS <= rows {
+        let xr: [&[f32]; ROWS] = std::array::from_fn(|k| &x.a[(r + k) * x.stride..(r + k) * x.stride + ni]);
+        let mut o = 0;
+        while o < full_o {
+            let acc = tile_direct(&xr, &w.a[o..], w.stride);
+            store(&acc, y, r, ys, o, TILE, bias);
+            o += TILE;
+        }
+        if part > 0 {
+            let acc = tile_direct(&xr, &buf.pad, TILE);
+            store(&acc, y, r, ys, full_o, part, bias);
+        }
+        r += ROWS;
+    }
+    while r + ROWS <= rows {
+        buf.pack.resize(ni * ROWS, 0.0);
+        let xr: [&[f32]; ROWS] = std::array::from_fn(|k| &x.a[(r + k) * x.stride..(r + k) * x.stride + ni]);
+        for (i, p) in buf.pack.chunks_exact_mut(ROWS).enumerate() {
+            for k in 0..ROWS {
+                p[k] = xr[k][i];
             }
         }
-        for r in full_r..rows {
-            self.row(&x[r * ni..(r + 1) * ni], &mut y[r * no..(r + 1) * no]);
+        let mut o = 0;
+        while o < full_o {
+            let acc = tile_packed(&buf.pack, ni, &w.a[o..], w.stride);
+            store(&acc, y, r, ys, o, TILE, bias);
+            o += TILE;
+        }
+        if part > 0 {
+            let acc = tile_packed(&buf.pack, ni, &buf.pad, TILE);
+            store(&acc, y, r, ys, full_o, part, bias);
+        }
+        r += ROWS;
+    }
+    while r < rows {
+        let xr = &x.a[r * x.stride..r * x.stride + ni];
+        let mut o = 0;
+        while o < full_o {
+            let acc = tile_one(xr, &w.a[o..], w.stride);
+            store(&acc, y, r, ys, o, TILE, bias);
+            o += TILE;
+        }
+        if part > 0 {
+            let acc = tile_one(xr, &buf.pad, TILE);
+            store(&acc, y, r, ys, full_o, part, bias);
+        }
+        r += 1;
+    }
+}
+
+/// Buffers of [`gemm`].
+#[derive(Debug, Default, Clone)]
+struct GemmBuf {
+    pad: Vec<f32>,
+    pack: Vec<f32>,
+}
+
+#[inline(always)]
+fn store<const R: usize>(acc: &[[f32; TILE]; R], y: &mut [f32], r: usize, ys: usize, o: usize, width: usize, bias: Option<&[f32]>) {
+    for (k, row) in acc.iter().enumerate() {
+        let out = &mut y[(r + k) * ys + o..(r + k) * ys + o + width];
+        match bias {
+            Some(b) => {
+                let b = &b[o..o + width];
+                for l in 0..width {
+                    out[l] = row[l] + b[l];
+                }
+            }
+            None => out.copy_from_slice(&row[..width]),
         }
     }
 }
 
-/// Output columns per tile of [`Linear::rows`].
-const TILE: usize = 8;
-
-/// `acc[k][l] = sum_i xs[k * ni + i] * wt[i * no + o + l]` for four rows `k` and [`TILE`] columns `l`.
-#[inline(never)]
-fn tile(xs: &[f32], ni: usize, wt: &[f32], no: usize, o: usize) -> [[f32; TILE]; 4] {
-    let (mut c0, mut c1, mut c2, mut c3) = ([0.0f32; TILE], [0.0f32; TILE], [0.0f32; TILE], [0.0f32; TILE]);
-    let (x0, x1, x2, x3) = (&xs[..ni], &xs[ni..2 * ni], &xs[2 * ni..3 * ni], &xs[3 * ni..4 * ni]);
-    let wt = &wt[o..];
+/// `acc[k][l] = sum_i pack[i * ROWS + k] * w[i * ws + l]` for [`ROWS`] rows `k` and [`TILE`] columns `l` (`ni` steps).
+#[inline(always)]
+fn tile_packed(pack: &[f32], ni: usize, w: &[f32], ws: usize) -> [[f32; TILE]; ROWS] {
+    let mut acc = [[0.0f32; TILE]; ROWS];
+    debug_assert!(ni == 0 || w.len() >= (ni - 1) * ws + TILE);
     for i in 0..ni {
-        let w = &wt[i * no..i * no + TILE];
-        let (a0, a1, a2, a3) = (x0[i], x1[i], x2[i], x3[i]);
-        for l in 0..TILE {
-            c0[l] += a0 * w[l];
-        }
-        for l in 0..TILE {
-            c1[l] += a1 * w[l];
-        }
-        for l in 0..TILE {
-            c2[l] += a2 * w[l];
-        }
-        for l in 0..TILE {
-            c3[l] += a3 * w[l];
+        let (Some(Ok(a)), Some(Ok(wr))) =
+            (pack.get(i * ROWS..i * ROWS + ROWS).map(<&[f32; ROWS]>::try_from), w.get(i * ws..i * ws + TILE).map(<&[f32; TILE]>::try_from))
+        else {
+            break;
+        };
+        for k in 0..ROWS {
+            let c = &mut acc[k];
+            for l in 0..TILE {
+                c[l] = fmadd(a[k], wr[l], c[l]);
+            }
         }
     }
-    [c0, c1, c2, c3]
+    acc
+}
+
+/// [`tile_packed`] reading the [`ROWS`] input rows in place (`xr[k][i]`).
+#[inline(always)]
+fn tile_direct(xr: &[&[f32]; ROWS], w: &[f32], ws: usize) -> [[f32; TILE]; ROWS] {
+    let mut acc = [[0.0f32; TILE]; ROWS];
+    let ni = xr[0].len();
+    for i in 0..ni {
+        let Some(Ok(wr)) = w.get(i * ws..i * ws + TILE).map(<&[f32; TILE]>::try_from) else { break };
+        for k in 0..ROWS {
+            let a = xr[k][i];
+            let c = &mut acc[k];
+            for l in 0..TILE {
+                c[l] = fmadd(a, wr[l], c[l]);
+            }
+        }
+    }
+    acc
+}
+
+/// One row of [`tile_packed`]: `acc[0][l] = sum_i x[i] * w[i * ws + l]`.
+#[inline(always)]
+fn tile_one(x: &[f32], w: &[f32], ws: usize) -> [[f32; TILE]; 1] {
+    let mut c = [0.0f32; TILE];
+    debug_assert!(x.is_empty() || w.len() >= (x.len() - 1) * ws + TILE);
+    for (i, a) in x.iter().enumerate() {
+        let Some(Ok(wr)) = w.get(i * ws..i * ws + TILE).map(<&[f32; TILE]>::try_from) else { break };
+        for l in 0..TILE {
+            c[l] = fmadd(*a, wr[l], c[l]);
+        }
+    }
+    [c]
 }
 
 #[derive(Debug, Clone)]
@@ -235,17 +384,27 @@ struct Norm {
 impl Norm {
     #[inline]
     fn row(&self, x: &[f32], y: &mut [f32]) {
-        let n = x.len() as f32;
-        let mu = x.iter().sum::<f32>() / n;
-        let var = x.iter().map(|v| (v - mu) * (v - mu)).sum::<f32>() / n;
+        let n = x.len();
+        let (y, g, b) = (&mut y[..n], &self.g[..n], &self.b[..n]);
+        let mu = sum(x) / n as f32;
+        for i in 0..n {
+            y[i] = x[i] - mu;
+        }
+        let mut acc = [0.0f32; 8];
+        let full = n / 8 * 8;
+        for c in y[..full].chunks_exact(8) {
+            for l in 0..8 {
+                acc[l] += c[l] * c[l];
+            }
+        }
+        let var = (acc.iter().sum::<f32>() + y[full..].iter().map(|v| v * v).sum::<f32>()) / n as f32;
         let inv = 1.0 / (var + EPS).sqrt();
-        for i in 0..x.len() {
-            y[i] = (x[i] - mu) * inv * self.g[i] + self.b[i];
+        for i in 0..n {
+            y[i] = y[i] * inv * g[i] + b[i];
         }
     }
 
     fn rows(&self, x: &[f32], rows: usize, d: usize, y: &mut Vec<f32>) {
-        y.clear();
         y.resize(rows * d, 0.0);
         for r in 0..rows {
             self.row(&x[r * d..(r + 1) * d], &mut y[r * d..(r + 1) * d]);
@@ -275,7 +434,7 @@ pub struct Scratch {
     f: Vec<f32>,
     att: Vec<f32>,
     kt: Vec<f32>,
-    vh: Vec<f32>,
+    gb: GemmBuf,
     tokens: Vec<f32>,
     valid: Vec<bool>,
     sys_slot: Vec<usize>,
@@ -297,31 +456,26 @@ impl Block {
         let dh = d / heads;
         let scale = 1.0 / (dh as f32).sqrt();
         self.ln1.rows(x, t, d, &mut s.n);
-        self.qkv.rows(&s.n, t, &mut s.qkv);
-        s.y.clear();
+        self.qkv.rows(&s.n, t, &mut s.qkv, &mut s.gb);
         s.y.resize(t * d, 0.0);
-        s.att.resize(t, 0.0);
+        s.att.resize(t * t, 0.0);
         let w3 = 3 * d;
         s.kt.resize(dh * t, 0.0);
-        s.vh.resize(t * dh, 0.0);
         for h in 0..heads {
             let (qo, ko, vo) = (h * dh, d + h * dh, 2 * d + h * dh);
-            // The keys transposed (`[dh][t]`) and the values (`[t][dh]`) of this head, contiguous.
+            // The keys of this head transposed (`[dh][t]`), the scale folded in.
             for j in 0..t {
+                let k = &s.qkv[j * w3 + ko..j * w3 + ko + dh];
                 for c in 0..dh {
-                    s.kt[c * t + j] = s.qkv[j * w3 + ko + c];
-                    s.vh[j * dh + c] = s.qkv[j * w3 + vo + c];
+                    s.kt[c * t + j] = k[c] * scale;
                 }
             }
+            // The scores of every query at once: `att = Q_h K_h^T / sqrt(dh)` (`[t][t]`).
+            gemm(Mat { a: &s.qkv[qo..], stride: w3 }, t, dh, Mat { a: &s.kt, stride: t }, t, &mut s.att, t, None, &mut s.gb);
             for i in 0..t {
-                let att = &mut s.att[..t];
-                if bias.is_empty() {
-                    att.fill(0.0);
-                } else {
-                    att.copy_from_slice(&bias[(h * t + i) * t..(h * t + i + 1) * t]);
-                }
-                for c in 0..dh {
-                    axpy(att, s.qkv[i * w3 + qo + c] * scale, &s.kt[c * t..(c + 1) * t]);
+                let att = &mut s.att[i * t..(i + 1) * t];
+                if !bias.is_empty() {
+                    add(att, &bias[(h * t + i) * t..(h * t + i + 1) * t]);
                 }
                 if !key_valid.is_empty() {
                     for j in 0..t {
@@ -330,21 +484,23 @@ impl Block {
                         }
                     }
                 }
-                let max = att.iter().copied().fold(f32::MIN, f32::max);
-                let sum = exp_shifted(att, max);
-                let inv = 1.0 / sum;
-                let yrow = &mut s.y[i * d + qo..i * d + qo + dh];
-                weighted_rows(yrow, att, inv, &s.vh[..t * dh]);
+                let max = max_of(att);
+                let inv = 1.0 / exp_shifted(att, max);
+                for v in att.iter_mut() {
+                    *v *= inv;
+                }
             }
+            // `y_h = P V_h`, the values read in place from `qkv` (rows of stride `3d`), written into the head's columns of `y`.
+            gemm(Mat { a: &s.att, stride: t }, t, t, Mat { a: &s.qkv[vo..], stride: w3 }, dh, &mut s.y[qo..], d, None, &mut s.gb);
         }
-        self.out.rows(&s.y, t, &mut s.o);
+        self.out.rows(&s.y, t, &mut s.o, &mut s.gb);
         add(x, &s.o);
         self.ln2.rows(x, t, d, &mut s.n);
-        self.ff1.rows(&s.n, t, &mut s.f);
+        self.ff1.rows(&s.n, t, &mut s.f, &mut s.gb);
         for v in &mut s.f {
             *v = v.max(0.0);
         }
-        self.ff2.rows(&s.f, t, &mut s.o);
+        self.ff2.rows(&s.f, t, &mut s.o, &mut s.gb);
         add(x, &s.o);
     }
 }
@@ -565,6 +721,17 @@ impl Net {
     /// The forward pass of one record.
     #[must_use]
     pub fn forward(&self, e: &Encoded, s: &mut Scratch) -> Out {
+        self.run(e, s, true)
+    }
+
+    /// The value heads only (`logits` empty): for a leaf whose policy is not needed. It saves only the policy head (a few per
+    /// cent): the value reads the pooled mean of every token after the last block, so the whole trunk still runs.
+    #[must_use]
+    pub fn forward_value(&self, e: &Encoded, s: &mut Scratch) -> Out {
+        self.run(e, s, false)
+    }
+
+    fn run(&self, e: &Encoded, s: &mut Scratch, policy: bool) -> Out {
         let (c, dm) = (&self.cfg, &self.dims);
         let d = c.d;
         // 1. System tokens (filled slots only).
@@ -589,20 +756,29 @@ impl Net {
         let mut bias = std::mem::take(&mut s.bias);
         bias.clear();
         bias.resize(c.heads * ns * ns, 0.0);
+        // Head 0's slice first holds the 0/1 adjacency; every head is then `adj_bias[h] * adj + self_bias[h] * eye`.
+        let (adj, rest) = bias.split_at_mut(ns * ns);
         for (i, si) in s.sys_slot.iter().enumerate() {
+            let row = &e.adj[si * ab..(si + 1) * ab];
             for (j, sj) in s.sys_slot.iter().enumerate() {
-                let adj = (e.adj[si * ab + sj / 8] >> (sj % 8)) & 1 == 1;
-                for h in 0..c.heads {
-                    let mut v = 0.0;
-                    if adj {
-                        v += self.adj_bias[h];
-                    }
-                    if i == j {
-                        v += self.self_bias[h];
-                    }
-                    bias[(h * ns + i) * ns + j] = v;
-                }
+                adj[i * ns + j] = f32::from((row[sj / 8] >> (sj % 8)) & 1);
             }
+        }
+        for (h, dst) in rest.chunks_exact_mut((ns * ns).max(1)).enumerate() {
+            let (ab_h, sb_h) = (self.adj_bias[h + 1], self.self_bias[h + 1]);
+            for k in 0..ns * ns {
+                dst[k] = adj[k] * ab_h;
+            }
+            for i in 0..ns {
+                dst[i * ns + i] += sb_h;
+            }
+        }
+        // Head 0 last: it scales its own 0/1 values in place.
+        for v in adj.iter_mut() {
+            *v *= self.adj_bias[0];
+        }
+        for i in 0..ns {
+            adj[i * ns + i] += self.self_bias[0];
         }
         for blk in &self.sys_blocks {
             blk.forward(&mut x, ns, d, c.heads, &bias, &[], s);
@@ -699,7 +875,7 @@ impl Net {
         let mut vp = vec![0.0; dm.seats];
         self.v_vp.row(&hv, &mut vp);
         // 4. The policy head.
-        let k = e.mask.len();
+        let k = if policy { e.mask.len() } else { 0 };
         let mut base = vec![0.0; hh];
         self.p1_h.row(&h, &mut base);
         s.proj_sys.clear();
