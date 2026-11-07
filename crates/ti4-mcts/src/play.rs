@@ -115,6 +115,7 @@ pub fn play_game(seed: u64, mcts: &[u8], cfg: &Config, eval: &EvalSpec, limits: 
         counts.full += a.counts.full;
         counts.forced += a.counts.forced;
         counts.delegated += a.counts.delegated;
+        counts.undetermined += a.counts.undetermined;
     }
     Ok(GameReport { seed, mcts: mcts.to_vec(), outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, stats, counts, secs, records })
 }

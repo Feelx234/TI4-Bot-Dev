@@ -22,7 +22,7 @@ use ti4_engine_search::Position;
 use ti4_engine_search::advance::default_tree;
 use ti4_engine_search::agent::{Answer, Applied, Decision, RuleBotAgent, SeatAgent};
 use ti4_engine_search::chance::{SearchRng, hits};
-use ti4_mcts_features::kind::tree_kind_of;
+use ti4_mcts_features::kind::{TreeKind, tree_kind_of};
 
 use crate::canon::{MoveKey, after_pick, candidates, is_move};
 use crate::eval::Evaluator;
@@ -68,6 +68,8 @@ pub struct Counts {
     /// Searched (full ones among them).
     pub searched: u64,
     pub full: u64,
+    /// Searches whose determinised root asked another question than the game (run on the real position instead).
+    pub undetermined: u64,
 }
 
 /// The search seat.
@@ -87,6 +89,8 @@ pub struct MctsAgent {
     pub recorder: Option<crate::selfplay::Recorder>,
     /// The last search's result.
     pub last: Option<SearchResult>,
+    /// The first failed expansions' messages (at most 4; diagnostics).
+    pub error_samples: Vec<String>,
     tree: Option<Tree>,
     cursor: Option<NodeId>,
     last_move: Option<(u8, MoveKey)>,
@@ -106,6 +110,7 @@ impl MctsAgent {
             records: Vec::new(),
             recorder: None,
             last: None,
+            error_samples: Vec::new(),
             tree: None,
             cursor: None,
             last_move: None,
@@ -158,6 +163,21 @@ impl MctsAgent {
         let full = crate::gumbel::uniform(&mut rng) < self.cfg.full_fraction;
         let budget = self.cfg.budget(kind, full);
         let mut root_pos = self.determinizer.root(pos, choice.actor, &mut rng);
+        // A determinised scoring question can refuse an option the game takes (seen at about 2 searches per self-play game: the
+        // relabelled stop refuses a public or own secret objective the question lists; a C8 gap, docs/L8_RESUME.md): check the
+        // candidates' picks there.
+        let refused = matches!(kind, TreeKind::Score | TreeKind::Imperial)
+            && cands.iter().any(|c| choice.pick(*c).is_none_or(|p| root_pos.fork_search().answer(p).is_err()));
+        if refused || root_pos.choice() != Some(choice) {
+            // The determinised copy asks another question (seen: the options of a scoring question; a C8 gap): this search runs on
+            // the real position instead (counted; the first ones are kept as samples).
+            self.counts.undetermined += 1;
+            if self.error_samples.len() < 4 {
+                let other = root_pos.choice().map(|c| c.opts.as_slice().len());
+                self.error_samples.push(format!("decision {decisions} seat {actor}: the determinised root asks another question or refuses a candidate ({kind:?}, {} options, determinised {other:?}, refused {refused})", choice.opts.as_slice().len()));
+            }
+            root_pos = pos.fork_search();
+        }
         root_pos.trim_ledger();
         let mut stats = Stats::default();
         let tree = match self.reusable(pos, choice, &cands, lm) {
@@ -176,6 +196,11 @@ impl MctsAgent {
         let mut s = Searcher::new(&self.cfg, self.eval.as_mut(), tree);
         s.stats = stats;
         let result = s.run(budget, &mut rng, full)?;
+        if let Some(e) = s.first_error.take()
+            && self.error_samples.len() < 4
+        {
+            self.error_samples.push(format!("decision {decisions} seat {actor}: {e}"));
+        }
         let tree = s.tree;
         self.stats.add(&result.stats);
         self.counts.searched += 1;

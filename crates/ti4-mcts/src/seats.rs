@@ -121,6 +121,8 @@ impl SeatSpec {
 pub struct SeatReport {
     pub counts: Counts,
     pub stats: Stats,
+    /// The first failed expansions' messages.
+    pub error_samples: Vec<String>,
 }
 
 /// A game with seat specs.
@@ -181,6 +183,7 @@ pub fn play_table(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<
         if let Some(r) = seats.get_mut(usize::from(seat)) {
             r.counts = a.counts;
             r.stats = a.stats;
+            r.error_samples = std::mem::take(&mut a.error_samples);
         }
         if let Some(rec) = a.recorder.take() {
             recorders.push((seat, rec));

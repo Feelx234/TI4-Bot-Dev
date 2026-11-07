@@ -13,6 +13,7 @@
 //! * Value targets: TD(`--lambda`) over the seat's next root values, ending in the outcome (`z`); the outcome itself as `zo`; the final
 //!   points as `vp` (aux). Shards in the L1 format (`ti4-mcts-features::shard`), one per worker per `--per-shard` games, named
 //!   `s<first seed>-w<worker>`; games with an engine error are dropped.
+//! * `--peek`: perfect-information roots (diagnostics only; the default determinises every root).
 //! * `--max-secs`: stop starting games after that many seconds (the loop's time box); `DIR/summary.json` at the end.
 
 use std::path::{Path, PathBuf};
@@ -77,6 +78,8 @@ struct Totals {
     full: u64,
     game_secs: f64,
     shards: Vec<String>,
+    search_error_samples: Vec<String>,
+    undetermined: u64,
 }
 
 struct Opts {
@@ -156,6 +159,12 @@ fn worker(id: usize, o: &Opts, next: &AtomicU64, end: u64, out: &Path, tot: &Mut
             t.stats.add(&r.stats);
             t.searches += r.counts.searched;
             t.full += r.counts.full;
+            t.undetermined += r.counts.undetermined;
+            for e in &r.error_samples {
+                if t.search_error_samples.len() < 10 {
+                    t.search_error_samples.push(format!("seed {seed}: {e}"));
+                }
+            }
         }
         drop(t);
         let mut recs = 0usize;
@@ -209,7 +218,7 @@ fn main() {
         ..Config::default()
     };
     let o = Opts {
-        spec: MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(net), peek: false },
+        spec: MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(net), peek: args.iter().any(|a| a == "--peek") },
         generation: num("--gen", 0.0) as u32,
         mix: num("--mix", 0.2),
         lambda: num("--lambda", 0.95) as f32,
@@ -243,13 +252,13 @@ fn main() {
         "errors": t.errors.len(), "error_samples": t.errors.iter().take(10).collect::<Vec<_>>(),
         "records": t.records, "records_per_game": t.records as f64 / ok, "td_target_l1_gap_to_outcome": if t.records > 0 { t.td_gap / t.records as f64 } else { 0.0 },
         "config": {"sims_full": cfg.sims_full, "sims_fast": cfg.sims_fast, "full_fraction": cfg.full_fraction, "gumbel_scale": cfg.gumbel_scale,
-                   "mix": o.mix, "lambda": o.lambda, "max_rounds": o.limits.max_rounds, "workers": workers, "determinised": true},
+                   "mix": o.mix, "lambda": o.lambda, "max_rounds": o.limits.max_rounds, "workers": workers, "determinised": !o.spec.peek},
         "mixed_tables": t.mixed_tables, "mcts_share_in_mixed": share(t.mcts_wins_mixed, t.mcts_seats_mixed), "mcts_seats_in_mixed": t.mcts_seats_mixed,
         "rule_share_in_mixed": share(t.rule_wins_mixed, t.rule_seats_mixed), "rule_seats_in_mixed": t.rule_seats_mixed,
         "wins_by_faction": t.wins_by_faction, "rounds": t.rounds.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
         "searches": t.searches, "full_searches": t.full, "sims": t.stats.sims, "sims_per_s_per_worker": t.stats.sims_per_s(),
         "eval_ms_per_sim": t.stats.eval_ns as f64 / 1e6 / t.stats.sims.max(1) as f64, "engine_ms_per_sim": t.stats.engine_ns as f64 / 1e6 / t.stats.sims.max(1) as f64,
-        "search_errors": t.stats.errors, "mean_game_secs": t.game_secs / ok, "wall_secs": started.elapsed().as_secs_f64(), "shards": t.shards,
+        "undetermined_roots": t.undetermined, "search_errors": t.stats.errors, "search_error_samples": t.search_error_samples, "mean_game_secs": t.game_secs / ok, "wall_secs": started.elapsed().as_secs_f64(), "shards": t.shards,
     });
     let text = serde_json::to_string_pretty(&summary).unwrap_or_default();
     if let Err(e) = std::fs::write(out.join("summary.json"), &text) {

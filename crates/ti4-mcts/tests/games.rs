@@ -180,6 +180,64 @@ fn self_play_tables_record_full_searches_into_shards() {
     }
 }
 
+/// Regression (lane L8): a determinised root can refuse a scoring option the game takes (a C8 gap: the relabelled stop of a scoring
+/// question refuses a listed objective; it depends on the draw). Over the scoring questions of rule-bot games the refusal is found, and
+/// the agent's search at those questions never fails an expansion (before the fallback the refused option was a dead root edge: the
+/// search could not score it); its own refusing draws fall back to the real position and are counted.
+#[test]
+fn a_determinised_root_that_refuses_a_scoring_option_falls_back_to_the_real_position() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use ti4_engine_core::choice::Choice;
+    use ti4_engine_search::agent::{Decision, RuleBotAgent, SeatAgent};
+    use ti4_engine_search::chance::SearchRng;
+    use ti4_engine_search::driver::play;
+    use ti4_engine_search::{Position, determinize};
+    use ti4_mcts::MctsAgent;
+    use ti4_mcts_features::kind::{TreeKind, tree_kind_of};
+
+    #[derive(Default)]
+    struct Tally {
+        scoring: u64,
+        refused: u64,
+        searched_errors: u64,
+        fallbacks: u64,
+    }
+    struct Probe(RuleBotAgent, Rc<RefCell<Tally>>);
+    impl SeatAgent for Probe {
+        fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+            if tree_kind_of(choice) == Some(TreeKind::Score) && ti4_engine_search::advance::default_tree(pos, choice) {
+                let root = determinize(pos, choice.actor, &mut SearchRng::at(pos.decisions() as u64, &[0x4c38]));
+                let cands = ti4_mcts::canon::candidates(pos, choice, None);
+                let refused = cands.iter().any(|c| choice.pick(*c).is_none_or(|p| root.fork_search().answer(p).is_err()));
+                let mut t = self.1.borrow_mut();
+                t.scoring += 1;
+                if refused && cands.len() > 1 {
+                    t.refused += 1;
+                    let mut agent = MctsAgent::new(Config { sims_full: 8, sims_fast: 8, ..Config::default() }, EvalSpec::RulePrior.build());
+                    agent.search(pos, choice, cands, None)?;
+                    t.searched_errors += agent.stats.errors;
+                    t.fallbacks += agent.counts.undetermined;
+                }
+            }
+            self.0.decide(pos, choice)
+        }
+    }
+    let tally = Rc::new(RefCell::new(Tally::default()));
+    for seed in 7000..7006u64 {
+        let mut pos = start(&mcts_spec(seed)).unwrap();
+        let mut agents: Vec<Box<dyn SeatAgent>> = (0..4).map(|_| Box::new(Probe(RuleBotAgent::seeing(), Rc::clone(&tally))) as Box<dyn SeatAgent>).collect();
+        let ended = play(&mut pos, &mut agents, Limits::default(), false, |_, _| {});
+        assert_eq!(ended.error, None, "seed {seed}");
+    }
+    let t = tally.borrow();
+    eprintln!("scoring questions {}, refused by the determinised root {}", t.scoring, t.refused);
+    assert!(t.refused > 0, "no refusal found in {} scoring questions (the C8 gap may be fixed: drop the fallback?)", t.scoring);
+    assert_eq!(t.searched_errors, 0, "a search on a refusing root failed an expansion");
+    // The refusal depends on the draw (the agent determinises with its own stream): most of these roots refuse again and fall back.
+    assert!(t.fallbacks >= 1 && t.fallbacks <= t.refused, "fallbacks {} of {} refusing positions", t.fallbacks, t.refused);
+}
+
 /// Seat specs parse with their defaults (no Gumbel noise at evaluation, determinised roots) and refuse unknown keys.
 #[test]
 fn seat_specs_parse() {

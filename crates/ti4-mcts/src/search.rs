@@ -235,6 +235,8 @@ pub struct Searcher<'a> {
     pub tree: Tree,
     pub rules: Rules,
     pub stats: Stats,
+    /// The first failed expansion's message (diagnostics: `Stats::errors` counts them).
+    pub first_error: Option<String>,
 }
 
 /// The root of a fresh tree at `pos` (a search copy), with its candidates (2+), evaluated.
@@ -321,7 +323,7 @@ impl<'a> Searcher<'a> {
     #[must_use]
     pub fn new(cfg: &'a Config, eval: &'a mut dyn Evaluator, tree: Tree) -> Self {
         let rules = Rules { max_answers: cfg.max_segment, ..Rules::default() };
-        Self { cfg, eval, tree, rules, stats: Stats::default() }
+        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None }
     }
 
     /// Fork `parent`, answer the edge, play on to the next halt (a tree question with 2+ candidates, a hit-node request, the end).
@@ -600,7 +602,15 @@ impl<'a> Searcher<'a> {
                         None => cur = id,
                     }
                 }
-                Err(_) => {
+                Err(e) => {
+                    if self.first_error.is_none() {
+                        let node = self.tree.node(cur);
+                        let at = match (&node.body, edge) {
+                            (Body::Decision(d), Edge::Pick(s)) => format!("{:?} pick {:?}", tree_kind_of(&d.choice), d.picks.get(s)),
+                            _ => "a chance class".to_owned(),
+                        };
+                        self.first_error = Some(format!("{e} (depth {}, {at})", path.len() - 1));
+                    }
                     self.kill(cur, edge);
                     return Sim::Dropped;
                 }
