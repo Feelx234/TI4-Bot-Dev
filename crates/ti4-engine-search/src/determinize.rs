@@ -16,6 +16,12 @@
 //! with each other. A permutation of the pool applied to the true arrangement is a uniform draw of the arrangements: the result tells
 //! nothing about the true order (the tests check it).
 //!
+//! The draw is conditioned on the stop's question: a copy whose core, asked again, would put another question than the stop's is drawn
+//! again (at most [`MAX_REDRAWS`] times; [`Report::redraws`], [`Report::inconsistent`]). The question can depend on hidden cards: a
+//! scoring window skips every seat with nothing to score, so the seats before the asked one hold no scoreable secret. A plain relabelling
+//! can deal them one; that copy's core asks that seat first and refuses every option of the stop's question (lane L8's "refused scoring
+//! option", about 2 searches per self-play game before the fix). Rejection keeps the draw uniform among the consistent arrangements.
+//!
 //! Kept as they are (never in a pool): the seat's own hand and secrets, everything public (revealed, scored, laws, discards), the cards
 //! other seats showed this seat (`CardsReveal` marks with this seat as the viewer), and, conservatively, every card named anywhere in the
 //! state's open windows, scratch, trade, agenda and reserve slices or in the stop's question (a card a window holds or a question names:
@@ -32,7 +38,7 @@ use std::fmt::Write as _;
 use ti4_engine_core::Seat;
 use ti4_engine_core::choice::Choice;
 use ti4_engine_core::containers::Deck;
-use ti4_engine_core::generated::{Agenda, PublicObjective, SecretObjective};
+use ti4_engine_core::generated::{Agenda, Explore, PublicObjective, Relic, SecretObjective};
 use ti4_engine_core::keys::MarkKey;
 use ti4_engine_core::query::objectives::stage_of;
 use ti4_engine_core::seen::Seen;
@@ -54,6 +60,10 @@ pub struct Report {
     /// Cards of a pool kept in place because an open window, the scratch, a trade, the stop's question or a known Politics placement names
     /// them.
     pub pinned: usize,
+    /// How many draws were rejected because the copy's core would put another question than the stop's (see [`determinize_report`]).
+    pub redraws: usize,
+    /// Every draw up to [`MAX_REDRAWS`] was rejected: the copy returned (the last draw) puts another question than the stop's.
+    pub inconsistent: bool,
 }
 
 /// A copy of `pos` with every card `seat` has not seen drawn anew from `rng` (see the module doc), in [`crate::Mode::Search`] (a
@@ -67,7 +77,11 @@ pub fn determinize(pos: &Position, seat: Seat, rng: &mut SearchRng) -> Position 
 /// [`determinize`] with its [`Report`].
 #[must_use]
 pub fn determinize_report(pos: &Position, seat: Seat, rng: &mut SearchRng) -> (Position, Report) {
-    let mut out = pos.fork_search();
+    determinize_drawn(pos, seat, rng, true)
+}
+
+/// [`determinize_report`]; `consistent` false skips the check of the copy's question (the draw before lane L8's fix: tests only).
+pub(crate) fn determinize_drawn(pos: &Position, seat: Seat, rng: &mut SearchRng, consistent: bool) -> (Position, Report) {
     let mut report = Report::default();
     let states = pos.card_states();
     let text = mentioned(&states, pos.stop_choice(), seat);
@@ -115,12 +129,48 @@ pub fn determinize_report(pos: &Position, seat: Seat, rng: &mut SearchRng) -> (P
     report.relics = relics.len();
     report.explores = explores.iter().map(Vec::len).sum();
 
-    // One permutation per class, drawn in this order.
-    let secrets = Relabel::draw(secrets, rng);
-    let objectives = objectives.map(|pool| Relabel::draw(pool, rng));
-    let agendas = Relabel::draw(agendas, rng);
-    let relics = Relabel::draw(relics, rng);
-    let explores: Vec<_> = explores.into_iter().map(|pool| Relabel::draw(pool, rng)).collect();
+    // The question the stop puts can depend on hidden cards (a scoring window skips every seat with nothing to score, its secrets
+    // included: the seats it skipped have no scoreable secret). A draw whose core would put another question is not consistent with
+    // what the seat saw: it is drawn again (rejection: the accepted draw is uniform among the consistent ones). Only when the real
+    // position itself asks its stop again (else there is nothing to compare).
+    let check = consistent && pos.asks_its_stop() == Some(true);
+    let mut attempt = 0;
+    loop {
+        let mut copy = pos.fork_search();
+        draw(&mut copy, seat, rng, &secrets, &objectives, &agendas, &relics, &explores);
+        report.redraws = attempt;
+        if !check || copy.asks_its_stop() == Some(true) {
+            return (copy, report);
+        }
+        if attempt == MAX_REDRAWS {
+            report.inconsistent = true;
+            return (copy, report);
+        }
+        attempt += 1;
+    }
+}
+
+/// How often [`determinize_report`] draws again a copy whose core would put another question than the stop's (then the last draw is
+/// returned, flagged [`Report::inconsistent`]).
+pub const MAX_REDRAWS: usize = 32;
+
+/// One draw: a permutation per class's pool (in this order) applied to every card state of `out`.
+#[allow(clippy::too_many_arguments, reason = "the pools of the classes, in their fixed order")]
+fn draw(
+    out: &mut Position,
+    seat: Seat,
+    rng: &mut SearchRng,
+    secrets: &[SecretObjective],
+    objectives: &[Vec<PublicObjective>; 2],
+    agendas: &[Agenda],
+    relics: &[Relic],
+    explores: &[Vec<Explore>],
+) {
+    let secrets = Relabel::draw(secrets.to_vec(), rng);
+    let objectives = [Relabel::draw(objectives[0].clone(), rng), Relabel::draw(objectives[1].clone(), rng)];
+    let agendas = Relabel::draw(agendas.to_vec(), rng);
+    let relics = Relabel::draw(relics.to_vec(), rng);
+    let explores: Vec<_> = explores.iter().map(|pool| Relabel::draw(pool.clone(), rng)).collect();
 
     out.rewrite_card_states(&mut |s: &mut CoreState| {
         secrets.deck(&mut s.decks.secret);
@@ -144,7 +194,6 @@ pub fn determinize_report(pos: &Position, seat: Seat, rng: &mut SearchRng) -> (P
             r.deck(deck);
         }
     });
-    (out, report)
 }
 
 /// A permutation of one class's unseen pool: `of(pool[i]) = image[i]`, the identity on every other card.

@@ -163,9 +163,9 @@ impl MctsAgent {
         let full = crate::gumbel::uniform(&mut rng) < self.cfg.full_fraction;
         let budget = self.cfg.budget(kind, full);
         let mut root_pos = self.determinizer.root(pos, choice.actor, &mut rng);
-        // A determinised scoring question can refuse an option the game takes (seen at about 2 searches per self-play game: the
-        // relabelled stop refuses a public or own secret objective the question lists; a C8 gap, docs/L8_RESUME.md): check the
-        // candidates' picks there.
+        // A safety net: a determinised scoring question once refused options the game takes (about 2 searches per self-play game:
+        // the redealt secrets made a seat the status window had skipped scoreable). Fixed in `determinize` (the draw is conditioned on
+        // the stop's question, docs/L8_2_RESUME.md); still checked here on the candidates' picks and counted (`Counts::undetermined`).
         let refused = matches!(kind, TreeKind::Score | TreeKind::Imperial)
             && cands.iter().any(|c| choice.pick(*c).is_none_or(|p| root_pos.fork_search().answer(p).is_err()));
         if refused || root_pos.choice() != Some(choice) {

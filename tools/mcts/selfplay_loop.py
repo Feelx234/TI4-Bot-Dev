@@ -10,11 +10,12 @@ Generation 0 is the initial (imitation) net: benchmarked against the rule bot fi
 2. **train** (`ti4mcts.selfplay_train`): net_{k} = the best net trained on the last `--window` generations' shards mixed with the
    imitation data (`--imit-frac`); `gen<k>/net/weights.t4w`;
 3. **gate** (`mcts_eval --mode gate`): the candidate at two seats against the best at the other two, swapped, all 24 seatings over
-   the seeds, SPRT 0.5 vs 0.55 with an early stop, at most `--gate-seeds` seeds. Promoted on H1, or when undecided at the cap with a
-   share of at least 0.5 (the point estimate; recorded as `undecided-kept-better`); otherwise the best stays;
+   the seeds, SPRT 0.5 vs 0.55 with an early stop, at most `--gate-seeds` seeds (150: 300 games);
 4. **benchmark** (`mcts_eval` bench, fixed seeds `--bench-first`.. for every generation, the all-rule-bot baselines cached): the
    candidate at each of the four places against three rule bots (win share with Wilson 95 %, paired Δ win share and Δ VP, per
-   faction), evaluation settings `--eval-sims`, no Gumbel noise.
+   faction), evaluation settings `--eval-sims`, no Gumbel noise;
+5. **decision** (`decide`): H1 promotes, H0 rejects; undecided, the candidate is promoted iff its bench beats the best net's bench on the
+   same seeds and places (paired Δ win share > 0): `undecided-bench-better` / `undecided-bench-kept`.
 
 Resumable: every finished step leaves its JSON (`summary.json`, `train.json`, `gate.json`, `bench.json`) and `state.json`; a restart skips
 finished steps and redoes an unfinished one. Old generations' shards beyond the window are pruned (their `summary.json` stays). Every
@@ -158,17 +159,23 @@ class Loop:
         gate = self.gate(k, gdir, cand)
         share = gate["win_share"]["share"]
         verdict = gate["sprt"]["verdict"]
-        promote = verdict == "H1" or (verdict == "continue" and share >= 0.5)
         g["gate"] = {"share": share, "wilson95": gate["win_share"]["wilson95"], "games": gate["agent_games"], "verdict": verdict,
                      "decided_after": gate["sprt"]["decided_after"], "llr": gate["sprt"]["llr"], "by_faction": gate.get("by_faction", {}),
-                     "decision": "promoted" if verdict == "H1" else ("undecided-kept-better" if promote else "rejected"), "seconds": gate.get("seconds")}
-        if promote and g.get("promoted") is None:
-            self.state["best"] = cand
-            self.state["best_gen"] = k
-        g["promoted"] = promote
+                     "seconds": gate.get("seconds")}
         self.save()
         self.report()
+        # The candidate's bench comes before the decision: an undecided gate is settled by it (see `decide`).
         g["bench"] = self.slim(self.bench(cand, gdir / "bench.json"))
+        if g.get("promoted") is None:
+            best_bench = self.root / f"gen{self.state['best_gen']}" / "bench.json"
+            vs_best = paired_delta(agent_games(gdir / "bench.json"), agent_games(best_bench))
+            decision = decide(verdict, vs_best)
+            g["vs_best"] = {**vs_best, "best_gen": self.state["best_gen"]}
+            g["gate"]["decision"] = decision
+            g["promoted"] = decision in ("promoted", "undecided-bench-better")
+            if g["promoted"]:
+                self.state["best"] = cand
+                self.state["best_gen"] = k
         g["best_after"] = self.state["best"]
         g["seconds"] = g.get("seconds", 0) + now() - t0
         self.save()
@@ -222,9 +229,24 @@ class Loop:
 
     def report(self) -> None:
         rep = {"state": self.state, "curve": [{"gen": r["gen"], "win_share": r["win_share"], "paired": r.get("paired"), "mean_vp": r.get("mean_vp"), "vs_gen0": r.get("vs_gen0"),
-                                               "promoted": r.get("promoted")} for r in self.curve()]}
+                                               "promoted": r.get("promoted"), "gate": r.get("gate"), "by_faction": r.get("by_faction")} for r in self.curve()]}
         (self.root / "report.json").write_text(json.dumps(rep, indent=1))
         (self.root / "report.html").write_text(page(self.state, self.curve()))
+
+
+def decide(verdict: str, vs_best: dict) -> str:
+    """The promotion rule (docs/L8_2_RESUME.md). The gate's SPRT (candidate vs best head to head, 0.5 vs 0.55) decides when it can: H1
+    promotes, H0 rejects. Undecided at the cap (most gates: a true 52 % needs thousands of games), the rule-bot bench decides: the
+    candidate is promoted iff its win share against three rule bots beats the best net's on the very same seeds and places (paired
+    difference of the two benches > 0, point estimate). Why this and not the gate's point estimate: the bench is the target (strength
+    against the rule bot), its paired difference over 384 pairs is less noisy (about ±6 pts) than an undecided 300-game gate share (±5.7
+    pts around a share that the SPRT already called indistinguishable), and both nets' benches are on disk (no extra games). Between nets
+    within the noise either choice costs little; the H0 branch still blocks a clearly worse head-to-head net. Ties keep the best."""
+    if verdict == "H1":
+        return "promoted"
+    if verdict == "H0":
+        return "rejected"
+    return "undecided-bench-better" if vs_best.get("pairs", 0) > 0 and vs_best["delta_win_share"] > 0 else "undecided-bench-kept"
 
 
 def pct(x: float) -> str:
@@ -301,10 +323,12 @@ def page(state: dict, rows: list[dict]) -> str:
         tr = (g.get("train") or {}).get("after", {})
         v0 = x.get("vs_gen0")
         vs0_txt = f"{100 * v0['delta_win_share']:+.1f} ± {100 * v0['delta_win_share_ci95']:.1f}" if v0 else "&ndash;"
-        gate_txt = f"{pct(gate['share'])} over {int(gate['games'])} games, {html.escape(gate['decision'])}" if gate else "&ndash;"
+        vb = g.get("vs_best")
+        vsb_txt = f"{100 * vb['delta_win_share']:+.1f} ± {100 * vb['delta_win_share_ci95']:.1f} (gen {vb['best_gen']})" if vb else "&ndash;"
+        gate_txt = f"{pct(gate['share'])} over {int(gate['games'])} games, {html.escape(gate.get('decision', 'pending'))}" if gate else "&ndash;"
         trs.append(f"<tr><td>{html.escape(x['label'])}</td><td>{pct(ws['share'])} {report_page.bar(ws['share'], 0.25)}</td>"
                    f"<td>{pct(ws['wilson95'][0])} to {pct(ws['wilson95'][1])}</td><td>{100 * p.get('delta_win_share', 0):+.1f} ± {100 * p.get('delta_win_share_ci95', 0):.1f}</td>"
-                   f"<td>{p.get('delta_vp', 0):+.2f} ± {p.get('delta_vp_ci95', 0):.2f}</td><td>{vs0_txt}</td><td>{x.get('mean_vp', 0):.2f}</td><td>{int(ws['games'])}</td>"
+                   f"<td>{p.get('delta_vp', 0):+.2f} ± {p.get('delta_vp_ci95', 0):.2f}</td><td>{vs0_txt}</td><td>{vsb_txt}</td><td>{x.get('mean_vp', 0):.2f}</td><td>{int(ws['games'])}</td>"
                    f"<td>{gate_txt}</td><td>{sp.get('games', '&ndash;')}</td><td>{tr.get('imitation_top1', 0) and pct(tr['imitation_top1']) or '&ndash;'}</td></tr>")
     fac_rows = []
     for x in rows:
@@ -323,12 +347,13 @@ def page(state: dict, rows: list[dict]) -> str:
 <p>Twilight Imperium 4p Learn-to-play (Sol, Letnev, Xxcha, Jol-Nar). Each generation's net searches (Gumbel MCTS, {html.escape(str(cfg.get('eval_sims')))}
 simulations full/fast, no root noise, determinised roots) at one seat against three rule bots; every seed is played with the agent at each of the four
 places and paired with the all-rule-bot game of the same seed. Self-play {html.escape(str(cfg.get('sp_sims')))} simulations, Gumbel scale
-{cfg.get('sp_gumbel')}; gating against the best net, SPRT 0.5 vs 0.55. Loop {status}; best net: generation {state.get('best_gen')}.</p></header>
+{cfg.get('sp_gumbel')}; gating against the best net, SPRT 0.5 vs 0.55 over at most {2 * int(cfg.get('gate_seeds') or 0)} games; an undecided gate is settled
+by the paired bench difference against the best net (same seeds and places). Loop {status}; best net: generation {state.get('best_gen')}.</p></header>
 <section><h2>Win share against three rule bots</h2><div class="chart">{chart(rows)}</div>
 <p>Dots: win share of the agent seat (ties split; games stopped by the round cap go to the most points). Bars: Wilson 95 % intervals. The
 dashed line is the share each of four equal players gets.</p></section>
 <section><h2>Generations</h2><div class="wrap"><table><tr><th>Net</th><th>Win share</th><th>Wilson 95 %</th><th>Paired Δ pts</th><th>Paired Δ VP</th><th>Δ pts vs gen 0</th>
-<th>Mean VP</th><th>Games</th><th>Gate (cand. share)</th><th>Self-play games</th><th>Imitation top-1</th></tr>{''.join(trs)}</table></div></section>
+<th>Δ pts vs best (decides an undecided gate)</th><th>Mean VP</th><th>Games</th><th>Gate (cand. share)</th><th>Self-play games</th><th>Imitation top-1</th></tr>{''.join(trs)}</table></div></section>
 <section><h2>By faction of the agent seat</h2><div class="wrap"><table><tr><th>Net</th>{''.join(f'<th>{html.escape(f)}</th>' for f in facs)}</tr>{''.join(fac_rows)}</table></div></section>
 {latest}
 </main>"""
@@ -360,7 +385,7 @@ def main() -> None:
     ap.add_argument("--eval-sims", default="64/16")
     ap.add_argument("--bench-seeds", type=int, default=96)
     ap.add_argument("--bench-first", type=int, default=900_000)
-    ap.add_argument("--gate-seeds", type=int, default=48)
+    ap.add_argument("--gate-seeds", type=int, default=150)
     ap.add_argument("--gate-first", type=int, default=800_000)
     ap.add_argument("--report-only", action="store_true", help="rewrite report.json / report.html from the state and stop")
     a = ap.parse_args()

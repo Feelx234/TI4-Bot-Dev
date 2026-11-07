@@ -41,7 +41,7 @@ mod c8_tests;
 #[cfg(test)]
 mod tests;
 
-pub use determinize::{determinize, seen_digest};
+pub use determinize::{determinize, determinize_report, seen_digest};
 pub use position::{Node, Position, SearchError};
 pub use table::{MCTS_FACTIONS, Table, lobby_spec, mcts_spec, quick_spec, start};
 pub use ti4_engine_chance::Mode;

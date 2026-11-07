@@ -180,40 +180,44 @@ fn self_play_tables_record_full_searches_into_shards() {
     }
 }
 
-/// Regression (lane L8): a determinised root can refuse a scoring option the game takes (a C8 gap: the relabelled stop of a scoring
-/// question refuses a listed objective; it depends on the draw). Over the scoring questions of rule-bot games the refusal is found, and
-/// the agent's search at those questions never fails an expansion (before the fallback the refused option was a dead root edge: the
-/// search could not score it); its own refusing draws fall back to the real position and are counted.
+/// Regression (lane L8): a determinised root used to refuse a scoring option the game takes (the redealt secrets made a seat that the
+/// status window had skipped scoreable; that copy's core asked that seat first). `determinize` now conditions the draw on the stop's
+/// question: over the scoring questions of rule-bot games no determinised root refuses a candidate, and the agent's searches there never
+/// fall back to the real position (the fallback stays as a counted safety net) nor fail an expansion.
 #[test]
-fn a_determinised_root_that_refuses_a_scoring_option_falls_back_to_the_real_position() {
+fn a_determinised_scoring_root_takes_every_candidate_and_never_falls_back() {
     use std::cell::RefCell;
     use std::rc::Rc;
     use ti4_engine_core::choice::Choice;
     use ti4_engine_search::agent::{Decision, RuleBotAgent, SeatAgent};
     use ti4_engine_search::chance::SearchRng;
     use ti4_engine_search::driver::play;
-    use ti4_engine_search::{Position, determinize};
+    use ti4_engine_search::{Position, determinize_report};
     use ti4_mcts::MctsAgent;
     use ti4_mcts_features::kind::{TreeKind, tree_kind_of};
 
     #[derive(Default)]
     struct Tally {
         scoring: u64,
+        redrawn: u64,
         refused: u64,
+        searched: u64,
         searched_errors: u64,
         fallbacks: u64,
     }
     struct Probe(RuleBotAgent, Rc<RefCell<Tally>>);
     impl SeatAgent for Probe {
         fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
-            if tree_kind_of(choice) == Some(TreeKind::Score) && ti4_engine_search::advance::default_tree(pos, choice) {
-                let root = determinize(pos, choice.actor, &mut SearchRng::at(pos.decisions() as u64, &[0x4c38]));
+            if matches!(tree_kind_of(choice), Some(TreeKind::Score | TreeKind::Imperial)) && ti4_engine_search::advance::default_tree(pos, choice) {
+                let (root, report) = determinize_report(pos, choice.actor, &mut SearchRng::at(pos.decisions() as u64, &[0x4c38]));
                 let cands = ti4_mcts::canon::candidates(pos, choice, None);
                 let refused = cands.iter().any(|c| choice.pick(*c).is_none_or(|p| root.fork_search().answer(p).is_err()));
                 let mut t = self.1.borrow_mut();
                 t.scoring += 1;
-                if refused && cands.len() > 1 {
-                    t.refused += 1;
+                t.redrawn += u64::from(report.redraws > 0);
+                t.refused += u64::from(refused);
+                if cands.len() > 1 {
+                    t.searched += 1;
                     let mut agent = MctsAgent::new(Config { sims_full: 8, sims_fast: 8, ..Config::default() }, EvalSpec::RulePrior.build());
                     agent.search(pos, choice, cands, None)?;
                     t.searched_errors += agent.stats.errors;
@@ -231,11 +235,11 @@ fn a_determinised_root_that_refuses_a_scoring_option_falls_back_to_the_real_posi
         assert_eq!(ended.error, None, "seed {seed}");
     }
     let t = tally.borrow();
-    eprintln!("scoring questions {}, refused by the determinised root {}", t.scoring, t.refused);
-    assert!(t.refused > 0, "no refusal found in {} scoring questions (the C8 gap may be fixed: drop the fallback?)", t.scoring);
-    assert_eq!(t.searched_errors, 0, "a search on a refusing root failed an expansion");
-    // The refusal depends on the draw (the agent determinises with its own stream): most of these roots refuse again and fall back.
-    assert!(t.fallbacks >= 1 && t.fallbacks <= t.refused, "fallbacks {} of {} refusing positions", t.fallbacks, t.refused);
+    eprintln!("scoring questions {}, drawn again {}, refused {}, searched {}, fallbacks {}", t.scoring, t.redrawn, t.refused, t.searched, t.fallbacks);
+    assert!(t.scoring > 50 && t.searched > 0);
+    assert_eq!(t.refused, 0, "a determinised scoring root refuses a candidate");
+    assert_eq!(t.fallbacks, 0, "a search fell back to the real position");
+    assert_eq!(t.searched_errors, 0, "a search on a scoring root failed an expansion");
 }
 
 /// Seat specs parse with their defaults (no Gumbel noise at evaluation, determinised roots) and refuse unknown keys.
