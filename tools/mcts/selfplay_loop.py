@@ -215,10 +215,13 @@ class Loop:
         for k, g in sorted(self.state["generations"].items(), key=lambda kv: int(kv[0])):
             if g.get("bench"):
                 rows.append({"gen": int(k), "label": f"gen {k}", **g["bench"], "promoted": g.get("promoted"), "gate": g.get("gate")})
+        base = agent_games(self.root / "gen0" / "bench.json")
+        for r in rows:
+            r["vs_gen0"] = paired_delta(agent_games(self.root / f"gen{r['gen']}" / "bench.json"), base) if r["gen"] > 0 else None
         return rows
 
     def report(self) -> None:
-        rep = {"state": self.state, "curve": [{"gen": r["gen"], "win_share": r["win_share"], "paired": r.get("paired"), "mean_vp": r.get("mean_vp"),
+        rep = {"state": self.state, "curve": [{"gen": r["gen"], "win_share": r["win_share"], "paired": r.get("paired"), "mean_vp": r.get("mean_vp"), "vs_gen0": r.get("vs_gen0"),
                                                "promoted": r.get("promoted")} for r in self.curve()]}
         (self.root / "report.json").write_text(json.dumps(rep, indent=1))
         (self.root / "report.html").write_text(page(self.state, self.curve()))
@@ -226,6 +229,33 @@ class Loop:
 
 def pct(x: float) -> str:
     return f"{100 * x:.1f} %"
+
+
+def agent_games(path: Path) -> dict:
+    """The agent's win share and VP per bench game, keyed by (seed, place)."""
+    if not path.exists():
+        return {}
+    out = {}
+    for g in json.loads(path.read_text()).get("games_list", []):
+        if g.get("error") or not g.get("places"):
+            continue
+        p = g["places"][0]
+        out[(g["seed"], p)] = (g["z"][p], g["vp"][p])
+    return out
+
+
+def paired_delta(a: dict, b: dict) -> dict:
+    """Mean and 95 % normal half-width of the paired differences of two benches on the same seeds and places."""
+    keys = sorted(set(a) & set(b))
+    out = {"pairs": len(keys)}
+    for i, name in ((0, "delta_win_share"), (1, "delta_vp")):
+        d = [a[k][i] - b[k][i] for k in keys]
+        n = len(d)
+        m = sum(d) / n if n else 0.0
+        var = sum((x - m) ** 2 for x in d) / (n - 1) if n > 1 else 0.0
+        out[name] = m
+        out[name + "_ci95"] = 1.96 * (var / n) ** 0.5 if n else 0.0
+    return out
 
 
 def chart(rows: list[dict]) -> str:
@@ -269,10 +299,12 @@ def page(state: dict, rows: list[dict]) -> str:
         g = state["generations"].get(str(x["gen"]), {})
         sp = g.get("selfplay", {})
         tr = (g.get("train") or {}).get("after", {})
+        v0 = x.get("vs_gen0")
+        vs0_txt = f"{100 * v0['delta_win_share']:+.1f} ± {100 * v0['delta_win_share_ci95']:.1f}" if v0 else "&ndash;"
         gate_txt = f"{pct(gate['share'])} over {int(gate['games'])} games, {html.escape(gate['decision'])}" if gate else "&ndash;"
         trs.append(f"<tr><td>{html.escape(x['label'])}</td><td>{pct(ws['share'])} {report_page.bar(ws['share'], 0.25)}</td>"
                    f"<td>{pct(ws['wilson95'][0])} to {pct(ws['wilson95'][1])}</td><td>{100 * p.get('delta_win_share', 0):+.1f} ± {100 * p.get('delta_win_share_ci95', 0):.1f}</td>"
-                   f"<td>{p.get('delta_vp', 0):+.2f} ± {p.get('delta_vp_ci95', 0):.2f}</td><td>{x.get('mean_vp', 0):.2f}</td><td>{int(ws['games'])}</td>"
+                   f"<td>{p.get('delta_vp', 0):+.2f} ± {p.get('delta_vp_ci95', 0):.2f}</td><td>{vs0_txt}</td><td>{x.get('mean_vp', 0):.2f}</td><td>{int(ws['games'])}</td>"
                    f"<td>{gate_txt}</td><td>{sp.get('games', '&ndash;')}</td><td>{tr.get('imitation_top1', 0) and pct(tr['imitation_top1']) or '&ndash;'}</td></tr>")
     fac_rows = []
     for x in rows:
@@ -295,7 +327,7 @@ places and paired with the all-rule-bot game of the same seed. Self-play {html.e
 <section><h2>Win share against three rule bots</h2><div class="chart">{chart(rows)}</div>
 <p>Dots: win share of the agent seat (ties split; games stopped by the round cap go to the most points). Bars: Wilson 95 % intervals. The
 dashed line is the share each of four equal players gets.</p></section>
-<section><h2>Generations</h2><div class="wrap"><table><tr><th>Net</th><th>Win share</th><th>Wilson 95 %</th><th>Paired Δ pts</th><th>Paired Δ VP</th>
+<section><h2>Generations</h2><div class="wrap"><table><tr><th>Net</th><th>Win share</th><th>Wilson 95 %</th><th>Paired Δ pts</th><th>Paired Δ VP</th><th>Δ pts vs gen 0</th>
 <th>Mean VP</th><th>Games</th><th>Gate (cand. share)</th><th>Self-play games</th><th>Imitation top-1</th></tr>{''.join(trs)}</table></div></section>
 <section><h2>By faction of the agent seat</h2><div class="wrap"><table><tr><th>Net</th>{''.join(f'<th>{html.escape(f)}</th>' for f in facs)}</tr>{''.join(fac_rows)}</table></div></section>
 {latest}
@@ -330,9 +362,14 @@ def main() -> None:
     ap.add_argument("--bench-first", type=int, default=900_000)
     ap.add_argument("--gate-seeds", type=int, default=48)
     ap.add_argument("--gate-first", type=int, default=800_000)
+    ap.add_argument("--report-only", action="store_true", help="rewrite report.json / report.html from the state and stop")
     a = ap.parse_args()
     a.root = str(Path(a.root).resolve())
-    Loop(a).main()
+    loop = Loop(a)
+    if a.report_only:
+        loop.report()
+    else:
+        loop.main()
 
 
 if __name__ == "__main__":
