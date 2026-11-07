@@ -1,0 +1,198 @@
+//! Seat specs and whole games with any mix of seats (lane L8): the evaluation harness (`mcts_eval` with `mcts:` agents) and the
+//! self-play generator (`mcts_selfplay`) play through here.
+//!
+//! A spec is `rule` (the rule bot with its view, the benchmark seat) or
+//! `mcts:KEY=VALUE,...` with the keys
+//!
+//! | key | value | default |
+//! |---|---|---|
+//! | `net` | a `.t4w` file: the [`crate::eval::NetEvaluator`] | (or `eval`) |
+//! | `eval` | any [`EvalSpec`] text (`uniform`, `rule`, `rule-flat`, `rollout:H`, `net:PATH`) | `rule` |
+//! | `sims` | `FULL/FAST` simulations (playout cap), or one number for both | `32/8` |
+//! | `full` | the fraction of full searches | `0.25` |
+//! | `gumbel` | the root's Gumbel scale (0 at evaluation, 1 at self-play) | `0` |
+//! | `m` | root candidates considered | `8` |
+//! | `seed` | the search seed (mixed with the game seed and the seat) | `Config::default` |
+//! | `peek` | `1`: perfect information (tests only); `0`: determinised roots | `0` |
+//! | `reuse` | `0`/`1` tree reuse | `1` |
+//!
+//! Nets are loaded once per path ([`NetCache`]) and shared between the seats and the worker threads.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use ti4_engine_search::agent::{RuleBotAgent, SeatAgent};
+use ti4_engine_search::driver::{Limits, play};
+use ti4_engine_search::{Outcome, mcts_spec, start};
+use ti4_mcts_net::Net;
+
+use crate::agent::{Counts, MctsAgent, PerfectInformation, Shared};
+use crate::eval::NetEvaluator;
+use crate::play::EvalSpec;
+use crate::search::{Config, Stats};
+use crate::selfplay::Recorder;
+
+/// A cache of loaded nets by path.
+#[derive(Default)]
+pub struct NetCache(BTreeMap<String, Arc<Net>>);
+
+impl NetCache {
+    /// # Errors
+    /// Weights that do not load or do not fit.
+    pub fn get(&mut self, path: &str) -> Result<Arc<Net>, String> {
+        if let Some(n) = self.0.get(path) {
+            return Ok(Arc::clone(n));
+        }
+        let net = Arc::new(NetEvaluator::load(std::path::Path::new(path))?);
+        self.0.insert(path.to_owned(), Arc::clone(&net));
+        Ok(net)
+    }
+}
+
+/// An MCTS seat's settings.
+#[derive(Debug, Clone)]
+pub struct MctsSpec {
+    pub cfg: Config,
+    pub eval: EvalSpec,
+    pub peek: bool,
+}
+
+/// Who plays a seat.
+#[derive(Debug, Clone)]
+pub enum SeatSpec {
+    Rule,
+    Mcts(Box<MctsSpec>),
+}
+
+impl SeatSpec {
+    /// Parse a spec (see the module doc).
+    ///
+    /// # Errors
+    /// An unknown name or key, a bad value, weights that do not load.
+    pub fn parse(text: &str, nets: &mut NetCache) -> Result<Self, String> {
+        if text == "rule" {
+            return Ok(Self::Rule);
+        }
+        let Some(rest) = text.strip_prefix("mcts:").or_else(|| (text == "mcts").then_some("")) else {
+            return Err(format!("seat {text}: want rule or mcts:KEY=VALUE,..."));
+        };
+        let mut cfg = Config { gumbel_scale: 0.0, ..Config::default() };
+        let mut eval = None;
+        let mut peek = false;
+        for part in rest.split(',').filter(|p| !p.is_empty()) {
+            let (k, v) = part.split_once('=').ok_or_else(|| format!("seat {text}: {part} is not KEY=VALUE"))?;
+            let bad = |e: &dyn std::fmt::Display| format!("seat {text}: {k}={v}: {e}");
+            match k {
+                "net" => eval = Some(EvalSpec::Net(nets.get(v)?)),
+                "eval" => {
+                    eval = Some(match v.strip_prefix("net:") {
+                        Some(path) => EvalSpec::Net(nets.get(path)?),
+                        None => EvalSpec::parse(v)?,
+                    });
+                }
+                "sims" => {
+                    let (f, s) = v.split_once('/').unwrap_or((v, v));
+                    cfg.sims_full = f.parse().map_err(|e| bad(&e))?;
+                    cfg.sims_fast = s.parse().map_err(|e| bad(&e))?;
+                }
+                "full" => cfg.full_fraction = v.parse().map_err(|e| bad(&e))?,
+                "gumbel" => cfg.gumbel_scale = v.parse().map_err(|e| bad(&e))?,
+                "m" => cfg.max_considered = v.parse().map_err(|e| bad(&e))?,
+                "seed" => cfg.seed = v.parse().map_err(|e| bad(&e))?,
+                "peek" => peek = v == "1",
+                "reuse" => cfg.reuse = v == "1",
+                _ => return Err(format!("seat {text}: unknown key {k}")),
+            }
+        }
+        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek })))
+    }
+
+    #[must_use]
+    pub const fn is_mcts(&self) -> bool {
+        matches!(self, Self::Mcts(_))
+    }
+}
+
+/// One seat's share of a game.
+#[derive(Debug, Clone, Default)]
+pub struct SeatReport {
+    pub counts: Counts,
+    pub stats: Stats,
+}
+
+/// A game with seat specs.
+pub struct TableGame {
+    pub seed: u64,
+    pub factions: Vec<String>,
+    pub outcome: Outcome,
+    pub steps: usize,
+    pub decisions: usize,
+    pub error: Option<String>,
+    pub secs: f64,
+    /// Per seat (MCTS seats only have counters).
+    pub seats: Vec<SeatReport>,
+    /// The recorders of the recorded MCTS seats (seat, recorder).
+    pub recorders: Vec<(u8, Recorder)>,
+}
+
+/// Play the MCTS game of `seed` with `specs[seat]` at each seat. `record`: give each MCTS seat a [`Recorder`] (game `seed`, net
+/// generation `net`). The search seed of a seat is its spec's seed mixed with the game seed and the seat (as [`crate::play::play_game`]).
+///
+/// # Errors
+/// The start of the game, or a table of another size.
+pub fn play_table(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<u32>) -> Result<TableGame, String> {
+    let mut pos = start(&mcts_spec(seed))?;
+    if specs.len() != pos.table().seats.len() {
+        return Err(format!("{} specs for {} seats", specs.len(), pos.table().seats.len()));
+    }
+    let factions = pos.table().factions.clone();
+    let mut handles: Vec<(u8, Rc<RefCell<MctsAgent>>)> = Vec::new();
+    let mut agents: Vec<Box<dyn SeatAgent>> = Vec::new();
+    for (s, spec) in specs.iter().enumerate() {
+        let seat = u8::try_from(s).unwrap_or(u8::MAX);
+        match spec {
+            SeatSpec::Rule => agents.push(Box::new(RuleBotAgent::seeing())),
+            SeatSpec::Mcts(m) => {
+                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
+                let mut agent = MctsAgent::new(cfg, m.eval.build());
+                if m.peek {
+                    agent = agent.with_determinizer(Box::new(PerfectInformation));
+                }
+                if let Some(net) = record {
+                    agent.recorder = Some(Recorder::new(seed, seed, net));
+                }
+                let (shared, handle) = Shared::new(agent);
+                handles.push((seat, handle));
+                agents.push(Box::new(shared));
+            }
+        }
+    }
+    let t = Instant::now();
+    let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |_, _| {});
+    let secs = t.elapsed().as_secs_f64();
+    drop(agents);
+    let mut seats = vec![SeatReport::default(); specs.len()];
+    let mut recorders = Vec::new();
+    for (seat, h) in handles {
+        let mut a = h.borrow_mut();
+        if let Some(r) = seats.get_mut(usize::from(seat)) {
+            r.counts = a.counts;
+            r.stats = a.stats;
+        }
+        if let Some(rec) = a.recorder.take() {
+            recorders.push((seat, rec));
+        }
+    }
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, secs, seats, recorders })
+}
+
+/// The outcome as the harness scores it: `z` (1 for the winner; a game stopped unfinished: the seats with the most points share it) and
+/// the points.
+#[must_use]
+pub fn score(o: &Outcome) -> (Vec<f32>, Vec<f32>) {
+    let z = crate::value::outcome_value(o).to_vec();
+    (z, o.vp.iter().map(|v| f32::from(*v)).collect())
+}

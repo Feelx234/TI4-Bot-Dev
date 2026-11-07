@@ -14,6 +14,10 @@ path = "src/bin/mcts_bench.rs"
 name = "mcts_ab"
 path = "src/bin/mcts_ab.rs"
 
+[[bin]]
+name = "mcts_selfplay"
+path = "src/bin/mcts_selfplay.rs"
+
 # The search API (positions, chance classes, the rule bot as a seat agent), the features crate (tree kinds, the activation filter), the
 # core (choices, picks) and the chance types. No legacy, host, server or browser crate.
 [dependencies]
@@ -25,6 +29,8 @@ ti4-chance = { workspace = true, features = ["search"] }
 serde_json.workspace = true
 # The bench's counting allocator (live heap per tree node).
 ti4-perf-alloc = { path = "../ti4-perf-alloc" }
+# The self-play generator's allocator (as the lab's binaries).
+mimalloc.workspace = true
 
 [lints]
 workspace = true

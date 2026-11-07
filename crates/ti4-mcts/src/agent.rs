@@ -5,8 +5,8 @@
 //!   benchmark seat's answer: production, payments, the small asks);
 //! * a tree question with one candidate after the activation filter and the canonical move order: that candidate;
 //! * else a search: playout cap (`full_fraction` of the decisions with `sims_full`, the rest `sims_fast`; `Move` / `Closing` half),
-//!   the root a `fork_search` copy of the game, determinised by the [`Determinize`] hook, the tree reused when the real line of play
-//!   reached a node of the last tree.
+//!   the root a `Mode::Search` copy of the game determinised for the searching seat by the [`Determinize`] hook ([`Hidden`] by
+//!   default: the search never peeks at the unseen decks), the tree reused when the real line of play reached a node of the last tree.
 //!
 //! Tree reuse follows the game through [`SeatAgent::observe`] (the driver's `observe = true`): a decision equal to the cursor's question
 //! (same question, same decision count) moves the cursor along the pick's edge, a roll of the cursor's chance request along its hit class;
@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use ti4_engine_core::Seat;
 use ti4_engine_core::choice::Choice;
 use ti4_engine_search::Position;
 use ti4_engine_search::advance::default_tree;
@@ -29,18 +30,32 @@ use crate::search::{Config, SearchResult, Searcher, Stats, new_root};
 use crate::tree::{Body, NodeId, Tree, child_key};
 use crate::value::SEATS;
 
-/// The determinisation hook at the search root (lane C8): reshuffle what the actor cannot see (the unseen decks) in the root copy, from
-/// the search's own stream. Called once per search, on the root's `fork_search` copy, before anything is evaluated.
+/// The determinisation hook at the search root (lane C8, `docs/C8_RESUME.md`): the root of a search of `seat` is a `Mode::Search` copy of
+/// the game with what `seat` has not seen drawn anew from the search's own stream. Called once per search, from the searching seat,
+/// before anything is evaluated; a reused subtree is re-derived from this root.
 pub trait Determinize {
-    fn determinize(&mut self, pos: &mut Position, rng: &mut SearchRng);
+    fn root(&mut self, pos: &Position, seat: Seat, rng: &mut SearchRng) -> Position;
 }
 
-/// Perfect information (v1 until C8): the root copy as it is.
+/// The search never peeks (the default of [`MctsAgent::new`]): `ti4_engine_search::determinize` at every root (the unseen secret,
+/// objective, agenda, relic and exploration decks reshuffled consistently with the seat's view; ~140 us per call).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Hidden;
+
+impl Determinize for Hidden {
+    fn root(&mut self, pos: &Position, seat: Seat, rng: &mut SearchRng) -> Position {
+        ti4_engine_search::determinize(pos, seat, rng)
+    }
+}
+
+/// Perfect information (the search sees the real decks): tests and A/B comparisons only.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PerfectInformation;
 
 impl Determinize for PerfectInformation {
-    fn determinize(&mut self, _pos: &mut Position, _rng: &mut SearchRng) {}
+    fn root(&mut self, pos: &Position, _seat: Seat, _rng: &mut SearchRng) -> Position {
+        pos.fork_search()
+    }
 }
 
 /// Counts of the agent's questions.
@@ -68,6 +83,8 @@ pub struct MctsAgent {
     /// Keep every search's result (`records`): the root targets of the full searches are the training data of lane L8.
     pub record: bool,
     pub records: Vec<SearchResult>,
+    /// The self-play recorder (lane L8): every search's root value, and the features + improved policy of the full searches.
+    pub recorder: Option<crate::selfplay::Recorder>,
     /// The last search's result.
     pub last: Option<SearchResult>,
     tree: Option<Tree>,
@@ -81,12 +98,13 @@ impl MctsAgent {
         Self {
             cfg,
             eval,
-            determinizer: Box::new(PerfectInformation),
+            determinizer: Box::new(Hidden),
             fallback: RuleBotAgent::seeing(),
             stats: Stats::default(),
             counts: Counts::default(),
             record: false,
             records: Vec::new(),
+            recorder: None,
             last: None,
             tree: None,
             cursor: None,
@@ -139,8 +157,7 @@ impl MctsAgent {
         let mut rng = SearchRng::at(self.cfg.seed, &[decisions, u64::from(actor), 0x726f_6f74]);
         let full = crate::gumbel::uniform(&mut rng) < self.cfg.full_fraction;
         let budget = self.cfg.budget(kind, full);
-        let mut root_pos = pos.fork_search();
-        self.determinizer.determinize(&mut root_pos, &mut rng);
+        let mut root_pos = self.determinizer.root(pos, choice.actor, &mut rng);
         root_pos.trim_ledger();
         let mut stats = Stats::default();
         let tree = match self.reusable(pos, choice, &cands, lm) {
@@ -169,6 +186,9 @@ impl MctsAgent {
         }
         if self.record {
             self.records.push(result.clone());
+        }
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.note(pos, choice, &result);
         }
         self.last = Some(result.clone());
         Ok(result)

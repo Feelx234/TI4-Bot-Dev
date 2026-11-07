@@ -1,0 +1,259 @@
+//! The self-play generator (lane L8, `docs/L8_RESUME.md`; plan 4.2).
+//!
+//! ```text
+//! mcts_selfplay --net W.t4w --gen K --games N --first SEED --out DIR [--workers 4] [--sims 32/8] [--full 0.25] [--gumbel 1]
+//!               [--mix 0.2] [--lambda 0.95] [--per-shard 20] [--max-rounds 12] [--max-secs S] [--seed X]
+//! ```
+//!
+//! * Every seat searches (`MctsAgent`, the net as evaluator, determinised roots, Gumbel noise `--gumbel` at the root for exploration);
+//!   a share `--mix` of the tables (decided by the seed) puts the rule bot at 1 or 2 seats (league-lite: the net keeps seeing the
+//!   benchmark's play; those seats are not recorded).
+//! * Playout-cap randomisation: `--full` of the searches get the full budget and are recorded (features, the improved policy of the
+//!   Gumbel search, the root value); the rest are fast and only feed the TD chain.
+//! * Value targets: TD(`--lambda`) over the seat's next root values, ending in the outcome (`z`); the outcome itself as `zo`; the final
+//!   points as `vp` (aux). Shards in the L1 format (`ti4-mcts-features::shard`), one per worker per `--per-shard` games, named
+//!   `s<first seed>-w<worker>`; games with an engine error are dropped.
+//! * `--max-secs`: stop starting games after that many seconds (the loop's time box); `DIR/summary.json` at the end.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use serde_json::json;
+use ti4_engine_search::driver::Limits;
+use ti4_mcts::play::EvalSpec;
+use ti4_mcts::search::{Config, Stats};
+use ti4_mcts::seats::{MctsSpec, NetCache, SeatSpec, play_table, score};
+use ti4_mcts_features::shard::ShardWriter;
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn unit(x: u64) -> f64 {
+    (mix(x) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The rule-bot seats of the table of `seed` (empty: all four search).
+fn rule_seats(seed: u64, share: f64) -> Vec<u8> {
+    if unit(seed ^ 0x6d69_78) >= share {
+        return Vec::new();
+    }
+    let n = 1 + (mix(seed ^ 0x6e) % 2) as usize;
+    let mut seats: Vec<u8> = (0..4).collect();
+    for i in 0..4 {
+        let j = i + (mix(seed ^ (0x7370 + i as u64)) % (4 - i) as u64) as usize;
+        seats.swap(i, j);
+    }
+    let mut out = seats[..n].to_vec();
+    out.sort_unstable();
+    out
+}
+
+#[derive(Default)]
+struct Totals {
+    games: u64,
+    finished: u64,
+    capped: u64,
+    errors: Vec<String>,
+    records: u64,
+    td_gap: f64,
+    mixed_tables: u64,
+    mcts_wins_mixed: f64,
+    mcts_seats_mixed: f64,
+    rule_wins_mixed: f64,
+    rule_seats_mixed: f64,
+    wins_by_faction: std::collections::BTreeMap<String, f64>,
+    rounds: std::collections::BTreeMap<u32, u64>,
+    stats: Stats,
+    searches: u64,
+    full: u64,
+    game_secs: f64,
+    shards: Vec<String>,
+}
+
+struct Opts {
+    spec: MctsSpec,
+    generation: u32,
+    mix: f64,
+    lambda: f32,
+    per_shard: u64,
+    limits: Limits,
+    max_secs: f64,
+}
+
+fn worker(id: usize, o: &Opts, next: &AtomicU64, end: u64, out: &Path, tot: &Mutex<Totals>, started: Instant) {
+    let mut w = ShardWriter::new();
+    let mut first: Option<u64> = None;
+    let mut in_shard = 0u64;
+    let flush = |w: &mut ShardWriter, first: u64| {
+        let dir = out.join(format!("s{first:08}-w{id:02}"));
+        match w.write(&dir) {
+            Ok(n) => {
+                eprintln!("[{:.0} s] worker {id}: {} ({n} records)", started.elapsed().as_secs_f64(), dir.display());
+                if let Ok(mut t) = tot.lock() {
+                    t.shards.push(dir.display().to_string());
+                }
+            }
+            Err(e) => eprintln!("worker {id}: write {}: {e}", dir.display()),
+        }
+    };
+    loop {
+        if started.elapsed().as_secs_f64() > o.max_secs {
+            break;
+        }
+        let seed = next.fetch_add(1, Ordering::Relaxed);
+        if seed >= end {
+            break;
+        }
+        let rules = rule_seats(seed, o.mix);
+        let specs: Vec<SeatSpec> = (0..4u8).map(|s| if rules.contains(&s) { SeatSpec::Rule } else { SeatSpec::Mcts(Box::new(o.spec.clone())) }).collect();
+        let g = match play_table(seed, &specs, o.limits, Some(o.generation)) {
+            Ok(g) => g,
+            Err(e) => {
+                if let Ok(mut t) = tot.lock() {
+                    t.errors.push(format!("seed {seed}: {e}"));
+                }
+                continue;
+            }
+        };
+        let Ok(mut t) = tot.lock() else { break };
+        t.games += 1;
+        if let Some(e) = &g.error {
+            t.errors.push(format!("seed {seed}: {e}"));
+            continue;
+        }
+        t.finished += u64::from(g.outcome.finished);
+        t.capped += u64::from(!g.outcome.finished);
+        *t.rounds.entry(g.outcome.round).or_default() += 1;
+        t.game_secs += g.secs;
+        let (z, vp) = score(&g.outcome);
+        let zv = [z[0], z[1], z[2], z[3]];
+        for (i, f) in g.factions.iter().enumerate() {
+            *t.wins_by_faction.entry(f.clone()).or_default() += f64::from(z[i]);
+        }
+        if !rules.is_empty() {
+            t.mixed_tables += 1;
+            for s in 0..4u8 {
+                let zi = f64::from(z[usize::from(s)]);
+                if rules.contains(&s) {
+                    t.rule_wins_mixed += zi;
+                    t.rule_seats_mixed += 1.0;
+                } else {
+                    t.mcts_wins_mixed += zi;
+                    t.mcts_seats_mixed += 1.0;
+                }
+            }
+        }
+        for r in &g.seats {
+            t.stats.add(&r.stats);
+            t.searches += r.counts.searched;
+            t.full += r.counts.full;
+        }
+        drop(t);
+        let mut recs = 0usize;
+        let mut gap = 0.0f64;
+        for (_, mut rec) in g.recorders {
+            let (n, d) = rec.finish(&zv, &vp, o.lambda, &mut w);
+            recs += n;
+            gap += d * n as f64;
+        }
+        if let Ok(mut t) = tot.lock() {
+            t.records += recs as u64;
+            t.td_gap += gap;
+            if t.games % 10 == 0 {
+                eprintln!("[{:.0} s] {} games, {} records, {:.0} sims/s per worker", started.elapsed().as_secs_f64(), t.games, t.records, t.stats.sims_per_s());
+            }
+        }
+        first.get_or_insert(seed);
+        in_shard += 1;
+        if in_shard >= o.per_shard {
+            flush(&mut w, first.take().unwrap_or(seed));
+            in_shard = 0;
+        }
+    }
+    if let Some(f) = first
+        && !w.is_empty()
+    {
+        flush(&mut w, f);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let num = |flag: &str, d: f64| get(flag).and_then(|v| v.parse().ok()).unwrap_or(d);
+    let fail = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(2)
+    };
+    let net_path = get("--net").unwrap_or_else(|| fail("--net W.t4w".to_owned()));
+    let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out DIR".to_owned())));
+    let mut nets = NetCache::default();
+    let net = nets.get(&net_path).unwrap_or_else(|e| fail(e));
+    let sims = get("--sims").unwrap_or_else(|| "32/8".to_owned());
+    let (sf, ss) = sims.split_once('/').unwrap_or((&sims, &sims));
+    let cfg = Config {
+        sims_full: sf.parse().unwrap_or(32),
+        sims_fast: ss.parse().unwrap_or(8),
+        full_fraction: num("--full", 0.25),
+        gumbel_scale: num("--gumbel", 1.0) as f32,
+        seed: num("--seed", f64::from(0x6d63_7473u32)) as u64,
+        ..Config::default()
+    };
+    let o = Opts {
+        spec: MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(net), peek: false },
+        generation: num("--gen", 0.0) as u32,
+        mix: num("--mix", 0.2),
+        lambda: num("--lambda", 0.95) as f32,
+        per_shard: num("--per-shard", 20.0).max(1.0) as u64,
+        limits: Limits { max_steps: 20_000, max_rounds: num("--max-rounds", 12.0) as u32 },
+        max_secs: num("--max-secs", f64::INFINITY),
+    };
+    let games = num("--games", 100.0) as u64;
+    let first = num("--first", 1_000_000.0) as u64;
+    let workers = num("--workers", 4.0).max(1.0) as usize;
+    if let Err(e) = std::fs::create_dir_all(&out) {
+        fail(format!("{}: {e}", out.display()));
+    }
+    let next = AtomicU64::new(first);
+    let tot = Mutex::new(Totals::default());
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        for id in 0..workers {
+            let (o, next, out, tot) = (&o, &next, &out, &tot);
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn_scoped(s, move || worker(id, o, next, first + games, out, tot, started))
+                .expect("a worker starts");
+        }
+    });
+    let t = tot.into_inner().unwrap_or_default();
+    let ok = (t.games as usize).saturating_sub(t.errors.len()).max(1) as f64;
+    let share = |w: f64, n: f64| if n > 0.0 { w / n } else { 0.0 };
+    let summary = json!({
+        "net": net_path, "gen": o.generation, "first": first, "games_asked": games, "games": t.games, "finished": t.finished, "round_capped": t.capped,
+        "errors": t.errors.len(), "error_samples": t.errors.iter().take(10).collect::<Vec<_>>(),
+        "records": t.records, "records_per_game": t.records as f64 / ok, "td_target_l1_gap_to_outcome": if t.records > 0 { t.td_gap / t.records as f64 } else { 0.0 },
+        "config": {"sims_full": cfg.sims_full, "sims_fast": cfg.sims_fast, "full_fraction": cfg.full_fraction, "gumbel_scale": cfg.gumbel_scale,
+                   "mix": o.mix, "lambda": o.lambda, "max_rounds": o.limits.max_rounds, "workers": workers, "determinised": true},
+        "mixed_tables": t.mixed_tables, "mcts_share_in_mixed": share(t.mcts_wins_mixed, t.mcts_seats_mixed), "mcts_seats_in_mixed": t.mcts_seats_mixed,
+        "rule_share_in_mixed": share(t.rule_wins_mixed, t.rule_seats_mixed), "rule_seats_in_mixed": t.rule_seats_mixed,
+        "wins_by_faction": t.wins_by_faction, "rounds": t.rounds.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
+        "searches": t.searches, "full_searches": t.full, "sims": t.stats.sims, "sims_per_s_per_worker": t.stats.sims_per_s(),
+        "eval_ms_per_sim": t.stats.eval_ns as f64 / 1e6 / t.stats.sims.max(1) as f64, "engine_ms_per_sim": t.stats.engine_ns as f64 / 1e6 / t.stats.sims.max(1) as f64,
+        "search_errors": t.stats.errors, "mean_game_secs": t.game_secs / ok, "wall_secs": started.elapsed().as_secs_f64(), "shards": t.shards,
+    });
+    let text = serde_json::to_string_pretty(&summary).unwrap_or_default();
+    if let Err(e) = std::fs::write(out.join("summary.json"), &text) {
+        eprintln!("summary: {e}");
+    }
+    println!("{text}");
+}
