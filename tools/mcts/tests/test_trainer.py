@@ -166,6 +166,34 @@ class Stream(Tmp):
         self.assertTrue((self.tmp / "run" / "weights.t4w").exists())
 
 
+class SelfPlay(Tmp):
+    def test_a_generation_trains_on_the_window_with_the_imitation_mix(self):
+        from ti4mcts import selfplay_train
+
+        s0 = data.Shard(synth.write_synthetic(self.tmp / "gen1" / "s000", 300, seed=40))
+        for i in range(1, 3):
+            synth.write_synthetic(self.tmp / "gen1" / f"s{i:03d}", 300, seed=40 + i)
+        # A self-play shard carries the outcome as `zo` (here: the synthetic z).
+        for d in (self.tmp / "gen1").iterdir():
+            np.save(d / "zo.npy", np.asarray(data.read_array(d / "z"), dtype=np.float16))
+        for i in range(6):
+            synth.write_synthetic(self.tmp / "imit" / f"g{i:03d}", 300, seed=60 + i)
+        net = Net(s0.schema, Config(d=16, heads=2, ff=32, sys_blocks=1))
+        export.write_weights(net, self.tmp / "init.t4w")
+        r = selfplay_train.train_generation(self.tmp / "init.t4w", [self.tmp / "gen1"], [self.tmp / "imit"], self.tmp / "net", samples=900, ratio=2.0,
+                                            imit_frac=0.25, batch=64, pool=2, log=lambda *_: None)
+        self.assertTrue((self.tmp / "net" / "weights.t4w").exists())
+        self.assertEqual(len(r["held_selfplay"]), 1)
+        self.assertEqual(r["new_records"], 600)
+        self.assertGreater(r["selfplay_samples"], 0)
+        self.assertGreater(r["imitation_samples"], 0)
+        for k in ("policy_ce_vs_search", "value_ce_vs_td", "value_ce_vs_outcome", "imitation_top1"):
+            self.assertIn(k, r["after"])
+        self.assertEqual(r["after"]["selfplay_records"], 300)
+        # The trained net loads back with the shards' schema.
+        export.load_net(self.tmp / "net" / "weights.t4w", s0.schema)
+
+
 class Export(Tmp):
     def test_the_weights_round_trip_and_the_numpy_reference_matches(self):
         s = data.Shard(synth.write_synthetic(self.tmp / "s", 80, seed=7))
