@@ -36,6 +36,9 @@ ti4-rule-bot-typed = { workspace = true }
 ti4-selfplay = { path = "../ti4-selfplay" }
 ti4-mcts-features = { path = "../ti4-mcts-features" }
 ti4-mcts-net = { path = "../ti4-mcts-net" }
+# Lane L8: search seats (`mcts:` agents) on the search API's core driver.
+ti4-mcts = { path = "../ti4-mcts" }
+ti4-engine-search = { path = "../ti4-engine-search" }
 serde_json = { workspace = true }
 mimalloc = { workspace = true }
 
