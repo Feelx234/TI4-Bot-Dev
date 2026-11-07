@@ -85,11 +85,14 @@ fn rotate(m: &Meta, v: &[f32], div: f32) -> [f32; SEATS] {
     out
 }
 
+/// A finished record: the record, its value target, its VP target and (self-play) its outcome.
+type Finished = (Record, [f32; SEATS], [f32; SEATS], Option<[f32; SEATS]>);
+
 /// Collects records; writes them as one shard.
 #[derive(Default)]
 pub struct ShardWriter {
     pending: Vec<Record>,
-    done: Vec<(Record, [f32; SEATS], [f32; SEATS], Option<[f32; SEATS]>)>,
+    done: Vec<Finished>,
     /// Names of the columns (from [`crate::encode::column_names`]), written to `schema.json`.
     pub names: Option<[Vec<String>; 5]>,
     /// Write `.npy` files without gzip.
