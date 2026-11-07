@@ -721,6 +721,17 @@ impl Net {
     /// The forward pass of one record.
     #[must_use]
     pub fn forward(&self, e: &Encoded, s: &mut Scratch) -> Out {
+        self.run(e, s, true)
+    }
+
+    /// The value heads only (`logits` empty): for a leaf whose policy is not needed. It saves only the policy head (a few per
+    /// cent): the value reads the pooled mean of every token after the last block, so the whole trunk still runs.
+    #[must_use]
+    pub fn forward_value(&self, e: &Encoded, s: &mut Scratch) -> Out {
+        self.run(e, s, false)
+    }
+
+    fn run(&self, e: &Encoded, s: &mut Scratch, policy: bool) -> Out {
         let (c, dm) = (&self.cfg, &self.dims);
         let d = c.d;
         // 1. System tokens (filled slots only).
@@ -864,7 +875,7 @@ impl Net {
         let mut vp = vec![0.0; dm.seats];
         self.v_vp.row(&hv, &mut vp);
         // 4. The policy head.
-        let k = e.mask.len();
+        let k = if policy { e.mask.len() } else { 0 };
         let mut base = vec![0.0; hh];
         self.p1_h.row(&h, &mut base);
         s.proj_sys.clear();
