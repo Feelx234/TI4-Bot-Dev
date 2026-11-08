@@ -436,6 +436,16 @@ pub fn pick(choice: &Choice, seen: &dyn SeatView, rng: &mut ChaCha8Rng) -> Optio
     if let Some(index) = agents::pick(choice, seen, &me) {
         return Some(index);
     }
+    // Knob `xxcha_agent_rule`: Ggrocuto Rinn readies any exhausted planet, so with none of the
+    // seat's own exhausted it can only ready a rival's (a gift): the menu is answered without it,
+    // and a pick left to chance is drawn among the other options.
+    if let Some(keep) = agents::without_idle_xxcha_agent(choice, observed, &me) {
+        let mut narrowed = choice.clone();
+        narrowed.options = keep.iter().map(|&i| choice.options[i].clone()).collect();
+        let picked = pick(&narrowed, seen, rng)
+            .unwrap_or_else(|| random::pick_index(&narrowed, rng));
+        return keep.get(picked).copied();
+    }
     if let Some(answer) = agents::action_choice(choice, seen, &me, rng) {
         return answer;
     }
@@ -704,6 +714,59 @@ fn planet_worth(seen: &dyn View, planet: &str) -> f64 {
     worth
 }
 
+/// [`planet_worth`] for the seat `me`: with the knob `xxcha_commander`, an Xxcha seat values
+/// influence more while Elder Qanoj is locked (unlock: planets with 12 influence controlled) and
+/// every planet a little more once it is unlocked (each planet exhausted to vote casts one more
+/// vote).
+pub(crate) fn planet_worth_for(seen: &dyn View, me: &PlayerId, planet: &str) -> f64 {
+    planet_worth_with(seen, planet, commander_bias(seen, me))
+}
+
+/// What [`planet_worth_for`] reads of the seat, once for many planets: `None` without the knob
+/// `xxcha_commander` or for a seat that is not the Xxcha.
+fn commander_bias(seen: &dyn View, me: &PlayerId) -> Option<bool> {
+    tuning::xxcha_commander().then(|| xxcha_commander_state(seen, me)).flatten()
+}
+
+/// [`planet_worth`] plus the Elder Qanoj bias of [`commander_bias`].
+fn planet_worth_with(seen: &dyn View, planet: &str, commander: Option<bool>) -> f64 {
+    let worth = planet_worth(seen, planet);
+    match commander {
+        None => worth,
+        Some(true) => worth + tuning::commander_vote_worth(),
+        Some(false) => {
+            let influence = ti4_content::galaxy::planet(seen.content(), planet, seen.sources())
+                .map_or(0, |r| r.influence());
+            #[expect(clippy::cast_precision_loss, reason = "printed values are single digits")]
+            let extra = tuning::commander_influence_weight() * influence as f64;
+            worth + extra
+        }
+    }
+}
+
+/// Elder Qanoj for an Xxcha seat: `Some(true)` unlocked (or its condition met: 12 influence
+/// controlled), `Some(false)` locked, `None` for any other faction.
+pub(crate) fn xxcha_commander_state(seen: &dyn View, me: &PlayerId) -> Option<bool> {
+    let seat = seen.seat(me)?;
+    if seat.faction.as_str() != "xxcha" {
+        return None;
+    }
+    let unlocked = seat
+        .leaders
+        .get(&ti4_model::id::LeaderId::new("xxchacommander"))
+        .is_some_and(|s| *s == ti4_model::state::LeaderStatus::Unlocked);
+    if unlocked {
+        return Some(true);
+    }
+    let influence: i64 = seen
+        .controlled_planets(me)
+        .into_iter()
+        .filter_map(|(_, p)| ti4_content::galaxy::planet(seen.content(), p.as_str(), seen.sources()))
+        .map(|r| r.influence())
+        .sum();
+    Some(influence >= 12)
+}
+
 /// Mecatol Rex's system on this map.
 fn mecatol_system(seen: &dyn View) -> Option<SystemId> {
     ti4_content::galaxy::planet(seen.content(), MECATOL, seen.sources())?
@@ -812,6 +875,7 @@ fn ground_needed(
 /// seat already holds, and Mecatol Rex while it cannot pay to lift the custodians, are left out.
 fn targets(seen: &dyn View, me: &PlayerId, system: &SystemId) -> Vec<(PlanetId, f64, usize)> {
     let board = seen.system(system);
+    let commander = commander_bias(seen, me);
     let mut out: Vec<(PlanetId, f64, usize)> =
         ti4_content::galaxy::planets_in(seen.content(), system.as_str(), seen.sources())
             .into_iter()
@@ -824,7 +888,7 @@ fn targets(seen: &dyn View, me: &PlayerId, system: &SystemId) -> Vec<(PlanetId, 
                     || seen.available_spend(me, Spend::Influence) >= 6
             })
             .map(|planet| {
-                let mut worth = planet_worth(seen, planet.as_str());
+                let mut worth = planet_worth_with(seen, planet.as_str(), commander);
                 // Bot version 2: Mecatol Rex in a rival's hands scores them Imperial's point.
                 if planet.as_str() == MECATOL && board.planet_control.contains_key(&planet) {
                     worth += tuning::mecatol_rival_bonus();
@@ -3865,6 +3929,39 @@ mod tests {
         put(&mut state, &centre, "destroyer", &foe(), 1);
         let seen = observe(&state, &hub);
         assert!(activation_value(&seen, &me(), &centre) >= ACTIVATION_THRESHOLD);
+    }
+
+    /// Knob `xxcha_commander` (staging v7): an Xxcha seat values influence more while Elder Qanoj
+    /// is locked and every planet a little more once unlocked; other seats and v6 are unchanged.
+    #[test]
+    fn the_xxcha_seat_values_influence_until_elder_qanoj_unlocks() {
+        let mut state = ti4_engine::fixtures::seated_game(&[("a", "xxcha"), ("b", "sol")], POK);
+        let hub = hub_from(&["18".to_owned()]);
+        let (a, b) = (PlayerId::new("a"), PlayerId::new("b"));
+        // Wellon: 1 resource, 2 influence.
+        let plain = planet_worth(&observe(&state, &hub), "wellon");
+        tuning::with(tuning::for_version(6), || {
+            assert!((planet_worth_for(&observe(&state, &hub), &a, "wellon") - plain).abs() < 1e-9);
+        });
+        tuning::with(tuning::for_version(7), || {
+            let seen = observe(&state, &hub);
+            assert_eq!(xxcha_commander_state(&seen, &a), Some(false));
+            assert_eq!(xxcha_commander_state(&seen, &b), None);
+            assert!((planet_worth_for(&seen, &a, "wellon") - plain - 2.0 * tuning::commander_influence_weight()).abs() < 1e-9);
+            assert!((planet_worth_for(&seen, &b, "wellon") - plain).abs() < 1e-9, "not an Xxcha seat");
+        });
+        state
+            .players
+            .iter_mut()
+            .find(|p| p.id == a)
+            .expect("seat")
+            .leaders
+            .insert(ti4_model::id::LeaderId::new("xxchacommander"), ti4_model::state::LeaderStatus::Unlocked);
+        tuning::with(tuning::for_version(7), || {
+            let seen = observe(&state, &hub);
+            assert_eq!(xxcha_commander_state(&seen, &a), Some(true));
+            assert!((planet_worth_for(&seen, &a, "wellon") - plain - tuning::commander_vote_worth()).abs() < 1e-9);
+        });
     }
 
     #[test]

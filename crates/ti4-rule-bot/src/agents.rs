@@ -117,8 +117,20 @@ pub fn decide(choice: &Choice, seen: &dyn View, me: &PlayerId, held: usize) -> O
         }
         Some("malleon_payment") => return by_id("discard").or_else(decline),
         Some("leader_hacanagent_branch") => return by_id("self"),
-        Some("leader_xxchaagent_ready_planet") => return own_richest_planet(choice, seen, me),
-        Some("leader_xxchaagent_remove_infantry") => return by_id("keep"),
+        Some("leader_xxchaagent_ready_planet") => {
+            return own_richest_planet(choice, seen, me).or_else(|| {
+                // Knob `xxcha_agent_rule`: none of the seat's own planets is offered, so every
+                // answer readies a rival's: the poorest one (the use cannot be undone here).
+                tuning::xxcha_agent_rule().then(|| poorest_planet(choice, seen)).flatten()
+            });
+        }
+        Some("leader_xxchaagent_remove_infantry") => {
+            return if tuning::xxcha_agent_rule() && rival_infantry_only(choice, seen, me) {
+                by_id("remove").or_else(|| by_id("keep"))
+            } else {
+                by_id("keep")
+            };
+        }
         Some("l1z1x_agent_swap") => {
             let mine = beneficiary(choice.context.as_ref()?.trigger.as_ref(), "l1z1xagent")
                 .is_some_and(|who| who == me);
@@ -476,6 +488,52 @@ fn own_richest_planet(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option
         .map(|(i, _)| i)
 }
 
+/// The offered planet with the least resources plus influence (ties to the first).
+fn poorest_planet(choice: &Choice, seen: &dyn View) -> Option<usize> {
+    choice
+        .options
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| {
+            let record = ti4_content::galaxy::planet(seen.content(), &o.id, seen.sources())?;
+            Some((i, record.resources() + record.influence()))
+        })
+        .min_by_key(|&(i, v)| (v, i))
+        .map(|(i, _)| i)
+}
+
+/// `leader_xxchaagent_remove_infantry`: whether the infantry the removal can take on the readied
+/// planet are all a rival's (the planet is named in the question's context or details; otherwise
+/// read from the board: an exhausted-then-readied planet of the seat's with no own infantry and a
+/// rival's on it). Removing the seat's own infantry is never useful (user ruling 2026-11-08);
+/// with the string and core engines up to rules version 36 the question is only asked when the
+/// seat's own infantry is there, so this stays `false` until the engine offers a rival's.
+fn rival_infantry_only(choice: &Choice, seen: &dyn View, me: &PlayerId) -> bool {
+    let Some(planet) = choice
+        .details
+        .get("planet")
+        .and_then(serde_json::Value::as_str)
+        .map(PlanetId::new)
+    else {
+        return false;
+    };
+    let mut own = false;
+    let mut rival = false;
+    for (_, system) in seen.board() {
+        for unit in system.planet_units.get(&planet).into_iter().flatten() {
+            if !unit_type(seen, unit.type_id.as_str()).is_some_and(|t| t.base_type() == "infantry") {
+                continue;
+            }
+            if &unit.owner == me {
+                own = true;
+            } else {
+                rival = true;
+            }
+        }
+    }
+    rival && !own
+}
+
 /// `leader_ssruu_round_agent_unit` (`<owner>|<planet>|<unit>|<index>|<marks>`): the bot's own
 /// dearest unit.
 fn own_round_unit(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
@@ -675,6 +733,24 @@ fn stalling_agent(
         return Some(index);
     }
     None
+}
+
+/// Knob [`tuning::xxcha_agent_rule`]: the indices of an action menu without the seat's Ggrocuto
+/// Rinn (its own or a Ssruu copy) while none of the seat's planets is exhausted; `None` when the
+/// knob is off, the agent is not offered, or the seat has something of its own to ready.
+#[must_use]
+pub fn without_idle_xxcha_agent(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<Vec<usize>> {
+    if !tuning::xxcha_agent_rule() {
+        return None;
+    }
+    let agent = component(choice, "xxchaagent")?;
+    if own_exhausted_value(seen, me) > 0 {
+        return None;
+    }
+    let others: Vec<usize> = (0..choice.options.len())
+        .filter(|&i| i != agent && !choice.options[i].id.ends_with("|xxchaagent"))
+        .collect();
+    (!others.is_empty()).then_some(others)
 }
 
 /// Resources plus influence on the bot's exhausted planets.
@@ -1246,5 +1322,89 @@ mod tests {
             Some(Some(1)),
             "no card: pass"
         );
+    }
+
+    /// Two planets of the plain systems: the bot's and the foe's.
+    fn one_each(state: &mut GameState) -> (PlanetId, PlanetId) {
+        let mut placed: Vec<(SystemId, PlanetId)> = plain_systems(60)
+            .into_iter()
+            .flat_map(|system| {
+                ti4_content::galaxy::planets_in(ContentStore::embedded(), &system, POK)
+                    .iter()
+                    .map(|p| (SystemId::new(&system), PlanetId::new(p.id())))
+                    .collect::<Vec<_>>()
+            })
+            .take(2)
+            .collect();
+        let (ts, theirs) = placed.pop().expect("two planets");
+        let (ms, mine) = placed.pop().expect("two planets");
+        state.system_mut(&ts).set_control(theirs.clone(), foe());
+        state.system_mut(&ms).set_control(mine.clone(), me());
+        (mine, theirs)
+    }
+
+    fn staging() -> tuning::Tuning {
+        tuning::for_version(7)
+    }
+
+    /// Audit 2026-11-08 (regression): with no planet of its own exhausted, the random fallback took
+    /// Ggrocuto Rinn and readied a rival's planet. With the staging knob the menu is answered
+    /// without the agent; with one of its own exhausted it stays on offer.
+    #[test]
+    fn the_xxcha_agent_is_never_offered_to_chance_while_only_a_rivals_planet_is_exhausted() {
+        let hub = hub();
+        let mut state = game(&["a", "b"]);
+        let (mine, theirs) = one_each(&mut state);
+        state.exhausted_planets.insert(theirs);
+        let menu = Choice::new(
+            me(),
+            "action phase",
+            vec![
+                ChoiceOption::new("strategic|pok2diplomacy", "action"),
+                ChoiceOption::new("pass", "action"),
+                ChoiceOption::new("component|leader|xxchaagent", "component"),
+            ],
+        );
+        tuning::with(staging(), || {
+            let seen = observe(&state, &hub);
+            assert_eq!(without_idle_xxcha_agent(&menu, &seen, &me()), Some(vec![0, 1]));
+        });
+        tuning::with(tuning::for_version(6), || {
+            let seen = observe(&state, &hub);
+            assert_eq!(without_idle_xxcha_agent(&menu, &seen, &me()), None, "v6 unchanged");
+        });
+        state.exhausted_planets.insert(mine);
+        tuning::with(staging(), || {
+            let seen = observe(&state, &hub);
+            assert_eq!(without_idle_xxcha_agent(&menu, &seen, &me()), None, "an own planet to ready");
+        });
+    }
+
+    /// The ready question with only a rival's planets: v6 had no opinion (a uniform pick); the
+    /// staging bot readies the poorest. The infantry removal keeps the bot's own infantry.
+    #[test]
+    fn the_xxcha_ready_question_without_an_own_planet_and_the_removal_keep_the_rivals_poor() {
+        let hub = hub();
+        let mut state = game(&["a", "b"]);
+        let (_, theirs) = one_each(&mut state);
+        state.exhausted_planets.insert(theirs.clone());
+        let ready = contextual(
+            Choice::new(me(), "Leader: ready which planet", vec![ChoiceOption::new(theirs.as_str(), "planet")]),
+            "leader_xxchaagent_ready_planet",
+        );
+        let remove = contextual(
+            Choice::new(
+                me(),
+                "Leader: remove 1 infantry from that planet?",
+                vec![ChoiceOption::new("remove", "leader_xxchaagent_infantry"), ChoiceOption::new("keep", "leader_xxchaagent_infantry")],
+            ),
+            "leader_xxchaagent_remove_infantry",
+        );
+        let seen = observe(&state, &hub);
+        tuning::with(tuning::for_version(6), || assert_eq!(decide(&ready, &seen, &me(), 0), None));
+        tuning::with(staging(), || {
+            assert_eq!(decide(&ready, &seen, &me(), 0), Some(0));
+            assert_eq!(decide(&remove, &seen, &me(), 0), Some(1), "never the bot's own infantry");
+        });
     }
 }
