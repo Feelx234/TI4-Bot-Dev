@@ -40,14 +40,16 @@ use ti4_mcts_lab::{aligned, mix, outcome, rule_bot, start, unit, Asked, Decide, 
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// The default recording probability per tree kind (index = `TreeKind::index`): about 110 records per game.
-const RATES: [f64; 7] = [0.4, 0.12, 0.07, 0.3, 0.15, 1.0, 1.0];
+const RATES: [f64; KINDS] = [0.4, 0.12, 0.07, 0.3, 0.15, 1.0, 1.0, 1.0, 1.0, 1.0];
+/// The tree kinds.
+const KINDS: usize = TreeKind::ALL.len();
 
 #[derive(Clone)]
 struct Opts {
     eps: f64,
     eps_early: f64,
     early_rounds: u32,
-    rates: [f64; 7],
+    rates: [f64; KINDS],
     cap: usize,
 }
 
@@ -62,7 +64,7 @@ struct Stats {
     noisy: u64,
     put_back: u64,
     no_target: u64,
-    by_kind: [u64; 7],
+    by_kind: [u64; KINDS],
     wins: BTreeMap<String, f64>,
     vp: BTreeMap<String, f64>,
     seats: BTreeMap<String, u64>,
@@ -82,7 +84,7 @@ impl Stats {
         self.noisy += o.noisy;
         self.put_back += o.put_back;
         self.no_target += o.no_target;
-        for i in 0..7 {
+        for i in 0..KINDS {
             self.by_kind[i] += o.by_kind[i];
         }
         for (k, v) in &o.wins {
@@ -180,7 +182,7 @@ impl Decide for Gen {
     }
 }
 
-fn parse_rates(text: &str) -> Result<[f64; 7], String> {
+fn parse_rates(text: &str) -> Result<[f64; KINDS], String> {
     let mut rates = RATES;
     for part in text.split(',').filter(|p| !p.is_empty()) {
         let (name, v) = part.split_once('=').ok_or_else(|| format!("rate {part}: want kind=p"))?;

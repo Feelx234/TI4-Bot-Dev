@@ -7,7 +7,8 @@
 //! | key | value | default |
 //! |---|---|---|
 //! | `net` | a `.t4w` file: the [`crate::eval::NetEvaluator`] | (or `eval`) |
-//! | `eval` | any [`EvalSpec`] text (`uniform`, `rule`, `rule-flat`, `rollout:H`, `net:PATH`) | `rule` |
+//! | `eval` | any [`EvalSpec`] text (`uniform`, `rule`, `rule-flat`, `rollout:H`, `net:PATH`, `rule-net:PATH`, `flat-net:PATH`) | `rule` |
+//! | `pw` | the rule bot's prior mass of `eval=rule-net:PATH` (after it) | `0.6` |
 //! | `sims` | `FULL/FAST` simulations (playout cap), or one number for both | `32/8` |
 //! | `full` | the fraction of full searches | `0.25` |
 //! | `gumbel` | the root's Gumbel scale (0 at evaluation, 1 at self-play) | `0` |
@@ -35,6 +36,44 @@ use crate::eval::NetEvaluator;
 use crate::play::EvalSpec;
 use crate::search::{Config, Stats};
 use crate::selfplay::Recorder;
+
+/// The rule bot version the tables play (0: not set, the thread's tuning as it is, i.e. the shipped version). [`play_table`] installs its
+/// tuning on the calling thread before every game: the rule-bot seats, the agents' delegated questions and the rule bot inside the search
+/// all answer with it.
+static BOT_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Choose the rule bot version of every later [`play_table`]: a shipped version (1 to `MAX_BOT_VERSION`) or the staging table 7
+/// (`docs/BOT_XXCHA.md`).
+///
+/// # Errors
+/// Any other number.
+pub fn set_bot_version(version: u32) -> Result<(), String> {
+    if !(1..=ti4_rule_bot::tuning::MAX_BOT_VERSION).contains(&version) && version != 7 {
+        return Err(format!("bot version {version}: 1 to {} or the staging 7", ti4_rule_bot::tuning::MAX_BOT_VERSION));
+    }
+    BOT_VERSION.store(version, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// The rule bot version the tables play (the shipped one unless [`set_bot_version`] chose another).
+#[must_use]
+pub fn bot_version() -> u32 {
+    match BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => ti4_rule_bot::tuning::BOT_VERSION,
+        v => v,
+    }
+}
+
+/// `--bot-version N` of a binary's arguments: installs it ([`set_bot_version`]) and returns the version played.
+///
+/// # Errors
+/// A value that is not a known version.
+pub fn bot_version_from_args(args: &[String]) -> Result<u32, String> {
+    if let Some(text) = args.iter().position(|a| a == "--bot-version").and_then(|i| args.get(i + 1)) {
+        set_bot_version(text.parse().map_err(|_| format!("--bot-version {text}: not a number"))?)?;
+    }
+    Ok(bot_version())
+}
 
 /// A cache of loaded nets by path.
 #[derive(Default)]
@@ -89,10 +128,22 @@ impl SeatSpec {
             match k {
                 "net" => eval = Some(EvalSpec::Net(nets.get(v)?)),
                 "eval" => {
-                    eval = Some(match v.strip_prefix("net:") {
-                        Some(path) => EvalSpec::Net(nets.get(path)?),
-                        None => EvalSpec::parse(v)?,
+                    eval = Some(if let Some(path) = v.strip_prefix("net:") {
+                        EvalSpec::Net(nets.get(path)?)
+                    } else if let Some(path) = v.strip_prefix("rule-net:") {
+                        EvalSpec::NetValue { net: nets.get(path)?, rule_weight: Some(crate::eval::RuleBotPrior::default().weight) }
+                    } else if let Some(path) = v.strip_prefix("flat-net:") {
+                        EvalSpec::NetValue { net: nets.get(path)?, rule_weight: None }
+                    } else {
+                        EvalSpec::parse(v)?
                     });
+                }
+                "pw" => {
+                    let w: f32 = v.parse().map_err(|e| bad(&e))?;
+                    match &mut eval {
+                        Some(EvalSpec::NetValue { rule_weight: Some(rw), .. }) => *rw = w,
+                        _ => return Err(format!("seat {text}: pw needs eval=rule-net:PATH first")),
+                    }
                 }
                 "sims" => {
                     let (f, s) = v.split_once('/').unwrap_or((v, v));
@@ -161,6 +212,18 @@ pub struct TableGame {
 /// # Errors
 /// The start of the game, or a table of another size.
 pub fn play_table(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<u32>) -> Result<TableGame, String> {
+    play_table_recording(seed, specs, limits, record, None)
+}
+
+/// [`play_table`] recording only the MCTS seats in `recorded` (`None`: every MCTS seat): a league table records the learner's seats, not
+/// the earlier generations'.
+///
+/// # Errors
+/// As [`play_table`].
+pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<u32>, recorded: Option<&[u8]>) -> Result<TableGame, String> {
+    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
+    }
     let mut pos = start(&mcts_spec(seed))?;
     if specs.len() != pos.table().seats.len() {
         return Err(format!("{} specs for {} seats", specs.len(), pos.table().seats.len()));
@@ -178,7 +241,7 @@ pub fn play_table(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<
                 if m.peek {
                     agent = agent.with_determinizer(Box::new(PerfectInformation));
                 }
-                if let Some(net) = record {
+                if let Some(net) = record.filter(|_| recorded.is_none_or(|r| r.contains(&seat))) {
                     agent.recorder = Some(Recorder::new(seed, seed, net));
                 }
                 let (shared, handle) = Shared::new(agent);

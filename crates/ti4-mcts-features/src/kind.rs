@@ -1,6 +1,6 @@
 //! Which asks the search decides (docs/MCTS_BOT_PLAN.md 2.2) and a stable name per ask kind.
 
-use ti4_engine_core::choice::{objectives, strategy, tactical, turn, Ask, Choice};
+use ti4_engine_core::choice::{leaders, objectives, strategy, tactical, turn, Ask, Choice};
 
 /// The ask kinds the tree decides; every other ask is answered by the rule bot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,10 +20,19 @@ pub enum TreeKind {
     Score,
     /// `Strategy(ImperialScore)`.
     Imperial,
+    /// `Strategy(PeaceAccords)`: Xxcha's annexation after Diplomacy (a planet, or decline). Lane selfplay-3 (user 2026-11-08: the rule
+    /// bot of version 6 picked it at random).
+    PeaceAccords,
+    /// `Leaders(XxchaPlanet)`: Ggrocuto Rinn's "ready which planet" (the use itself is an action-menu option, [`Self::Menu`]).
+    AgentPlanet,
+    /// `Leaders(XxchaInfantry)`: Ggrocuto Rinn's "remove 1 infantry from that planet?" (offered only when the removal applies; the
+    /// rules version decides whose infantry, the features name the option either way).
+    AgentInfantry,
 }
 
 impl TreeKind {
-    pub const ALL: [Self; 7] = [Self::Draft, Self::Menu, Self::Closing, Self::Activate, Self::Move, Self::Score, Self::Imperial];
+    pub const ALL: [Self; 10] =
+        [Self::Draft, Self::Menu, Self::Closing, Self::Activate, Self::Move, Self::Score, Self::Imperial, Self::PeaceAccords, Self::AgentPlanet, Self::AgentInfantry];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -35,6 +44,9 @@ impl TreeKind {
             Self::Move => "move",
             Self::Score => "score",
             Self::Imperial => "imperial",
+            Self::PeaceAccords => "peace",
+            Self::AgentPlanet => "agent_planet",
+            Self::AgentInfantry => "agent_infantry",
         }
     }
 
@@ -58,6 +70,9 @@ pub const fn tree_kind(ask: &Ask) -> Option<TreeKind> {
         Ask::Tactical(tactical::Ask::Activate { .. }) | Ask::Strategy(strategy::Ask::TeWarfareTactical) => Some(TreeKind::Activate),
         Ask::Tactical(tactical::Ask::Move { .. }) => Some(TreeKind::Move),
         Ask::Objectives(objectives::Ask::Score { .. }) => Some(TreeKind::Score),
+        Ask::Strategy(strategy::Ask::PeaceAccords { .. }) => Some(TreeKind::PeaceAccords),
+        Ask::Leaders(leaders::Ask::XxchaPlanet) => Some(TreeKind::AgentPlanet),
+        Ask::Leaders(leaders::Ask::XxchaInfantry) => Some(TreeKind::AgentInfantry),
         _ => None,
     }
 }
@@ -106,6 +121,10 @@ mod tests {
         assert_eq!(tree_kind(&Ask::Tactical(tactical::Ask::Move { seat: Seat(0) })), Some(TreeKind::Move));
         assert_eq!(tree_kind(&Ask::Objectives(objectives::Ask::Score { vp: 3 })), Some(TreeKind::Score));
         assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::WarfareRecall)), None);
+        assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::PeaceAccords { controlled: 3 })), Some(TreeKind::PeaceAccords));
+        assert_eq!(tree_kind(&Ask::Leaders(leaders::Ask::XxchaPlanet)), Some(TreeKind::AgentPlanet));
+        assert_eq!(tree_kind(&Ask::Leaders(leaders::Ask::XxchaInfantry)), Some(TreeKind::AgentInfantry));
+        assert_eq!(tree_kind(&Ask::Leaders(leaders::Ask::HacanBranch)), None);
         for (i, k) in TreeKind::ALL.iter().enumerate() {
             assert_eq!(k.index(), i);
         }

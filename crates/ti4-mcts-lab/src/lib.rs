@@ -133,7 +133,8 @@ pub fn set_bot_version(version: u32) -> Result<(), String> {
         return Err(format!("bot version {version}: 1 to {} or the staging 7", ti4_rule_bot::tuning::MAX_BOT_VERSION));
     }
     BOT_VERSION.store(version, std::sync::atomic::Ordering::SeqCst);
-    Ok(())
+    // The core driver's tables (`ti4_mcts::seats::play_table`, the `mcts:` agents of `mcts_eval`) install it too.
+    ti4_mcts::seats::set_bot_version(version)
 }
 
 /// The rule bot version the lab's games play (the shipped one unless [`set_bot_version`] chose another). Every report and

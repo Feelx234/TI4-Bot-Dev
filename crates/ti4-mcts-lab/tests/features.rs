@@ -329,3 +329,72 @@ fn the_caching_encoder_and_the_counted_reach_equal_the_reference() {
         }
     }
 }
+
+/// Lane selfplay-3: Peace Accords and Ggrocuto Rinn's ready question are tree kinds; every option names its planet (the planet columns,
+/// the system pointer), the decline names none; the agent's action-menu option carries what readying is worth.
+#[test]
+fn the_xxcha_questions_are_tree_kinds_with_planet_columns() {
+    let seen_names = |t: &Table, core: &CoreState, choice: &Choice| {
+        let seen = Seen::new(core, t.kernel, choice.actor);
+        encode::column_names(&seen, choice)[4].clone()
+    };
+    let col = |names: &[String], n: &str| names.iter().position(|x| x == n).unwrap_or_else(|| panic!("column {n}"));
+    let mut checked = [false; 3];
+    for seed in 1..40u64 {
+        if checked.iter().all(|c| *c) {
+            break;
+        }
+        for (i, k) in [TreeKind::PeaceAccords, TreeKind::AgentPlanet].into_iter().enumerate() {
+            if checked[i] {
+                continue;
+            }
+            let (t, mut pos) = start(&ti4_mcts_lab::spec(seed)).expect("the table builds");
+            let mut c = Catch { want: move |a: &Asked<'_>| kind::tree_kind_of(a.choice) == Some(k) && a.choice.opts.len() >= 2, got: None };
+            let _ = ti4_mcts_lab::play(&t, &mut pos, &mut c, 6000, 12, |_, _| {});
+            let Some((core, choice)) = c.got else { continue };
+            let e = enc(&t, &core, &choice);
+            let names = seen_names(&t, &core, &choice);
+            let (planet, ptr) = (col(&names, "planet"), 0);
+            for (j, o) in choice.opts.iter().enumerate() {
+                let row = &e.opt[j * FA..(j + 1) * FA];
+                let named = !o.is_decline();
+                assert_eq!(row[planet], if named { 1.0 } else { 0.0 }, "{k:?} option {j}");
+                if named {
+                    assert!(e.opt_ptr[j * 3 + ptr] >= 0, "{k:?} option {j} points at its system");
+                    assert!(row[col(&names, "planet_resources")] + row[col(&names, "planet_influence")] > 0.0 || row[col(&names, "planet_legendary")] == 0.0);
+                }
+                if k == TreeKind::AgentPlanet {
+                    assert_eq!(row[col(&names, "planet_exhausted")], 1.0, "the ready question offers exhausted planets");
+                }
+                if k == TreeKind::PeaceAccords && named {
+                    assert_eq!(row[col(&names, "planet_mine")], 0.0, "Peace Accords annexes another's or a free planet");
+                }
+            }
+            let seen = Seen::new(&core, t.kernel, choice.actor);
+            let glob = &encode::column_names(&seen, &choice)[3];
+            assert_eq!(e.glob[col(glob, &format!("ask_{}", k.name()))], 1.0, "the global block names the kind");
+            checked[i] = true;
+        }
+        if !checked[2] {
+            let (t, mut pos) = start(&ti4_mcts_lab::spec(seed)).expect("the table builds");
+            let agent = |a: &Asked<'_>| {
+                a.choice.opts.iter().any(|o| matches!(o, ti4_engine_core::choice::Opt::Turn(ti4_engine_core::choice::turn::Opt::Leader(ti4_engine_core::generated::Leader::GgrocutoRinn))))
+            };
+            let mut c = Catch { want: agent, got: None };
+            let _ = ti4_mcts_lab::play(&t, &mut pos, &mut c, 6000, 12, |_, _| {});
+            if let Some((core, choice)) = c.got {
+                let e = enc(&t, &core, &choice);
+                let names = seen_names(&t, &core, &choice);
+                let own = col(&names, "agent_own_exhausted");
+                let rows: Vec<f32> = (0..choice.opts.len()).map(|j| e.opt[j * FA + own]).collect();
+                let at = choice.opts.iter().position(|o| matches!(o, ti4_engine_core::choice::Opt::Turn(ti4_engine_core::choice::turn::Opt::Leader(_)))).expect("the agent");
+                let seen = Seen::new(&core, t.kernel, choice.actor);
+                let exhausted = seen.controlled_planets(choice.actor).as_slice().iter().filter(|(_, p)| !seen.planet_is_ready(*p)).count();
+                assert!((rows[at] - exhausted as f32 / 4.0).abs() < 1e-6);
+                assert!(rows.iter().enumerate().all(|(j, v)| j == at || *v == 0.0), "only the agent's option carries the columns");
+                checked[2] = true;
+            }
+        }
+    }
+    assert_eq!(checked, [true; 3], "Peace Accords, the ready question and the agent's menu option were all reached");
+}

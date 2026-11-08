@@ -3,6 +3,7 @@
 //! ```text
 //! mcts_selfplay --net W.t4w --gen K --games N --first SEED --out DIR [--workers 4] [--sims 32/8] [--full 0.25] [--gumbel 1]
 //!               [--mix 0.2] [--lambda 0.95] [--per-shard 20] [--max-rounds 12] [--max-secs S] [--seed X]
+//!               [--league A.t4w,B.t4w,...] [--league-frac 0.3] [--bot-version N]
 //! ```
 //!
 //! * Every seat searches (`MctsAgent`, the net as evaluator, determinised roots, Gumbel noise `--gumbel` at the root for exploration);
@@ -13,6 +14,11 @@
 //! * Value targets: TD(`--lambda`) over the seat's next root values, ending in the outcome (`z`); the outcome itself as `zo`; the final
 //!   points as `vp` (aux). Shards in the L1 format (`ti4-mcts-features::shard`), one per worker per `--per-shard` games, named
 //!   `s<first seed>-w<worker>`; games with an engine error are dropped.
+//! * League (lane selfplay-3): a share `--league-frac` of the tables (those without rule bots, decided by the seed) puts 1 or 2 seats of a
+//!   net of `--league` (earlier generations, one drawn per seat by the seed) at the table; they search with the same settings and are
+//!   not recorded (the learner's seats are). Their results are counted in `summary.json` (`league_*`).
+//! * `--bot-version N`: the rule bot's tuning at the rule-bot seats and for every delegated question (`ti4_mcts::seats::set_bot_version`;
+//!   7 = the staging Xxcha fixes).
 //! * `--peek`: perfect-information roots (diagnostics only; the default determinises every root).
 //! * `--max-secs`: stop starting games after that many seconds (the loop's time box); `DIR/summary.json` at the end.
 
@@ -25,7 +31,7 @@ use serde_json::json;
 use ti4_engine_search::driver::Limits;
 use ti4_mcts::play::EvalSpec;
 use ti4_mcts::search::{Config, Stats};
-use ti4_mcts::seats::{MctsSpec, NetCache, SeatSpec, play_table, score};
+use ti4_mcts::seats::{MctsSpec, NetCache, SeatSpec, bot_version_from_args, play_table_recording, score};
 use ti4_mcts_features::shard::ShardWriter;
 
 #[global_allocator]
@@ -47,6 +53,12 @@ fn rule_seats(seed: u64, share: f64) -> Vec<u8> {
     if unit(seed ^ 0x6d69_78) >= share {
         return Vec::new();
     }
+    some_seats(seed, 0)
+}
+
+/// One or two seats of the table of `seed`, drawn by the seed (`salt` 0: the rule-bot seats as before).
+fn some_seats(seed: u64, salt: u64) -> Vec<u8> {
+    let seed = seed ^ salt;
     let n = 1 + (mix(seed ^ 0x6e) % 2) as usize;
     let mut seats: Vec<u8> = (0..4).collect();
     for i in 0..4 {
@@ -58,6 +70,14 @@ fn rule_seats(seed: u64, share: f64) -> Vec<u8> {
     out
 }
 
+/// The league seats of the table of `seed` (seat, index into the league) when it has no rule bot: a share `frac` of all tables.
+fn league_seats(seed: u64, mix_share: f64, frac: f64, league: usize) -> Vec<(u8, usize)> {
+    if league == 0 || frac <= 0.0 || unit(seed ^ 0x6c65_6167) * (1.0 - mix_share).max(1e-9) >= frac {
+        return Vec::new();
+    }
+    some_seats(seed, 0x6c65_6167_7565).into_iter().map(|s| (s, (mix(seed ^ 0x6e65_74 ^ u64::from(s)) % league as u64) as usize)).collect()
+}
+
 #[derive(Default)]
 struct Totals {
     games: u64,
@@ -67,6 +87,11 @@ struct Totals {
     records: u64,
     td_gap: f64,
     mixed_tables: u64,
+    league_tables: u64,
+    learner_wins_league: f64,
+    learner_seats_league: f64,
+    league_wins: f64,
+    league_seat_count: f64,
     mcts_wins_mixed: f64,
     mcts_seats_mixed: f64,
     rule_wins_mixed: f64,
@@ -84,6 +109,8 @@ struct Totals {
 
 struct Opts {
     spec: MctsSpec,
+    league: Vec<MctsSpec>,
+    league_frac: f64,
     generation: u32,
     mix: f64,
     lambda: f32,
@@ -117,8 +144,20 @@ fn worker(id: usize, o: &Opts, next: &AtomicU64, end: u64, out: &Path, tot: &Mut
             break;
         }
         let rules = rule_seats(seed, o.mix);
-        let specs: Vec<SeatSpec> = (0..4u8).map(|s| if rules.contains(&s) { SeatSpec::Rule } else { SeatSpec::Mcts(Box::new(o.spec.clone())) }).collect();
-        let g = match play_table(seed, &specs, o.limits, Some(o.generation)) {
+        let league = if rules.is_empty() { league_seats(seed, o.mix, o.league_frac, o.league.len()) } else { Vec::new() };
+        let specs: Vec<SeatSpec> = (0..4u8)
+            .map(|s| {
+                if rules.contains(&s) {
+                    SeatSpec::Rule
+                } else if let Some((_, i)) = league.iter().find(|(x, _)| *x == s) {
+                    SeatSpec::Mcts(Box::new(o.league[*i].clone()))
+                } else {
+                    SeatSpec::Mcts(Box::new(o.spec.clone()))
+                }
+            })
+            .collect();
+        let learner: Vec<u8> = (0..4u8).filter(|s| !rules.contains(s) && !league.iter().any(|(x, _)| x == s)).collect();
+        let g = match play_table_recording(seed, &specs, o.limits, Some(o.generation), Some(&learner)) {
             Ok(g) => g,
             Err(e) => {
                 if let Ok(mut t) = tot.lock() {
@@ -141,6 +180,19 @@ fn worker(id: usize, o: &Opts, next: &AtomicU64, end: u64, out: &Path, tot: &Mut
         let zv = [z[0], z[1], z[2], z[3]];
         for (i, f) in g.factions.iter().enumerate() {
             *t.wins_by_faction.entry(f.clone()).or_default() += f64::from(z[i]);
+        }
+        if !league.is_empty() {
+            t.league_tables += 1;
+            for s in 0..4u8 {
+                let zi = f64::from(z[usize::from(s)]);
+                if learner.contains(&s) {
+                    t.learner_wins_league += zi;
+                    t.learner_seats_league += 1.0;
+                } else {
+                    t.league_wins += zi;
+                    t.league_seat_count += 1.0;
+                }
+            }
         }
         if !rules.is_empty() {
             t.mixed_tables += 1;
@@ -203,6 +255,8 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2)
     };
+    let bot_version = bot_version_from_args(&args).unwrap_or_else(|e| fail(e));
+    eprintln!("rule bot version {bot_version}");
     let net_path = get("--net").unwrap_or_else(|| fail("--net W.t4w".to_owned()));
     let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out DIR".to_owned())));
     let mut nets = NetCache::default();
@@ -217,8 +271,16 @@ fn main() {
         seed: num("--seed", f64::from(0x6d63_7473u32)) as u64,
         ..Config::default()
     };
+    let peek = args.iter().any(|a| a == "--peek");
+    let league_paths: Vec<String> = get("--league").map(|t| t.split(',').filter(|x| !x.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
+    let league: Vec<MctsSpec> = league_paths
+        .iter()
+        .map(|p| MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(nets.get(p).unwrap_or_else(|e| fail(e))), peek })
+        .collect();
     let o = Opts {
-        spec: MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(net), peek: args.iter().any(|a| a == "--peek") },
+        spec: MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(net), peek },
+        league,
+        league_frac: num("--league-frac", 0.0),
         generation: num("--gen", 0.0) as u32,
         mix: num("--mix", 0.2),
         lambda: num("--lambda", 0.95) as f32,
@@ -248,7 +310,9 @@ fn main() {
     let ok = (t.games as usize).saturating_sub(t.errors.len()).max(1) as f64;
     let share = |w: f64, n: f64| if n > 0.0 { w / n } else { 0.0 };
     let summary = json!({
-        "net": net_path, "gen": o.generation, "first": first, "games_asked": games, "games": t.games, "finished": t.finished, "round_capped": t.capped,
+        "net": net_path, "gen": o.generation, "rule_bot_version": bot_version, "league": league_paths, "league_frac": o.league_frac,
+        "league_tables": t.league_tables, "learner_share_in_league": share(t.learner_wins_league, t.learner_seats_league), "learner_seats_in_league": t.learner_seats_league,
+        "league_share_in_league": share(t.league_wins, t.league_seat_count), "league_seats_in_league": t.league_seat_count, "first": first, "games_asked": games, "games": t.games, "finished": t.finished, "round_capped": t.capped,
         "errors": t.errors.len(), "error_samples": t.errors.iter().take(10).collect::<Vec<_>>(),
         "records": t.records, "records_per_game": t.records as f64 / ok, "td_target_l1_gap_to_outcome": if t.records > 0 { t.td_gap / t.records as f64 } else { 0.0 },
         "config": {"sims_full": cfg.sims_full, "sims_fast": cfg.sims_fast, "full_fraction": cfg.full_fraction, "gumbel_scale": cfg.gumbel_scale,

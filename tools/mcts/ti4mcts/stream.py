@@ -24,7 +24,7 @@ from .data import Shard, make_batch
 from .export import write_fixtures, write_weights
 from .model import Config, Net, losses, parameter_count
 
-TREE_KINDS = ["draft", "menu", "closing", "activate", "move", "score", "imperial"]
+TREE_KINDS = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry"]
 UNIFORM_CE = float(np.log(4.0))
 
 
