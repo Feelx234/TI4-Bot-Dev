@@ -15,6 +15,7 @@
 //! | `seed` | the search seed (mixed with the game seed and the seat) | `Config::default` |
 //! | `peek` | `1`: perfect information (tests only); `0`: determinised roots | `0` |
 //! | `reuse` | `0`/`1` tree reuse | `1` |
+//! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
 //! Nets are loaded once per path ([`NetCache`]) and shared between the seats and the worker threads.
 
@@ -104,7 +105,21 @@ impl SeatSpec {
                 "seed" => cfg.seed = v.parse().map_err(|e| bad(&e))?,
                 "peek" => peek = v == "1",
                 "reuse" => cfg.reuse = v == "1",
-                _ => return Err(format!("seat {text}: unknown key {k}")),
+                "mode" => match v {
+                    "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
+                    "default" => cfg.round = None,
+                    _ => return Err(format!("seat {text}: mode={v}: want round or default")),
+                },
+                _ => {
+                    let mut r = cfg.round.unwrap_or_default();
+                    if !r.set(k, v).map_err(|e| format!("seat {text}: {e}"))? {
+                        return Err(format!("seat {text}: unknown key {k}"));
+                    }
+                    if cfg.round.is_none() {
+                        return Err(format!("seat {text}: {k} needs mode=round first"));
+                    }
+                    cfg.round = Some(r);
+                }
             }
         }
         Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek })))

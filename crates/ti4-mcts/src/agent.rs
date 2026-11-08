@@ -180,7 +180,16 @@ impl MctsAgent {
         }
         root_pos.trim_ledger();
         let mut stats = Stats::default();
-        let tree = match self.reusable(pos, choice, &cands, lm) {
+        // Round mode: a major question gets the round-deep search (a fresh tree; round trees are not kept); a minor one (a `Move`) the
+        // default search as before.
+        let round = self.cfg.round.filter(|_| crate::round::is_major(kind));
+        let cfg = if self.cfg.round.is_some() && round.is_none() { Config { round: None, ..self.cfg.clone() } } else { self.cfg.clone() };
+        let keep = cfg.reuse && round.is_none();
+        let reused = if round.is_none() { self.reusable(pos, choice, &cands, lm) } else {
+            self.clear_tree();
+            None
+        };
+        let tree = match reused {
             Some(mut t) => {
                 stats.reused += 1;
                 stats.reused_nodes += t.len() as u64;
@@ -193,7 +202,7 @@ impl MctsAgent {
                 new_root(root_pos, cands, lm, key, self.eval.as_mut(), &mut stats)?
             }
         };
-        let mut s = Searcher::new(&self.cfg, self.eval.as_mut(), tree);
+        let mut s = Searcher::new(&cfg, self.eval.as_mut(), tree);
         s.stats = stats;
         let result = s.run(budget, &mut rng, full)?;
         if let Some(e) = s.first_error.take()
@@ -205,7 +214,7 @@ impl MctsAgent {
         self.stats.add(&result.stats);
         self.counts.searched += 1;
         self.counts.full += u64::from(full);
-        if self.cfg.reuse {
+        if keep {
             self.cursor = Some(tree.root);
             self.tree = Some(tree);
         }
