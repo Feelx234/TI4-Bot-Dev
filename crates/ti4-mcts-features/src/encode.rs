@@ -8,7 +8,7 @@
 //! column names instead of the values ([`crate::schema`]). The widths are constants ([`FS`], [`FP`], [`FO`], [`FG`], [`FA`]);
 //! a test checks that the code writes exactly that many columns.
 
-use ti4_engine_core::choice::{leaders, objectives, strategy, tactical, turn, Choice, Opt};
+use ti4_engine_core::choice::{leaders, objectives, strategy, tactical, turn, Ask, Choice, Opt};
 use ti4_engine_core::generated::{Faction, Leader, Planet, PlanetTrait, System, Technology, TechType, UnitBaseType};
 use ti4_engine_core::query::objectives::Imagined;
 use ti4_engine_core::seen::Seen;
@@ -19,7 +19,8 @@ use crate::filter;
 use crate::kind::{self, TreeKind};
 
 /// Bump on any change of the layout or the meaning of a column. 2: the Xxcha tree kinds (Peace Accords, Ggrocuto Rinn's planet and
-/// infantry questions) in the global block and the planet / agent option columns (lane selfplay-3).
+/// infantry questions; the secondaries, the research and Construction's placement) in the global block and the planet / agent / secondary
+/// / research option columns (lane selfplay-3).
 pub const FEATURE_VERSION: u32 = 2;
 /// System slots (the map's placed systems in hex order; Learn to Play 4p has 37).
 pub const MAX_SYS: usize = 40;
@@ -50,11 +51,15 @@ pub const FO: usize = 6 + SEATS + 2 * SEATS;
 /// Global columns.
 pub const FG: usize = 1 + 4 + 1 + 1 + (TreeKind::ALL.len() + 1) + 1 + 1;
 /// Columns per option.
-pub const FA: usize = 2 + 4 + 1 + 17 + 12 + 2 + 2 + PLANET_COLS + AGENT_COLS;
+pub const FA: usize = 2 + 4 + 1 + 17 + 12 + 2 + 2 + PLANET_COLS + AGENT_COLS + SECONDARY_COLS + RESEARCH_COLS;
 /// The option columns of a planet an option names (Peace Accords' annexation, Ggrocuto Rinn's ready question) and of the removal answer.
 const PLANET_COLS: usize = 13;
 /// The option columns of Ggrocuto Rinn's use in the action menu.
 const AGENT_COLS: usize = 3;
+/// The option columns of a secondary's follow question.
+const SECONDARY_COLS: usize = 16;
+/// The option columns of a research and of a structure placement.
+const RESEARCH_COLS: usize = 9;
 
 /// Where the values go: the numbers ([`Vals`]) or the column names ([`Names`]).
 pub trait Sink {
@@ -516,7 +521,8 @@ fn global_block(s: &mut impl Sink, seen: &Seen<'_>, choice: &Choice) {
     s.put(b(seen.active() == Some(choice.actor)), &|| "actor_is_active".into());
 }
 
-fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt, keep: bool, why: u8, ptr: &mut [i16; PTRS], objs: &[ObjectiveRef]) {
+#[allow(clippy::too_many_arguments)]
+fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, o: &Opt, keep: bool, why: u8, ptr: &mut [i16; PTRS], objs: &[ObjectiveRef]) {
     s.put(b(o.is_decline()), &|| "decline".into());
     s.put(b(matches!(o, Opt::Done)), &|| "done".into());
     s.put(b(keep), &|| "kept".into());
@@ -593,12 +599,82 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt, keep: bo
     }), &|| "score_vp".into());
     planet_cols(s, seen, f, o, ptr);
     agent_cols(s, seen, f, o);
+    secondary_cols(s, seen, f, ask, o);
+    research_cols(s, o);
+}
+
+/// The actor's ready resources and influence, and the resources + influence of its exhausted planets.
+fn spend_of(seen: &Seen<'_>, actor: Seat) -> (u32, u32, u32) {
+    let (mut res, mut inf, mut exhausted) = (0u32, 0u32, 0u32);
+    for (_, p) in seen.controlled_planets(actor).as_slice() {
+        let d = p.data();
+        if seen.planet_is_ready(*p) {
+            res += u32::from(d.resources);
+            inf += u32::from(d.influence);
+        } else {
+            exhausted += u32::from(d.resources) + u32::from(d.influence);
+        }
+    }
+    (res, inf, exhausted)
+}
+
+/// [`SECONDARY_COLS`] columns on the answers of a follow question (`Strategy(Follow)`, `Strategy(CrisisPact)`): which answer (follow, skip,
+/// a token-free waiver or another way), the card (initiative one-hot), whether following costs a strategy token, the tokens left after it,
+/// what the actor can spend (ready resources, influence) and the worth of its exhausted planets (Diplomacy's readying).
+fn secondary_cols(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, o: &Opt) {
+    let (card, costs) = match ask {
+        Ask::Strategy(strategy::Ask::Follow { card, costs_token, .. }) => (Some(*card), *costs_token),
+        Ask::Strategy(strategy::Ask::CrisisPact { card }) => (Some(*card), false),
+        _ => (None, false),
+    };
+    let on = card.is_some();
+    let follow = on && matches!(o, Opt::Strategy(strategy::Opt::Follow));
+    let skip = on && matches!(o, Opt::Strategy(strategy::Opt::Skip));
+    let other = on && !follow && !skip && !o.is_decline();
+    let tokens = seen.seat(f.actor).map_or(0, |v| v.strategic_tokens);
+    let after = if follow && costs { tokens.saturating_sub(1) } else { tokens };
+    let (res, inf, exhausted) = if on { spend_of(seen, f.actor) } else { (0, 0, 0) };
+    s.put(b(follow), &|| "follow_yes".into());
+    s.put(b(skip || (on && o.is_decline())), &|| "follow_skip".into());
+    s.put(b(other), &|| "follow_other".into());
+    s.put(b(on && costs), &|| "follow_costs_token".into());
+    s.put(if on { after as f32 / 4.0 } else { 0.0 }, &|| "follow_tokens_after".into());
+    s.put(res as f32 / 10.0, &|| "follow_ready_resources".into());
+    s.put(inf as f32 / 10.0, &|| "follow_ready_influence".into());
+    s.put(exhausted as f32 / 10.0, &|| "follow_exhausted_worth".into());
+    for i in 1..=8u8 {
+        s.put(b(card.is_some_and(|c| c.data().initiative == i)), &|| format!("follow_card_{i}"));
+    }
+}
+
+/// [`RESEARCH_COLS`] columns: a research option's technology (colour one-hot, unit upgrade, prerequisite count) and a structure placement
+/// (PDS or space dock; its planet is in the planet columns).
+fn research_cols(s: &mut impl Sink, o: &Opt) {
+    let tech = match o {
+        Opt::Strategy(strategy::Opt::Research(t)) => Some(*t),
+        _ => None,
+    };
+    s.put(b(tech.is_some()), &|| "research".into());
+    for t in TECH_TYPES {
+        s.put(b(tech.is_some_and(|x| x.data().types.contains(&t))), &|| format!("research_{t:?}"));
+    }
+    let pre = tech.map_or(0u32, |t| {
+        let p = t.data().prerequisites;
+        u32::from(p.blue) + u32::from(p.green) + u32::from(p.red) + u32::from(p.yellow)
+    });
+    s.put(pre as f32 / 3.0, &|| "research_prerequisites".into());
+    let structure = match o {
+        Opt::Strategy(strategy::Opt::Structure { pds, .. }) => Some(*pds),
+        _ => None,
+    };
+    s.put(b(structure.is_some()), &|| "structure".into());
+    s.put(b(structure == Some(true)), &|| "structure_pds".into());
 }
 
 /// The planet an option names and its system: Peace Accords' `Annex`, a leader's `Planet` (Ggrocuto Rinn's ready question).
 fn option_planet(f: &Frame, o: &Opt) -> Option<(Option<System>, Planet)> {
     match o {
-        Opt::Strategy(strategy::Opt::Annex(system, planet)) => Some((Some(*system), *planet)),
+        Opt::Strategy(strategy::Opt::Annex(system, planet) | strategy::Opt::Structure { system, planet, .. }) => Some((Some(*system), *planet)),
         Opt::Leaders(leaders::Opt::Planet(planet, shown)) => {
             Some((shown.system.or_else(|| f.systems.iter().copied().find(|x| x.data().planets.contains(planet))), *planet))
         }
@@ -779,7 +855,7 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
         let keep = kept.as_ref().is_none_or(|k| k.keep[i]);
         let why = kept.as_ref().map_or(0, |k| k.why[i]);
         let mut ptr = [-1i16; PTRS];
-        option_block(&mut Vals(&mut e.opt), seen, &f, o, keep, why, &mut ptr, &objs);
+        option_block(&mut Vals(&mut e.opt), seen, f, &choice.ask, o, keep, why, &mut ptr, &objs);
         e.opt_kind.push(bucket(&opt_name(o)));
         e.opt_ptr.extend_from_slice(&ptr);
         e.mask.push(keep);
@@ -801,6 +877,6 @@ pub fn column_names(seen: &Seen<'_>, choice: &Choice) -> [Vec<String>; 5] {
     global_block(&mut glob, seen, choice);
     let mut opt = Names::default();
     let mut ptr = [-1i16; PTRS];
-    option_block(&mut opt, seen, &f, &Opt::Done, true, 0, &mut ptr, &[]);
+    option_block(&mut opt, seen, &f, &choice.ask, &Opt::Done, true, 0, &mut ptr, &[]);
     [sys.0, seat.0, obj.0, glob.0, opt.0]
 }
