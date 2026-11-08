@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! mcts_eval --agent policy:W.t4w [--mode bench] [--seeds 24] [--first 900000] [--workers 4] [--out report.json]
-//!           [--sprt 0.25,0.30] [--agreement]
+//!           [--sprt 0.25,0.30] [--agreement] [--bot-version N]
 //! mcts_eval --mode gate --agent policy:CAND.t4w --vs policy:BEST.t4w [--sprt 0.5,0.55] ...
 //! mcts_eval --agent mcts:net=W.t4w,sims=32/8 [--baseline-cache FILE] ...            (lane L8: search seats, the core driver)
 //! mcts_eval --mode gate --agent mcts:net=NEW.t4w,sims=32/8 --vs mcts:net=OLD.t4w,sims=32/8 --sprt-stop [--max-rounds 12] ...
@@ -24,6 +24,8 @@
 //!   seats). `--baseline-cache FILE` keeps the all-rule-bot games by seed (core driver only) so that a series of benches (one per
 //!   generation) plays them once. `--sprt-stop`: stop dispatching games once the SPRT over the completed prefix (in job order)
 //!   decides (the gate's early stop). `--max-rounds` (default 12) caps the core driver's games.
+//! * `--bot-version N`: the rule bot's tuning (default the shipped `BOT_VERSION`; 7 = the staging table `tuning::v7`). It changes the
+//!   baseline and every delegated ask, so the report names it (`rule_bot_version`) and comparisons must too.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -202,6 +204,11 @@ fn share(wins: f64, n: f64) -> Value {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let bot_version = ti4_mcts_lab::bot_version_from_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    eprintln!("rule bot version {bot_version}");
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let num = |flag: &str, d: u64| get(flag).and_then(|v| v.parse().ok()).unwrap_or(d);
     let mode = get("--mode").unwrap_or_else(|| "bench".to_owned());
@@ -373,6 +380,7 @@ fn main() {
         .into();
     let report = json!({
         "mode": mode,
+        "rule_bot_version": bot_version,
         "agent": agent_text,
         "vs": if gate { vs_text.clone() } else { "rule".to_owned() },
         "seeds": [first, first + seeds],

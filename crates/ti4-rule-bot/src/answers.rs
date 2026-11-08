@@ -20,7 +20,55 @@ use ti4_engine::choice::{Choice, ChoiceOption};
 use ti4_model::id::{PlanetId, PlayerId, SystemId};
 
 use crate::backward::agenda::{AgendaBias, agenda_kind};
-use crate::{is_ship, payload_str, planet_worth, tuning};
+use crate::{is_ship, payload_str, planet_worth, planet_worth_for, tuning};
+
+/// Peace Accords (knob `xxcha_peace_accords`): an annexed planet is free, so never decline; the
+/// worthiest planet ([`planet_worth_for`], a technology specialty a quarter point more), ties to
+/// the first offered. Decline only when nothing but the decline is offered.
+fn peace_accords(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
+    let worth = |id: &str| {
+        let specialty = ti4_content::galaxy::planet(seen.content(), id, seen.sources())
+            .is_some_and(|r| !r.tech_specialties().is_empty());
+        planet_worth_for(seen, me, id) + if specialty { 0.25 } else { 0.0 }
+    };
+    choice
+        .options
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !o.is_decline())
+        .map(|(i, o)| (i, worth(&o.id)))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(i, _)| i)
+        .or_else(|| choice.options.iter().position(ChoiceOption::is_decline))
+}
+
+/// Quash (knob `xxcha_quash`): a strategy token is dear (it pays the next round's secondaries),
+/// so the default is to decline. Used only when the revealed agenda's forecast for the seat
+/// (`agenda_vote::forecast_value`: the outcome odds with the seat's own votes behind its best
+/// outcome, times the value of each outcome) loses at least `quash_threshold` value points and a
+/// token stays in the pool, or `quash_last_threshold` when the last token would go. No memory: a
+/// second use in one agenda phase needs a second agenda that bad and still a spare token.
+fn quash(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
+    let decline = choice.options.iter().position(|o| o.id != "use");
+    let use_it = choice.options.iter().position(|o| o.id == "use");
+    let agenda = choice
+        .details
+        .get("agenda")
+        .and_then(|a| a.get("id"))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| seen.agenda_in_play());
+    let tokens = seen.seat(me).map_or(0, |s| s.strategic_tokens);
+    let bar = if tokens >= 2 {
+        tuning::quash_threshold()
+    } else {
+        tuning::quash_last_threshold()
+    };
+    let bad = tokens >= 1
+        && agenda
+            .and_then(|a| crate::agenda_vote::forecast_value(seen, me, a))
+            .is_some_and(|value| value <= -bar);
+    if bad { use_it.or(decline) } else { decline.or(use_it) }
+}
 
 /// The answer for one of the questions above, or `None` to keep the random pick.
 pub fn pick(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
@@ -114,6 +162,8 @@ pub fn pick_with(
                 .or_else(|| choice.options.iter().position(ChoiceOption::is_decline))
         }
         "ready_planet" if tuning::misc_rule() => ready_best_planet(choice, seen),
+        "peace_accords_annex" if tuning::xxcha_peace_accords() => peace_accords(choice, seen, me),
+        "quash" if tuning::xxcha_quash() => quash(choice, seen, me),
         "retreat_to" if tuning::misc_rule() => retreat_to(choice, seen, me),
         "trade_choose_replenish" if tuning::misc_rule() => {
             choice.options.iter().position(|o| o.id == "done")
@@ -890,5 +940,94 @@ mod tests {
         assert_eq!(pick(&vote, &seen(&state), &me), Some(2));
         let bias = AgendaBias { dp: true };
         assert_eq!(pick_with(&vote, &seen(&state), &me, &bias), Some(1));
+    }
+
+    fn xxcha_table() -> ti4_model::state::GameState {
+        ti4_engine::fixtures::seated_game(&[("a", "xxcha"), ("b", "sol"), ("c", "letnev"), ("d", "jolnar")], POK)
+    }
+
+    /// Audit 2026-11-08 (regression): Peace Accords was left to chance (30% declined, the worthiest
+    /// planet in about half the takes). The staging bot never declines and takes the worthiest.
+    #[test]
+    fn peace_accords_never_declines_and_annexes_the_worthiest_planet() {
+        let state = xxcha_table();
+        let me = PlayerId::new("a");
+        let worth = |id: &str| planet_worth(&seen(&state), id);
+        // Three planets of different worth, the poorest first (Mecatol Rex left out: its bonus).
+        let mut planets: Vec<&str> = vec!["lodor", "abyz", "wellon", "arnor", "lazar"];
+        planets.sort_by(|a, b| worth(a).total_cmp(&worth(b)));
+        let annex = |ids: &[&str]| {
+            let mut options = vec![ChoiceOption::decline()];
+            options.extend(ids.iter().map(|id| ChoiceOption::new(*id, "planet")));
+            with_subtype(Choice::new(me.clone(), "Peace Accords", options), "peace_accords_annex")
+        };
+        let best = *planets.last().expect("planets");
+        let choice = annex(&planets);
+        tuning::with(tuning::for_version(7), || {
+            let picked = pick_with(&choice, &seen(&state), &me, &AgendaBias::default()).expect("an answer");
+            assert_eq!(choice.options[picked].id, best);
+            // Ties go to the first offered.
+            let twice = annex(&[best, best]);
+            assert_eq!(pick_with(&twice, &seen(&state), &me, &AgendaBias::default()), Some(1));
+            // Nothing but the decline: decline.
+            assert_eq!(pick_with(&annex(&[]), &seen(&state), &me, &AgendaBias::default()), Some(0));
+        });
+        tuning::with(tuning::for_version(6), || {
+            assert_eq!(pick_with(&choice, &seen(&state), &me, &AgendaBias::default()), None, "v6: chance");
+        });
+    }
+
+    fn quash_choice(me: &PlayerId, agenda: &str) -> Choice {
+        let mut choice = with_subtype(
+            Choice::new(
+                me.clone(),
+                "Quash?",
+                vec![ChoiceOption::new("use", "promissory_note"), ChoiceOption::decline()],
+            ),
+            "quash",
+        );
+        choice.details.insert("agenda".to_owned(), serde_json::json!({ "id": agenda }));
+        choice
+    }
+
+    /// Audit 2026-11-08 (regression): Quash was used on half its offers, 94% of uses emptying the
+    /// strategy pool. The staging bot declines unless the forecast is clearly bad, and needs a much
+    /// worse one to spend the last token.
+    #[test]
+    fn quash_is_declined_unless_the_agenda_is_clearly_bad_and_a_token_stays() {
+        let mut state = xxcha_table();
+        let me = PlayerId::new("a");
+        let records = ContentStore::embedded().records(ti4_model::content_types::ContentType::Agendas);
+        let aliases: Vec<String> = records.iter().filter_map(|r| r.text("alias").map(str::to_owned)).collect();
+        let decline = 1;
+        let (mut used, mut declined) = (0, 0);
+        for tokens in [3, 1] {
+            state.players.iter_mut().find(|p| p.id == me).expect("seat").strategic_tokens = tokens;
+            tuning::with(tuning::for_version(7), || {
+                for alias in &aliases {
+                    let value = crate::agenda_vote::forecast_value(&seen(&state), &me, alias);
+                    let bar = if tokens >= 2 { tuning::quash_threshold() } else { tuning::quash_last_threshold() };
+                    let picked = pick_with(&quash_choice(&me, alias), &seen(&state), &me, &AgendaBias::default());
+                    let want = if value.is_some_and(|v| v <= -bar) { 0 } else { decline };
+                    assert_eq!(picked, Some(want), "{alias} value {value:?} tokens {tokens}");
+                    if want == 0 { used += 1 } else { declined += 1 }
+                }
+            });
+        }
+        assert!(declined > used * 4, "declining is the rule ({used} used, {declined} declined)");
+        // A rival one point from winning: some agenda that could hand it the point is clearly bad,
+        // and is quashed while a token stays.
+        state.players.iter_mut().find(|p| p.id.as_str() == "b").expect("seat").victory_points = 9;
+        state.players.iter_mut().find(|p| p.id == me).expect("seat").strategic_tokens = 3;
+        tuning::with(tuning::for_version(7), || {
+            let bad: Vec<&String> = aliases
+                .iter()
+                .filter(|alias| pick_with(&quash_choice(&me, alias), &seen(&state), &me, &AgendaBias::default()) == Some(0))
+                .collect();
+            assert!(bad.iter().any(|a| a.as_str() == "mutiny") && bad.len() * 4 < aliases.len(), "{bad:?}");
+        });
+        tuning::with(tuning::for_version(6), || {
+            assert_eq!(pick_with(&quash_choice(&me, "warrant"), &seen(&state), &me, &AgendaBias::default()), None, "v6: chance");
+        });
     }
 }

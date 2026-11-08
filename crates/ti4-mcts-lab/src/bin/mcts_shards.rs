@@ -109,6 +109,11 @@ impl Decide for Export {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let bot_version = ti4_mcts_lab::bot_version_from_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    eprintln!("rule bot version {bot_version}");
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let games: u64 = get("--games").and_then(|v| v.parse().ok()).unwrap_or(4);
     let first: u64 = get("--first").and_then(|v| v.parse().ok()).unwrap_or(1);

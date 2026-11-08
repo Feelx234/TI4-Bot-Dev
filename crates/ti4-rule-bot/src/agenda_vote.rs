@@ -1907,6 +1907,36 @@ fn rider_view(seen: &dyn View, me: &PlayerId, agenda: &str) -> Option<RiderView>
     })
 }
 
+/// The expected value of `agenda` for `me` if it is voted on: the forecast odds of each outcome
+/// with the seat's ready influence behind its best outcome (as [`rider_view`]), times the value of
+/// the outcome ([`evaluate`]; a victory point is 10). `None` when the position or the agenda is
+/// unreadable. Quash's measure (answers.rs): a replacement agenda is worth about nothing on
+/// average, so a clearly negative value is what discarding it saves.
+#[must_use]
+pub fn forecast_value(seen: &dyn View, me: &PlayerId, agenda: &str) -> Option<f64> {
+    let outcomes = outcomes_of(seen, agenda);
+    if outcomes.is_empty() {
+        return None;
+    }
+    let refs: Vec<&str> = outcomes.iter().map(String::as_str).collect();
+    let verdict = evaluate(agenda, &refs, seen, me)?;
+    let rivals: Vec<PlayerId> = seen
+        .players()
+        .iter()
+        .filter(|p| **p != me)
+        .map(|p| (*p).clone())
+        .collect();
+    let ballot = ballot_for(agenda, &outcomes, &BTreeMap::new(), &rivals, seen, me);
+    let best = verdict.best()?;
+    let x = outcomes.iter().position(|o| o == best.0)?;
+    let p = ballot.probabilities(Some(x), influence_ready_of(seen, me));
+    Some(
+        (0..outcomes.len())
+            .map(|o| p[o] * verdict.score_of(&outcomes[o]))
+            .sum(),
+    )
+}
+
 /// The rider decision for a reaction window of `AGENDA_REVEALED` (and the card and prediction
 /// questions that follow). `None`: not a rider decision.
 pub fn rider_pick(

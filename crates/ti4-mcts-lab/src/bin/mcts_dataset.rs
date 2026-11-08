@@ -2,8 +2,11 @@
 //!
 //! ```text
 //! mcts_dataset --out DIR [--games N] [--first SEED] [--workers W] [--per-shard G] [--eps 0.15] [--eps-early 0.3]
-//!              [--early-rounds 2] [--rates draft=0.4,menu=0.12,...] [--cap 200]
+//!              [--early-rounds 2] [--rates draft=0.4,menu=0.12,...] [--cap 200] [--bot-version N]
 //! ```
+//!
+//! * `--bot-version N`: the rule bot whose picks are the targets (default the shipped `BOT_VERSION`; 7 = the staging table).
+//!   The imitation data differ between versions: name the version with the data set (it is printed to stderr at the start).
 //!
 //! * Seeds `first .. first + N`; the seating is `seed % 24`, so a run over a multiple of 24 seeds plays all 24 seatings equally.
 //! * At every **tree-kind** ask with two or more options after the hard filter the rule bot answers; with probability `eps`
@@ -252,6 +255,11 @@ fn worker(id: usize, o: &Opts, next: &AtomicU64, end: u64, per_shard: u64, out: 
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let bot_version = ti4_mcts_lab::bot_version_from_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    eprintln!("rule bot version {bot_version}");
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let num = |flag: &str, d: f64| get(flag).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
     let Some(out) = get("--out").map(PathBuf::from) else {

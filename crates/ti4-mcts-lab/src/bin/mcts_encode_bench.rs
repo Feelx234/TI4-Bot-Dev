@@ -31,6 +31,11 @@ impl Decide for Collect {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let bot_version = ti4_mcts_lab::bot_version_from_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    eprintln!("rule bot version {bot_version}");
     let get = |flag: &str, d: u64| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(d);
     let (games, first, reps) = (get("--games", 3), get("--first", 11), get("--reps", 3) as usize);
     let mut total = [Duration::ZERO; 10];
