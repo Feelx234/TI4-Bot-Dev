@@ -274,7 +274,7 @@ fn a_shard_round_trips_its_shapes_and_rotates_the_outcome() {
     let sys = read("sys.npy");
     assert_eq!(sys.len() - header_len(&sys), 3 * MAX_SYS * FS * 2);
     let schema = String::from_utf8(read("schema.json")).expect("utf8");
-    assert!(schema.contains("\"feature_version\": 1") && schema.contains("\"p0_space_Carrier\""));
+    assert!(schema.contains("\"feature_version\": 2") && schema.contains("\"p0_space_Carrier\""));
     // The same records gzip-compressed (the default): every file decompresses to the plain one.
     let mut gz = ShardWriter::new();
     assert!(gz.compress());
