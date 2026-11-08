@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: The feature version this trainer understands (`encode::FEATURE_VERSION` on the Rust side).
-FEATURE_VERSION = 1
+FEATURE_VERSION = 2
+#: Older versions it still loads (the widths come from the schema; version 1 lacks the Xxcha kinds and the planet / agent option columns).
+READABLE_VERSIONS = (1, 2)
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,7 @@ class Schema:
         return s
 
     def check(self) -> None:
-        if self.feature_version != FEATURE_VERSION:
+        if self.feature_version not in READABLE_VERSIONS:
             raise ValueError(f"feature version {self.feature_version}: this trainer reads version {FEATURE_VERSION}")
         for block, width in (("sys", self.fs), ("seat", self.fp), ("obj", self.fo), ("glob", self.fg), ("opt", self.fa)):
             names = self.names.get(block) or []

@@ -20,11 +20,11 @@ if ! grep -q -w avx2 /proc/cpuinfo || ! grep -q -w fma /proc/cpuinfo; then
     exit 1
 fi
 # Only the research crates' binaries (never a -p of a production crate here).
-bins=(mcts_dataset mcts_eval mcts_encode_bench mcts_net_bench mcts_bench mcts_ab mcts_selfplay)
+bins=(mcts_dataset mcts_eval mcts_encode_bench mcts_net_bench mcts_bench mcts_ab mcts_selfplay mcts_tables)
 nice -n 10 cargo build -q --profile gate -j "${JOBS:-3}" \
     -p ti4-mcts-lab --bin mcts_dataset --bin mcts_eval --bin mcts_encode_bench \
     -p ti4-mcts-net --bin mcts_net_bench \
-    -p ti4-mcts --bin mcts_bench --bin mcts_ab --bin mcts_selfplay
+    -p ti4-mcts --bin mcts_bench --bin mcts_ab --bin mcts_selfplay --bin mcts_tables
 mkdir -p "$out"
 for b in "${bins[@]}"; do
     cp "$CARGO_TARGET_DIR/gate/$b" "$out/$b"

@@ -193,6 +193,30 @@ class SelfPlay(Tmp):
         # The trained net loads back with the shards' schema.
         export.load_net(self.tmp / "net" / "weights.t4w", s0.schema)
 
+    def test_the_imitation_share_by_kind_takes_only_the_keep_kinds_when_the_search_share_is_zero(self):
+        from ti4mcts import selfplay_train
+
+        s0 = data.Shard(synth.write_synthetic(self.tmp / "gen1" / "s000", 300, seed=40))
+        synth.write_synthetic(self.tmp / "gen1" / "s001", 300, seed=41)
+        # 12 imitation shards: the held-out split (every 20th, from index 10) holds one.
+        for i in range(12):
+            synth.write_synthetic(self.tmp / "imit" / f"g{i:03d}", 150, seed=60 + i)
+        net = Net(s0.schema, Config(d=16, heads=2, ff=32, sys_blocks=1))
+        export.write_weights(net, self.tmp / "init.t4w")
+        r = selfplay_train.train_generation(self.tmp / "init.t4w", [self.tmp / "gen1"], [self.tmp / "imit"], self.tmp / "net", samples=600, ratio=2.0,
+                                            batch=64, pool=2, log=lambda *_: None, imit_search_frac=0.0, imit_keep_frac=0.2,
+                                            im_held_records=0, im_held_shards=1)
+        self.assertEqual(r["imit_by_kind"], {"search_frac": 0.0, "keep_frac": 0.2, "keep_kinds": ["move", "closing"]})
+        keep = sum(1 for k in data.Shard(self.tmp / "imit" / "g000").meta("tree_kind") if k in (2, 4))
+        self.assertGreater(keep, 0)
+        self.assertGreater(r["imitation_samples"], 0)
+        self.assertGreater(r["after"]["imitation_records"], 0)
+        # The held-out imitation shard is scored whole, per kind; the two groups partition it.
+        by = r["after"]["imitation_top1_by_kind"]
+        self.assertEqual(sum(v["n"] for v in by.values()), r["after"]["imitation_records"])
+        self.assertIsNotNone(r["after"]["imitation_top1_keep_kinds"])
+        self.assertIsNotNone(r["after"]["imitation_top1_search_kinds"])
+
 
 class Export(Tmp):
     def test_the_weights_round_trip_and_the_numpy_reference_matches(self):

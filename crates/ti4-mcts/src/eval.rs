@@ -275,6 +275,28 @@ impl Evaluator for NetEvaluator {
     }
 }
 
+/// The net's value with another prior (the ablation of lane selfplay-3: does the net's policy add anything over the rule bot's pick?):
+/// the rule bot's pick as [`RuleBotPrior`] gives it (`rule`), or flat priors (`None`). The net's forward pass still runs (its value).
+pub struct NetValuePrior {
+    pub net: NetEvaluator,
+    pub rule: Option<RuleBotPrior>,
+}
+
+impl Evaluator for NetValuePrior {
+    fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<Evaluation, String> {
+        let mut e = self.net.evaluate(pos, choice, candidates, key)?;
+        e.logits = match &self.rule {
+            Some(r) => r.logits(pos, candidates, key)?,
+            None => vec![0.0; candidates.len()],
+        };
+        Ok(e)
+    }
+
+    fn name(&self) -> String {
+        if self.rule.is_some() { "rule-prior+net-value".to_owned() } else { "flat-prior+net-value".to_owned() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
