@@ -22,7 +22,7 @@ import torch
 
 from .data import Shard, batches, load_shards, split_by_game
 from .export import write_fixtures, write_weights
-from .model import Config, Net, losses, parameter_count
+from .model import POOLS, Config, Net, losses, parameter_count
 from .synth import write_synthetic
 
 TREE_KINDS = ["draft", "menu", "closing", "activate", "move", "score", "imperial"]
@@ -150,10 +150,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--held-shards", nargs="*", default=None, help="--stream: these shard directories are the held-out set (instead of every --held-every-th)")
     ap.add_argument("--eval-model", default=None, help="only report MODEL.pt on --held-shards (faction prior from the first --shards shard) into OUT/eval.json")
     for name, default in Config().to_dict().items():
+        if name == "pool":
+            # `--pool` is the streaming shard pool; the readout is `--pool-mode`.
+            ap.add_argument("--pool-mode", dest="pool_mode", choices=POOLS, default=default, help=f"readout of the joint tokens (default {default})")
+            continue
         ap.add_argument("--" + name.replace("_", "-"), type=int, default=default, help=f"model width (default {default})")
     args = ap.parse_args(argv)
     torch.set_num_threads(args.threads)
-    cfg = Config(**{k: getattr(args, k) for k in Config().to_dict()})
+    cfg = Config(**{k: getattr(args, "pool_mode" if k == "pool" else k) for k in Config().to_dict()})
     if args.eval_model:
         from .stream import evaluate_saved, find_shards
 

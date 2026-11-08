@@ -27,11 +27,18 @@ def relu(x: np.ndarray) -> np.ndarray:
 
 
 def block(w: dict, name: str, x: np.ndarray, key_valid: np.ndarray, heads: int, bias: np.ndarray | None = None) -> np.ndarray:
-    t, d = x.shape
-    dh = d // heads
+    d = x.shape[1]
     qkv = linear(w, f"{name}.qkv", layer_norm(w, f"{name}.ln1", x))
-    q, k, v = qkv[:, :d], qkv[:, d:2 * d], qkv[:, 2 * d:]
-    y = np.zeros_like(x)
+    y = attention(qkv[:, :d], qkv[:, d:2 * d], qkv[:, 2 * d:], key_valid, heads, bias)
+    x = x + linear(w, f"{name}.out", y)
+    return x + linear(w, f"{name}.ff2", relu(linear(w, f"{name}.ff1", layer_norm(w, f"{name}.ln2", x))))
+
+
+def attention(q: np.ndarray, k: np.ndarray, v: np.ndarray, key_valid: np.ndarray, heads: int, bias: np.ndarray | None = None) -> np.ndarray:
+    """Multi-head softmax attention of the queries `q [Q, d]` over the keys/values `k, v [T, d]`, keys masked by `key_valid`."""
+    d = q.shape[1]
+    dh = d // heads
+    y = np.zeros((q.shape[0], d), dtype=q.dtype)
     for h in range(heads):
         sl = slice(h * dh, (h + 1) * dh)
         att = (q[:, sl] @ k[:, sl].T) / np.sqrt(dh)
@@ -42,8 +49,20 @@ def block(w: dict, name: str, x: np.ndarray, key_valid: np.ndarray, heads: int, 
         p = np.exp(att)
         p /= p.sum(axis=-1, keepdims=True)
         y[:, sl] = p @ v[:, sl]
-    x = x + linear(w, f"{name}.out", y)
-    return x + linear(w, f"{name}.ff2", relu(linear(w, f"{name}.ff1", layer_norm(w, f"{name}.ln2", x))))
+    return y
+
+
+def readout(cfg: dict, w: dict, tokens: np.ndarray, valid: np.ndarray, actor: int) -> np.ndarray:
+    """The pooled [d] of the joint tokens: the masked mean (`pool` "mean", or a config without `pool`: format 1), or the
+    attention pooling ("attn": `pool_q` + the query `pool_cond([actor seat, global])` over `pool_kv` of every token)."""
+    if cfg.get("pool", "mean") == "mean":
+        return tokens[valid].sum(axis=0) / max(1.0, float(valid.sum()))
+    d = cfg["d"]
+    cond = linear(w, "pool_cond", np.concatenate([tokens[actor], tokens[-1]]))
+    q = np.concatenate([w["pool_q"], cond[None]], axis=0)
+    kv = linear(w, "pool_kv", tokens)
+    y = attention(q, kv[:, :d], kv[:, d:], valid, cfg["heads"])
+    return linear(w, "pool_out", y.reshape(-1))
 
 
 def forward(header: dict, w: dict, rec: dict) -> dict:
@@ -74,8 +93,7 @@ def forward(header: dict, w: dict, rec: dict) -> dict:
     for i in range(cfg["joint_blocks"]):
         tokens = block(w, f"joint_blocks.{i}", tokens, valid, heads)
     tokens = layer_norm(w, "ln_out", tokens)
-    mean = tokens[valid].sum(axis=0) / max(1.0, float(valid.sum()))
-    h = np.concatenate([mean, tokens[S]])
+    h = np.concatenate([readout(cfg, w, tokens, valid, S), tokens[S]])
     hv = relu(linear(w, "v1", h))
     win = linear(w, "v_win", hv)
     vp = linear(w, "v_vp", hv)

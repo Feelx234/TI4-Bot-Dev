@@ -245,6 +245,6 @@ def evaluate_saved(model_path: str | Path, held_shards: list[str], prior_shard: 
     one held-out set."""
     state = torch.load(model_path, map_location="cpu", weights_only=False)
     held = [load(Path(p), value_per_game) for p in held_shards]
-    net = Net(held[0].schema, Config(**state["config"]))
+    net = Net(held[0].schema, Config.from_dict(state["config"]))
     net.load_state_dict(state["state"])
     return evaluate(net, held, 512, faction_prior([load(Path(prior_shard), value_per_game)]))

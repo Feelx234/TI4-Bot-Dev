@@ -5,13 +5,17 @@ system tokens  [S, FS] --Linear--> [S, d] --2 x block (attention over S + adjace
 seat tokens    [4, FP] ++ faction emb (8) --Linear--> [4, d] (+ seat position)
 objective tok. [O, FO] ++ objective emb (16) --Linear--> [O, d]
 global token   [FG] ++ ask-kind emb (16) --Linear--> [1, d]
-all tokens (+ type emb) --1 block--> pooled h [2d] = (mean of the valid tokens, the actor's seat token)
+all tokens (+ type emb) --1 block--> pooled h [2d] = (readout of the valid tokens, the actor's seat token)
+readout (`Config.pool`): "mean"  the masked mean of the valid tokens (format 1 nets)
+                         "attn"  learned attention pooling: `pool_queries` learned queries + 1 query from [actor seat, global]
+                                 attend (heads = `heads`) over the valid tokens (keys/values `pool_kv`), the query outputs
+                                 concatenated -> `pool_out` -> [d]
 value:  MLP(h) -> 4 win logits (actor-relative), 4 final VP / 10
 policy: per option [h, sys token of ptr0 or 0, obj token of ptr1 or 0, option-kind emb (16), option features] -> MLP -> logit
 ```
 
 Only these operations are used, so the Rust forward pass (lane L4) is small: Linear, LayerNorm, ReLU, softmax attention with an
-additive bias and a key mask, embedding lookup, masked mean, gather. `reference.py` is the same forward pass in NumPy over the
+additive bias and a key mask, embedding lookup, masked mean, gather (and, for `pool = "attn"`, the same masked softmax attention with fixed queries). `reference.py` is the same forward pass in NumPy over the
 exported weights: the specification of the Rust port, and its parity oracle.
 """
 
@@ -44,9 +48,27 @@ class Config:
     obj_dim: int = 16
     kind_dim: int = 16
     head_hidden: int = 64
+    #: The readout of the joint tokens: "attn" (learned attention pooling, weights format 2) or "mean" (masked mean, format 1).
+    pool: str = "attn"
+    #: Learned (fixed) pooling queries of `pool = "attn"`; one more query is computed from the actor's seat and the global token.
+    pool_queries: int = 3
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Config":
+        """A saved config: one written before the `pool` field existed is a mean-readout net."""
+        d = dict(d)
+        d.setdefault("pool", "mean")
+        return cls(**d)
+
+    def __post_init__(self):
+        if self.pool not in POOLS:
+            raise ValueError(f"pool {self.pool!r}: expected one of {POOLS}")
+
+
+POOLS = ("mean", "attn")
 
 
 class Block(nn.Module):
@@ -102,6 +124,12 @@ class Net(nn.Module):
         self.type_emb = nn.Parameter(torch.zeros(4, d))
         self.joint_blocks = nn.ModuleList([Block(d, cfg.heads, cfg.ff) for _ in range(cfg.joint_blocks)])
         self.ln_out = nn.LayerNorm(d)
+        if cfg.pool == "attn":
+            nq = cfg.pool_queries
+            self.pool_q = nn.Parameter(torch.zeros(nq, d))
+            self.pool_cond = nn.Linear(2 * d, d)
+            self.pool_kv = nn.Linear(d, 2 * d)
+            self.pool_out = nn.Linear((nq + 1) * d, d)
         self.v1 = nn.Linear(2 * d, cfg.head_hidden)
         self.v_win = nn.Linear(cfg.head_hidden, schema.seats)
         self.v_vp = nn.Linear(cfg.head_hidden, schema.seats)
@@ -110,6 +138,29 @@ class Net(nn.Module):
         self.p2 = nn.Linear(cfg.head_hidden, 1)
         nn.init.normal_(self.seat_pos, std=0.02)
         nn.init.normal_(self.type_emb, std=0.02)
+        if cfg.pool == "attn":
+            nn.init.normal_(self.pool_q, std=0.02)
+
+    def readout(self, tokens: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+        """The pooled [n, d] of the joint tokens (after `ln_out`)."""
+        s, cfg = self.schema, self.cfg
+        if cfg.pool == "mean":
+            w = valid.to(tokens.dtype)[..., None]
+            return (tokens * w).sum(dim=1) / w.sum(dim=1).clamp(min=1.0)
+        n, t, d = tokens.shape
+        h = cfg.heads
+        dh = d // h
+        me, glob = tokens[:, s.max_sys], tokens[:, -1]
+        q = torch.cat([self.pool_q[None].expand(n, -1, -1), self.pool_cond(torch.cat([me, glob], dim=-1))[:, None]], dim=1)
+        nq = q.shape[1]
+        k, v = self.pool_kv(tokens).split(d, dim=-1)
+        q = q.view(n, nq, h, dh).transpose(1, 2)
+        k = k.view(n, t, h, dh).transpose(1, 2)
+        v = v.view(n, t, h, dh).transpose(1, 2)
+        att = (q @ k.transpose(-1, -2)) / math.sqrt(dh)
+        att = att.masked_fill(~valid[:, None, None, :], NEG)
+        y = (torch.softmax(att, dim=-1) @ v).transpose(1, 2).reshape(n, nq * d)
+        return self.pool_out(y)
 
     def forward(self, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         s, cfg = self.schema, self.cfg
@@ -132,10 +183,8 @@ class Net(nn.Module):
         for blk in self.joint_blocks:
             tokens = blk(tokens, valid)
         tokens = self.ln_out(tokens)
-        w = valid.to(tokens.dtype)[..., None]
-        mean = (tokens * w).sum(dim=1) / w.sum(dim=1).clamp(min=1.0)
         me = tokens[:, s.max_sys]
-        h = torch.cat([mean, me], dim=-1)
+        h = torch.cat([self.readout(tokens, valid), me], dim=-1)
         hv = F.relu(self.v1(h))
         win = self.v_win(hv)
         vp = self.v_vp(hv)
