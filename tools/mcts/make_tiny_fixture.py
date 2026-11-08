@@ -27,8 +27,9 @@ from ti4mcts.model import Config, Net  # noqa: E402
 from ti4mcts.schema import Schema  # noqa: E402
 from ti4mcts.synth import DEFAULT_DIMS, META, subset, synthetic, write_shard  # noqa: E402
 
-#: The feature version 2 widths (`crates/ti4-mcts-features/src/encode.rs`: FG and FA grew by 3 and 16).
-V2_WIDTHS = {"feature_version": 2, "fg": 20, "fa": 56}
+#: The feature version 2 widths (`crates/ti4-mcts-features/src/encode.rs` at 6b29e90d4: 13 tree kinds, FG 23, FA 81). The readout does not
+#: depend on them: these fixtures only check that the forward pass reads its widths from the header.
+V2_WIDTHS = {"feature_version": 2, "fg": 23, "fa": 81}
 
 
 def small(schema, pool: str, seed: int) -> Net:
