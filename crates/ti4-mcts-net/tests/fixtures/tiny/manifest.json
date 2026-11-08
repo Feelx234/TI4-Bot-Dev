@@ -1,8 +1,8 @@
 {
  "records": 24,
- "options": 359,
+ "options": 190,
  "tolerance": 0.0001,
- "feature_version": 1,
+ "feature_version": 2,
  "weights": "weights.t4w",
  "outputs": [
   "out_win.npy",
