@@ -74,7 +74,7 @@ def pct(x, d: int = 1) -> str:
 
 
 def chart(series: list[dict], xs: list[int], ylo: float, yhi: float, yfmt, refs: list[tuple[float, str]] = (), xlabel: str = "generation",
-          label: str = "", ticks: list[float] | None = None) -> str:
+          label: str = "", ticks: list[float] | None = None, end_labels: bool = True) -> str:
     """Lines with 95 % interval whiskers. `series`: {name, color, points: {x: (y, lo, hi) or (y,)}}."""
     w, h, l, r, t, b = 680, 280, 58, 110, 14, 40
     xmin, xmax = min(xs), max(xs)
@@ -103,7 +103,8 @@ def chart(series: list[dict], xs: list[int], ylo: float, yhi: float, yfmt, refs:
             tip = f"{s['name']}, gen {x}: {yfmt(p[0])}" + (f" ({yfmt(p[1])} to {yfmt(p[2])})" if len(p) == 3 else "")
             out.append(f'<circle cx="{X(x):.1f}" cy="{Y(p[0]):.1f}" r="4.5" fill="{c}" stroke="var(--panel)" stroke-width="2"><title>{esc(tip)}</title></circle>')
         lx, lp = pts[-1]
-        out.append(f'<text x="{X(lx) + 9:.1f}" y="{Y(lp[0]) + 4:.1f}" style="fill:var(--fg)">{esc(s["name"])}</text>')
+        if end_labels:
+            out.append(f'<text x="{X(lx) + 9:.1f}" y="{Y(lp[0]) + 4:.1f}" style="fill:var(--fg)">{esc(s["name"])}</text>')
     out.append("</svg>")
     return "".join(out)
 
