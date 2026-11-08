@@ -77,6 +77,8 @@ struct Result1 {
     searches: u64,
     sims: u64,
     search_ns: u64,
+    /// The agent's MCTS seats' search counters (depth statistics).
+    stats: ti4_mcts::Stats,
 }
 
 /// The players of a run: the lab's agents, or seat specs on the core driver.
@@ -119,6 +121,7 @@ fn play_core(job: &Job, a: &SeatSpec, b: &SeatSpec, limits: Limits) -> Result1 {
                     r.searches += s.counts.searched;
                     r.sims += s.stats.sims;
                     r.search_ns += s.stats.wall_ns;
+                    r.stats.add(&s.stats);
                 }
             }
         }
@@ -323,6 +326,7 @@ fn main() {
     let baseline: BTreeMap<u64, &Result1> = ok.iter().filter(|r| r.places.is_empty()).map(|r| (r.seed, *r)).collect();
     let mut net = NetStats::default();
     let (mut searches, mut sims, mut search_ns, mut agent_secs) = (0u64, 0u64, 0u64, 0.0f64);
+    let mut search_stats = ti4_mcts::Stats::default();
     let mut capped = 0usize;
     for r in &ok {
         capped += usize::from(!r.finished);
@@ -340,6 +344,7 @@ fn main() {
         searches += r.searches;
         sims += r.sims;
         search_ns += r.search_ns;
+        search_stats.add(&r.stats);
         agent_secs += r.seconds;
         net.answered += r.net.answered;
         net.agree += r.net.agree;
@@ -405,7 +410,8 @@ fn main() {
         "jobs_dispatched": jobs.len(),
         "stopped_early": stop.load(Ordering::Relaxed),
         "search": {"searches": searches, "searches_per_game": searches as f64 / n.max(1.0), "sims": sims,
-                   "sims_per_s": if search_ns > 0 { sims as f64 / (search_ns as f64 / 1e9) } else { 0.0 }, "mean_agent_game_secs": agent_secs / n.max(1.0)},
+                   "sims_per_s": if search_ns > 0 { sims as f64 / (search_ns as f64 / 1e9) } else { 0.0 }, "mean_agent_game_secs": agent_secs / n.max(1.0),
+                   "depth": search_stats.depth_json()},
         "net": {"answered": net.answered, "per_game": net.answered as f64 / n.max(1.0),
                 "encode_us": net.encode_ns as f64 / 1e3 / net.answered.max(1) as f64, "forward_us": net.net_ns as f64 / 1e3 / net.answered.max(1) as f64,
                 "agreement_with_rule_bot": if net.compared > 0 { Value::from(net.agree as f64 / net.compared as f64) } else { Value::Null }, "compared": net.compared},

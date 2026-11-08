@@ -33,7 +33,7 @@ pub(crate) fn tree_position(seed: u64, skip: usize, min: usize) -> Position {
 }
 
 fn leaf(v: [f32; SEATS], key: u64) -> Node {
-    Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions: 0, body: Body::Terminal(v) }
+    Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions: 0, steps: 0, horizon: false, body: Body::Terminal(v) }
 }
 
 /// A hand-made tree on a real three-candidate question: candidate 0 a win for seat 1, candidate 1 a chance node (30 %: the actor wins,
@@ -61,6 +61,8 @@ fn hand_tree() -> (Tree, u8) {
         pos: None,
         key: root_key,
         decisions: 0,
+        steps: 0,
+        horizon: false,
         body: Body::Decision(Box::new(Dec {
             actor,
             kind: tree_kind_of(&choice).unwrap(),
@@ -84,6 +86,8 @@ fn hand_tree() -> (Tree, u8) {
         pos: None,
         key: ck,
         decisions: 0,
+        steps: 0,
+        horizon: false,
         body: Body::Chance(Box::new(Ch { req, faces: faces.iter().map(|f| f.0).collect(), p: vec![0.7, 0.3], class_of_hits: vec![0, 1], children: vec![None; 2] })),
     });
     let miss = t.push(leaf(w_third, child_key(ck, 0, 2)));
@@ -387,4 +391,104 @@ fn the_net_evaluator_maps_logits_and_the_seat_order_and_drives_a_search() {
         assert_eq!(pos.state_hash(), hash);
         assert_eq!(pos.stream_positions(), streams);
     }
+}
+
+/// A round-mode tree position: the rule bot's game of `seed` at its `skip`-th tree question of a major kind with 2+ candidates.
+fn major_position(seed: u64, skip: usize) -> Position {
+    let mut pos = start(&mcts_spec(seed)).unwrap();
+    let mut bot = RuleBotAgent::seeing();
+    let mut seen = 0;
+    while let PosNode::Decide(choice) = pos.node() {
+        let choice = choice.clone();
+        if default_tree(&pos, &choice) && tree_kind_of(&choice).is_some_and(crate::round::is_major) && candidates(&pos, &choice, None).len() >= 2 {
+            if seen == skip {
+                return pos;
+            }
+            seen += 1;
+        }
+        let d = bot.decide(&pos, &choice).unwrap();
+        pos.apply(d).unwrap();
+    }
+    panic!("the game ended before major question {skip}");
+}
+
+fn round_search(pos: &Position, round: crate::round::RoundCfg, budget: usize, m: usize) -> (crate::search::SearchResult, Tree, Stats) {
+    let choice = pos.choice().unwrap().clone();
+    let cands = candidates(pos, &choice, None);
+    let cfg = Config { round: Some(round), max_considered: m, ..Config::default() };
+    let mut eval = RuleBotPrior::default();
+    let mut stats = Stats::default();
+    let mut root = pos.fork_search();
+    root.trim_ledger();
+    let tree = new_root(root, cands, None, 17, &mut eval, &mut stats).unwrap();
+    let mut s = Searcher::new(&cfg, &mut eval, tree);
+    let r = s.run(budget, &mut SearchRng::new(9), true).unwrap();
+    let stats = s.stats;
+    (r, s.tree, stats)
+}
+
+/// The round-deep search on real major questions (rule-bot prior, sharp): no `Move` node (and no other minor kind) is ever in the tree
+/// while minor questions were answered on the way; no failed expansion; the visit invariants hold; the lines go deeper in major
+/// decisions than the default search's on the same budget; the game is left alone.
+#[test]
+fn the_round_search_branches_only_on_major_decisions_and_goes_deeper() {
+    let round = crate::round::RoundCfg { temp: 0.25, ..crate::round::RoundCfg::default() };
+    let (mut deeper, mut minor) = (0, 0);
+    for (seed, skip) in [(1u64, 12usize), (2, 30), (3, 45), (4, 8)] {
+        let pos = major_position(seed, skip);
+        let hash = pos.state_hash();
+        let (r, tree, stats) = round_search(&pos, round, 48, 2);
+        tree.check_invariants().unwrap();
+        assert_eq!(stats.errors, 0, "seed {seed}: failed expansions");
+        assert!(r.sims > 0);
+        for node in &tree.nodes {
+            if let Body::Decision(d) = &node.body {
+                assert!(crate::round::is_major(d.kind), "seed {seed}: a {:?} node in the round tree", d.kind);
+            }
+        }
+        minor += stats.minor_answered;
+        assert_eq!(stats.depth.sims, r.sims as u64);
+        // The default search on the same question and budget.
+        let choice = pos.choice().unwrap().clone();
+        let cfg = Config { max_considered: 2, ..Config::default() };
+        let mut eval = RuleBotPrior::default();
+        let mut st = Stats::default();
+        let tree = new_root(pos.fork_search(), candidates(&pos, &choice, None), None, 17, &mut eval, &mut st).unwrap();
+        let mut s = Searcher::new(&cfg, &mut eval, tree);
+        s.run(48, &mut SearchRng::new(9), true).unwrap();
+        eprintln!(
+            "seed {seed}: round {:?} major depth mean {:.2} max {} (steps {:.1}), default mean {:.2} max {}",
+            r.kind,
+            stats.depth.mean(stats.depth.major_sum),
+            stats.depth.major_max,
+            stats.depth.mean(stats.depth.steps_sum),
+            s.stats.depth.mean(s.stats.depth.major_sum),
+            s.stats.depth.major_max
+        );
+        deeper += i32::from(stats.depth.major_max > s.stats.depth.major_max);
+        assert!(stats.depth.major_max >= 8, "seed {seed}: the round search stayed shallow: {:?}", stats.depth);
+        assert_eq!(pos.state_hash(), hash, "the search changed the game");
+    }
+    assert!(minor > 0, "no minor question was answered inside the round search");
+    assert!(deeper >= 3, "the round search is not deeper than the default one ({deeper} of 4)");
+}
+
+/// The same question searched twice in round mode gives the same result and tree; `leaf=policy` takes every line to the horizon or the
+/// end of the game.
+#[test]
+fn the_round_search_is_deterministic_and_policy_leaves_reach_the_horizon() {
+    let pos = major_position(5, 20);
+    let round = crate::round::RoundCfg { temp: 0.5, ..crate::round::RoundCfg::default() };
+    let (a, ta, sa) = round_search(&pos, round, 24, 4);
+    let (b, tb, sb) = round_search(&pos, round, 24, 4);
+    assert_eq!((a.chosen, &a.visits, ta.len()), (b.chosen, &b.visits, tb.len()));
+    assert_eq!(sa.depth, sb.depth);
+    assert_eq!(sa.minor_answered, sb.minor_answered);
+    let policy = crate::round::RoundCfg { leaf: crate::round::Leaf::Policy, ..round };
+    let (r, tree, stats) = round_search(&pos, policy, 6, 2);
+    tree.check_invariants().unwrap();
+    assert_eq!(stats.errors, 0);
+    assert_eq!(stats.depth.ended_horizon + stats.depth.ended_terminal, r.sims as u64, "a policy line stopped short: {:?}", stats.depth);
+    assert!(stats.rollout_major > 0);
+    eprintln!("policy leaves: {:?}, {} greedy majors", stats.depth, stats.rollout_major);
 }

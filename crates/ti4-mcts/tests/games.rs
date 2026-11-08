@@ -255,6 +255,13 @@ fn seat_specs_parse() {
     let Ok(SeatSpec::Mcts(m)) = SeatSpec::parse("mcts:sims=16,gumbel=1,peek=1", &mut nets) else { panic!("mcts spec") };
     assert_eq!((m.cfg.sims_full, m.cfg.sims_fast), (16, 16));
     assert!(m.peek && m.cfg.gumbel_scale == 1.0);
+    assert!(m.cfg.round.is_none(), "the default search unless mode=round");
+    let Ok(SeatSpec::Mcts(m)) = SeatSpec::parse("mcts:sims=8/2,mode=round,k=3,temp=0.25,leaf=policy,chance=6,minor=rule,horizon=none", &mut nets) else { panic!("round spec") };
+    let r = m.cfg.round.expect("round mode");
+    assert_eq!((r.k, r.chance_dice, r.leaf, r.minor, r.horizon), (3, 6, ti4_mcts::round::Leaf::Policy, ti4_mcts::round::Minor::Rule, ti4_mcts::round::Horizon::None));
+    assert!((r.temp - 0.25).abs() < 1e-6);
+    assert!(SeatSpec::parse("mcts:k=3", &mut nets).is_err(), "a round key without mode=round");
+    assert!(SeatSpec::parse("mcts:mode=round,leaf=x", &mut nets).is_err());
     assert!(SeatSpec::parse("mcts:bogus=1", &mut nets).is_err());
     assert!(SeatSpec::parse("policy:x", &mut nets).is_err());
     assert!(SeatSpec::parse("mcts:net=/nonexistent.t4w", &mut nets).is_err());
@@ -310,4 +317,31 @@ fn every_search_root_is_determinised_for_the_searching_seat() {
     assert_eq!(t.view_kept, t.calls, "a root that shows the seat something else");
     assert!(t.hidden_differs * 10 >= t.calls * 9, "the hidden decks were kept: {} of {}", t.hidden_differs, t.calls);
     eprintln!("determinised roots: {} searches, hidden state differs in {}", t.calls, t.hidden_differs);
+}
+
+/// The round-deep search (`mode=round`) at one seat, and at all four: whole games to the end, no engine error, no failed expansion;
+/// searches of both kinds happen (round searches at the major questions, the default search at the moves); deterministic.
+#[test]
+fn round_mode_seats_play_whole_games_deterministically() {
+    let round = Config { round: Some(ti4_mcts::round::RoundCfg::default()), max_considered: 2, ..small() };
+    for (seed, seats) in [(21u64, vec![1u8]), (22, vec![0, 1, 2, 3])] {
+        let r = play_game(seed, &seats, &round, &EvalSpec::RulePrior, Limits::default()).unwrap();
+        assert_eq!(r.error, None, "seed {seed}");
+        assert!(r.outcome.finished, "seed {seed}: {:?}", r.outcome);
+        assert_eq!(r.stats.errors, 0, "seed {seed}: failed expansions: {:?}", r.stats);
+        let major = r.stats.depth_by[0][0].sims + r.stats.depth_by[0][1].sims;
+        let moves = r.stats.depth_by[1][0].sims + r.stats.depth_by[1][1].sims;
+        assert!(major > 0 && moves > 0, "seed {seed}: round {major}, move {moves} simulations");
+        assert!(r.stats.minor_answered > 0, "seed {seed}");
+        eprintln!("round mode seed {seed} seats {seats:?}: {:?} in {:.1} s, {:?}; depth {}", r.outcome, r.secs, r.counts, r.stats.depth_json());
+        let mut again = start(&mcts_spec(seed)).unwrap();
+        replay(&mut again, &r.records).unwrap();
+        assert_eq!(again.outcome(), r.outcome, "seed {seed}");
+    }
+    let limits = Limits { max_steps: 500, max_rounds: 30 };
+    let a = play_game(23, &[0, 2], &round, &EvalSpec::RulePrior, limits).unwrap();
+    let b = play_game(23, &[0, 2], &round, &EvalSpec::RulePrior, limits).unwrap();
+    assert_eq!(a.error, None);
+    assert_eq!(a.records, b.records, "round mode: the same seeds, another game");
+    assert_eq!(a.stats.depth, b.stats.depth);
 }
