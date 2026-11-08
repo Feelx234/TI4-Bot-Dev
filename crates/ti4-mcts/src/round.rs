@@ -12,6 +12,7 @@
 //! | `Score` | public and secret scoring |
 //! | `Imperial` | Imperial's point |
 //! | `PeaceAccords`, `AgentPlanet`, `AgentInfantry` | Xxcha's annexation, Ggrocuto Rinn's planet and infantry questions |
+//! | `Secondary`, `Research`, `Construct` | follow a secondary (Leadership: its purchase), which technology, where Construction builds |
 //!
 //! **Minor decisions** are never branched on: `Move` (one hull per ask, canonical order) is answered by the evaluator's top candidate
 //! (`minor=policy`, the net's argmax; `minor=rule`: the rule bot); everything that is no tree kind (retreats, bombardment, the small
@@ -41,7 +42,7 @@ use ti4_chance::{Kind, Request};
 use ti4_mcts_features::kind::TreeKind;
 
 /// The major tree kinds (every tree kind but `Move`).
-pub const MAJOR: [TreeKind; 9] = [
+pub const MAJOR: [TreeKind; 12] = [
     TreeKind::Draft,
     TreeKind::Menu,
     TreeKind::Closing,
@@ -51,6 +52,9 @@ pub const MAJOR: [TreeKind; 9] = [
     TreeKind::PeaceAccords,
     TreeKind::AgentPlanet,
     TreeKind::AgentInfantry,
+    TreeKind::Secondary,
+    TreeKind::Research,
+    TreeKind::Construct,
 ];
 
 /// Whether a tree kind is a major decision (the one place that says so).

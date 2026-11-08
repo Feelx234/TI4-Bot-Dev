@@ -28,11 +28,33 @@ pub enum TreeKind {
     /// `Leaders(XxchaInfantry)`: Ggrocuto Rinn's "remove 1 infantry from that planet?" (offered only when the removal applies; the
     /// rules version decides whose infantry, the features name the option either way).
     AgentInfantry,
+    /// `Strategy(Follow)` and Galactic Crisis Pact's `Strategy(CrisisPact)`: follow a strategy card's secondary or not (a strategy token
+    /// when it costs one; a faction's token-free waiver). Lane selfplay-3 (user 2026-11-08: secondaries are major decisions; Leadership's
+    /// follow question is its purchase question).
+    Secondary,
+    /// `Strategy(ResearchTechnology)`: which technology (Technology's primary and secondary, and the other researches).
+    Research,
+    /// `Strategy(PlaceStructure)`: where Construction places a structure (primary and secondary). Payments, token splits and the other
+    /// follow-up details stay with the rule bot.
+    Construct,
 }
 
 impl TreeKind {
-    pub const ALL: [Self; 10] =
-        [Self::Draft, Self::Menu, Self::Closing, Self::Activate, Self::Move, Self::Score, Self::Imperial, Self::PeaceAccords, Self::AgentPlanet, Self::AgentInfantry];
+    pub const ALL: [Self; 13] = [
+        Self::Draft,
+        Self::Menu,
+        Self::Closing,
+        Self::Activate,
+        Self::Move,
+        Self::Score,
+        Self::Imperial,
+        Self::PeaceAccords,
+        Self::AgentPlanet,
+        Self::AgentInfantry,
+        Self::Secondary,
+        Self::Research,
+        Self::Construct,
+    ];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -47,6 +69,9 @@ impl TreeKind {
             Self::PeaceAccords => "peace",
             Self::AgentPlanet => "agent_planet",
             Self::AgentInfantry => "agent_infantry",
+            Self::Secondary => "secondary",
+            Self::Research => "research",
+            Self::Construct => "construct",
         }
     }
 
@@ -73,6 +98,9 @@ pub const fn tree_kind(ask: &Ask) -> Option<TreeKind> {
         Ask::Strategy(strategy::Ask::PeaceAccords { .. }) => Some(TreeKind::PeaceAccords),
         Ask::Leaders(leaders::Ask::XxchaPlanet) => Some(TreeKind::AgentPlanet),
         Ask::Leaders(leaders::Ask::XxchaInfantry) => Some(TreeKind::AgentInfantry),
+        Ask::Strategy(strategy::Ask::Follow { .. } | strategy::Ask::CrisisPact { .. }) => Some(TreeKind::Secondary),
+        Ask::Strategy(strategy::Ask::ResearchTechnology { .. }) => Some(TreeKind::Research),
+        Ask::Strategy(strategy::Ask::PlaceStructure { .. }) => Some(TreeKind::Construct),
         _ => None,
     }
 }
@@ -125,6 +153,11 @@ mod tests {
         assert_eq!(tree_kind(&Ask::Leaders(leaders::Ask::XxchaPlanet)), Some(TreeKind::AgentPlanet));
         assert_eq!(tree_kind(&Ask::Leaders(leaders::Ask::XxchaInfantry)), Some(TreeKind::AgentInfantry));
         assert_eq!(tree_kind(&Ask::Leaders(leaders::Ask::HacanBranch)), None);
+        let follow = strategy::Ask::Follow { card: ti4_engine_core::generated::StrategyCard::Leadership, primary: Seat(1), costs_token: true };
+        assert_eq!(tree_kind(&Ask::Strategy(follow)), Some(TreeKind::Secondary));
+        assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::ResearchTechnology { cost: 4, owned: 2, decline: true })), Some(TreeKind::Research));
+        assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::PlaceStructure { step: 0, only_pds: false })), Some(TreeKind::Construct));
+        assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::GainPool { left: 2 })), None, "token splits stay with the rule bot");
         for (i, k) in TreeKind::ALL.iter().enumerate() {
             assert_eq!(k.index(), i);
         }
