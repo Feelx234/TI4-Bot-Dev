@@ -7,22 +7,28 @@
 //! Exact rewrites of the reference that make one record cheap (none changes a result beyond float rounding):
 //!
 //! * **Compaction**: the empty system and objective slots are dropped before the attention. They are masked as keys in the
-//!   reference (their weight is `exp(-1e9) = 0`), and their own outputs are never read (the pooled mean skips them, the
+//!   reference (their weight is `exp(-1e9) = 0`), and their own outputs are never read (the readout skips them, the
 //!   option pointers name filled slots only). Seat tokens are kept, masked as keys when empty, as the reference does.
 //! * **Sparse inputs**: a Linear skips the zero inputs (most features are zero).
 //! * **Policy head split**: `p1 · [h, sys, obj, kind, opt]` is computed as `p1_h · h` once per record, `p1_sys · token` once
 //!   per pointed system, `p1_obj · token` once per pointed objective, `p1_kind · kind_emb` once per kind bucket at load time,
 //!   and only `p1_opt · opt` per option.
 //!
-//! The weights file: `b"T4MW"`, `u32` format (1), `u32` header length, the JSON header (`config`, `dims`, `tensors` with
+//! The readout of the joint tokens (`config.pool`): format 1 files are the masked mean ("mean"); format 2 files are the learned
+//! attention pooling ("attn": `pool_queries` learned queries plus one from `pool_cond([actor seat, global])`, multi-head over
+//! the valid tokens through `pool_kv`, the query outputs concatenated into `pool_out`).
+//!
+//! The weights file: `b"T4MW"`, `u32` format (1 or 2), `u32` header length, the JSON header (`config`, `dims`, `tensors` with
 //! `name`, `shape`, `offset` in floats), then the f32 data. A Linear weight is `[out, in]`; LayerNorm eps is 1e-5.
 
 use std::path::Path;
 
 use ti4_mcts_features::encode::Encoded;
 
-/// The weights format this crate reads.
+/// The weights format of a mean-readout net (every net before the attention pooling).
 pub const FORMAT: u32 = 1;
+/// The weights format of an attention-pooling net.
+pub const FORMAT_ATTN: u32 = 2;
 const EPS: f32 = 1e-5;
 const NEG: f32 = -1e9;
 
@@ -38,6 +44,19 @@ pub struct Config {
     pub obj_dim: usize,
     pub kind_dim: usize,
     pub head_hidden: usize,
+    /// The readout of the joint tokens.
+    pub pool: Pool,
+    /// The learned queries of [`Pool::Attn`] (0 for [`Pool::Mean`]).
+    pub pool_queries: usize,
+}
+
+/// The readout of the joint tokens (`model.Config.pool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pool {
+    /// The masked mean of the valid tokens (weights format 1).
+    Mean,
+    /// Learned attention pooling (weights format 2).
+    Attn,
 }
 
 /// The feature dimensions the model was trained for (`Schema.dims`).
@@ -412,6 +431,90 @@ impl Norm {
     }
 }
 
+/// `y` (`nq x d`, at stride `d`) `= softmax(Q_h K_h^T / sqrt(dh), masked) V_h` per head: `q` holds `nq` query rows (stride `q_stride`),
+/// `kv` the keys and values of `t` rows (`[k | v]` at stride `kv_stride`, the values at column `v_off`). The attention of the
+/// blocks and of the pooling.
+#[allow(clippy::too_many_arguments)]
+fn attend(q: &[f32], q_stride: usize, nq: usize, kv: &[f32], kv_stride: usize, k_off: usize, v_off: usize, t: usize, d: usize, heads: usize, bias: &[f32], key_valid: &[bool], y: &mut [f32], s: &mut AttnBuf) {
+    let dh = d / heads;
+    let scale = 1.0 / (dh as f32).sqrt();
+    s.att.resize(nq * t, 0.0);
+    s.kt.resize(dh * t, 0.0);
+    for h in 0..heads {
+        let (qo, ko, vo) = (h * dh, k_off + h * dh, v_off + h * dh);
+        // The keys of this head transposed (`[dh][t]`), the scale folded in.
+        for j in 0..t {
+            let k = &kv[j * kv_stride + ko..j * kv_stride + ko + dh];
+            for c in 0..dh {
+                s.kt[c * t + j] = k[c] * scale;
+            }
+        }
+        // The scores of every query at once: `att = Q_h K_h^T / sqrt(dh)` (`[nq][t]`).
+        gemm(Mat { a: &q[qo..], stride: q_stride }, nq, dh, Mat { a: &s.kt, stride: t }, t, &mut s.att, t, None, &mut s.gb);
+        for i in 0..nq {
+            let att = &mut s.att[i * t..(i + 1) * t];
+            if !bias.is_empty() {
+                add(att, &bias[(h * nq + i) * t..(h * nq + i + 1) * t]);
+            }
+            if !key_valid.is_empty() {
+                for j in 0..t {
+                    if !key_valid[j] {
+                        att[j] = NEG;
+                    }
+                }
+            }
+            let max = max_of(att);
+            let inv = 1.0 / exp_shifted(att, max);
+            for v in att.iter_mut() {
+                *v *= inv;
+            }
+        }
+        // `y_h = P V_h`, the values read in place (rows of stride `kv_stride`), written into the head's columns of `y`.
+        gemm(Mat { a: &s.att, stride: t }, nq, t, Mat { a: &kv[vo..], stride: kv_stride }, dh, &mut y[qo..], d, None, &mut s.gb);
+    }
+}
+
+/// Buffers of [`attend`].
+#[derive(Debug, Default, Clone)]
+struct AttnBuf {
+    att: Vec<f32>,
+    kt: Vec<f32>,
+    gb: GemmBuf,
+}
+
+/// The learned attention pooling (`model.Net.readout`, `pool = "attn"`).
+#[derive(Debug, Clone)]
+struct AttnPool {
+    /// The learned queries (`[nq][d]`) followed by a slot for the conditioned query.
+    q: Vec<f32>,
+    cond: Linear,
+    kv: Linear,
+    out: Linear,
+}
+
+impl AttnPool {
+    /// The pooled `[d]` of `tokens` (`t x d`, after `ln_out`); `actor` is the actor's seat token, the last token the global one.
+    #[allow(clippy::too_many_arguments)]
+    fn forward(&self, tokens: &[f32], t: usize, d: usize, heads: usize, actor: usize, key_valid: &[bool], pooled: &mut [f32], s: &mut Scratch) {
+        let nq = self.q.len() / d;
+        let mut q = std::mem::take(&mut s.pq);
+        q.clear();
+        q.extend_from_slice(&self.q);
+        let mut cat = std::mem::take(&mut s.cat);
+        cat.clear();
+        cat.extend_from_slice(&tokens[actor * d..(actor + 1) * d]);
+        cat.extend_from_slice(&tokens[(t - 1) * d..t * d]);
+        self.cond.row(&cat, &mut q[(nq - 1) * d..nq * d]);
+        s.cat = cat;
+        self.kv.rows(tokens, t, &mut s.qkv, &mut s.ab.gb);
+        s.y.clear();
+        s.y.resize(nq * d, 0.0);
+        attend(&q, d, nq, &s.qkv, 2 * d, 0, d, t, d, heads, &[], key_valid, &mut s.y, &mut s.ab);
+        self.out.row(&s.y, pooled);
+        s.pq = q;
+    }
+}
+
 /// A pre-LayerNorm transformer block (`model.Block`).
 #[derive(Debug, Clone)]
 struct Block {
@@ -432,9 +535,8 @@ pub struct Scratch {
     y: Vec<f32>,
     o: Vec<f32>,
     f: Vec<f32>,
-    att: Vec<f32>,
-    kt: Vec<f32>,
-    gb: GemmBuf,
+    ab: AttnBuf,
+    pq: Vec<f32>,
     tokens: Vec<f32>,
     valid: Vec<bool>,
     sys_slot: Vec<usize>,
@@ -453,54 +555,18 @@ impl Block {
     /// `x` (`t x d`) in place. `bias(h)` is the additive attention bias of head `h` (`t x t`, or empty), `key_valid` masks
     /// keys (empty: all valid).
     fn forward(&self, x: &mut [f32], t: usize, d: usize, heads: usize, bias: &[f32], key_valid: &[bool], s: &mut Scratch) {
-        let dh = d / heads;
-        let scale = 1.0 / (dh as f32).sqrt();
         self.ln1.rows(x, t, d, &mut s.n);
-        self.qkv.rows(&s.n, t, &mut s.qkv, &mut s.gb);
+        self.qkv.rows(&s.n, t, &mut s.qkv, &mut s.ab.gb);
         s.y.resize(t * d, 0.0);
-        s.att.resize(t * t, 0.0);
-        let w3 = 3 * d;
-        s.kt.resize(dh * t, 0.0);
-        for h in 0..heads {
-            let (qo, ko, vo) = (h * dh, d + h * dh, 2 * d + h * dh);
-            // The keys of this head transposed (`[dh][t]`), the scale folded in.
-            for j in 0..t {
-                let k = &s.qkv[j * w3 + ko..j * w3 + ko + dh];
-                for c in 0..dh {
-                    s.kt[c * t + j] = k[c] * scale;
-                }
-            }
-            // The scores of every query at once: `att = Q_h K_h^T / sqrt(dh)` (`[t][t]`).
-            gemm(Mat { a: &s.qkv[qo..], stride: w3 }, t, dh, Mat { a: &s.kt, stride: t }, t, &mut s.att, t, None, &mut s.gb);
-            for i in 0..t {
-                let att = &mut s.att[i * t..(i + 1) * t];
-                if !bias.is_empty() {
-                    add(att, &bias[(h * t + i) * t..(h * t + i + 1) * t]);
-                }
-                if !key_valid.is_empty() {
-                    for j in 0..t {
-                        if !key_valid[j] {
-                            att[j] = NEG;
-                        }
-                    }
-                }
-                let max = max_of(att);
-                let inv = 1.0 / exp_shifted(att, max);
-                for v in att.iter_mut() {
-                    *v *= inv;
-                }
-            }
-            // `y_h = P V_h`, the values read in place from `qkv` (rows of stride `3d`), written into the head's columns of `y`.
-            gemm(Mat { a: &s.att, stride: t }, t, t, Mat { a: &s.qkv[vo..], stride: w3 }, dh, &mut s.y[qo..], d, None, &mut s.gb);
-        }
-        self.out.rows(&s.y, t, &mut s.o, &mut s.gb);
+        attend(&s.qkv, 3 * d, t, &s.qkv, 3 * d, d, 2 * d, t, d, heads, bias, key_valid, &mut s.y, &mut s.ab);
+        self.out.rows(&s.y, t, &mut s.o, &mut s.ab.gb);
         add(x, &s.o);
         self.ln2.rows(x, t, d, &mut s.n);
-        self.ff1.rows(&s.n, t, &mut s.f, &mut s.gb);
+        self.ff1.rows(&s.n, t, &mut s.f, &mut s.ab.gb);
         for v in &mut s.f {
             *v = v.max(0.0);
         }
-        self.ff2.rows(&s.f, t, &mut s.o, &mut s.gb);
+        self.ff2.rows(&s.f, t, &mut s.o, &mut s.ab.gb);
         add(x, &s.o);
     }
 }
@@ -552,6 +618,8 @@ pub struct Net {
     type_emb: Vec<f32>,
     joint_blocks: Vec<Block>,
     ln_out: Norm,
+    /// The attention pooling ([`Pool::Attn`] only).
+    pool: Option<AttnPool>,
     v1: Linear,
     v_win: Linear,
     v_vp: Linear,
@@ -628,8 +696,8 @@ impl Net {
             return Err("not a T4MW weights file".to_owned());
         }
         let fmt = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
-        if fmt != FORMAT {
-            return Err(format!("weights format {fmt}, this reader knows {FORMAT}"));
+        if fmt != FORMAT && fmt != FORMAT_ATTN {
+            return Err(format!("weights format {fmt}, this reader knows {FORMAT} and {FORMAT_ATTN}"));
         }
         let n = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
         let text = raw.get(12..12 + n).ok_or("short header")?;
@@ -645,7 +713,20 @@ impl Net {
             obj_dim: usize_of(c, "obj_dim")?,
             kind_dim: usize_of(c, "kind_dim")?,
             head_hidden: usize_of(c, "head_hidden")?,
+            pool: match c.get("pool").and_then(serde_json::Value::as_str).unwrap_or("mean") {
+                "mean" => Pool::Mean,
+                "attn" => Pool::Attn,
+                other => return Err(format!("header: unknown pool {other:?}")),
+            },
+            pool_queries: 0,
         };
+        let mut cfg = cfg;
+        if (cfg.pool == Pool::Attn) != (fmt == FORMAT_ATTN) {
+            return Err(format!("weights format {fmt} with pool {:?}", cfg.pool));
+        }
+        if cfg.pool == Pool::Attn {
+            cfg.pool_queries = usize_of(c, "pool_queries")?;
+        }
         let dm = header.get("dims").ok_or("header: no dims")?;
         let dims = Dims {
             feature_version: usize_of(dm, "feature_version")? as u32,
@@ -681,6 +762,15 @@ impl Net {
         }
         let mut p1_h = p1.columns(0, 2 * d);
         p1_h.b.clone_from(&p1.b);
+        let pool = match cfg.pool {
+            Pool::Mean => None,
+            Pool::Attn => {
+                let nq = cfg.pool_queries;
+                let mut q = t.get("pool_q", &[nq, d])?.to_vec();
+                q.resize((nq + 1) * d, 0.0);
+                Some(AttnPool { q, cond: t.linear("pool_cond", d, 2 * d)?, kv: t.linear("pool_kv", 2 * d, d)?, out: t.linear("pool_out", d, (nq + 1) * d)? })
+            }
+        };
         Ok(Self {
             sys_in: t.linear("sys_in", d, dims.fs)?,
             adj_bias: t.get("adj_bias", &[cfg.heads])?.to_vec(),
@@ -696,6 +786,7 @@ impl Net {
             type_emb: t.get("type_emb", &[4, d])?.to_vec(),
             joint_blocks: (0..cfg.joint_blocks).map(|i| t.block(&format!("joint_blocks.{i}"), &cfg)).collect::<Result<_, _>>()?,
             ln_out: t.norm("ln_out", d)?,
+            pool,
             v1: t.linear("v1", hh, 2 * d)?,
             v_win: t.linear("v_win", dims.seats, hh)?,
             v_vp: t.linear("v_vp", dims.seats, hh)?,
@@ -725,7 +816,7 @@ impl Net {
     }
 
     /// The value heads only (`logits` empty): for a leaf whose policy is not needed. It saves only the policy head (a few per
-    /// cent): the value reads the pooled mean of every token after the last block, so the whole trunk still runs.
+    /// cent): the value reads the readout of every token after the last block, so the whole trunk still runs.
     #[must_use]
     pub fn forward_value(&self, e: &Encoded, s: &mut Scratch) -> Out {
         self.run(e, s, false)
@@ -852,16 +943,20 @@ impl Net {
             self.ln_out.row(&tokens[i * d..(i + 1) * d], &mut row);
             tokens[i * d..(i + 1) * d].copy_from_slice(&row);
         }
-        // 3. Pooled h = [mean of the valid tokens, the actor's seat token].
+        // 3. Pooled h = [readout of the valid tokens, the actor's seat token].
         let mut h = vec![0.0f32; 2 * d];
-        let nv = valid.iter().filter(|v| **v).count().max(1) as f32;
-        for i in 0..t {
-            if valid[i] {
-                axpy(&mut h[..d], 1.0, &tokens[i * d..(i + 1) * d]);
+        if let Some(pool) = &self.pool {
+            pool.forward(&tokens, t, d, c.heads, ns, if all_valid { &[] } else { &valid }, &mut h[..d], s);
+        } else {
+            let nv = valid.iter().filter(|v| **v).count().max(1) as f32;
+            for i in 0..t {
+                if valid[i] {
+                    axpy(&mut h[..d], 1.0, &tokens[i * d..(i + 1) * d]);
+                }
             }
-        }
-        for v in &mut h[..d] {
-            *v /= nv;
+            for v in &mut h[..d] {
+                *v /= nv;
+            }
         }
         h[d..].copy_from_slice(&tokens[ns * d..(ns + 1) * d]);
         let hh = c.head_hidden;

@@ -1,0 +1,13 @@
+{
+ "records": 16,
+ "options": 93,
+ "tolerance": 0.0001,
+ "feature_version": 2,
+ "weights": "weights.t4w",
+ "outputs": [
+  "out_win.npy",
+  "out_vp.npy",
+  "out_logits.npy"
+ ],
+ "inputs": "inputs"
+}

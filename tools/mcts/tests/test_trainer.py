@@ -243,6 +243,56 @@ class Export(Tmp):
             np.testing.assert_allclose(ref["vp"], o1["vp"][i].numpy(), atol=1e-4, rtol=0)
             np.testing.assert_allclose(ref["logits"], o1["logits"][i, :k].numpy(), atol=1e-4, rtol=0)
 
+    def test_both_readouts_match_the_reference_on_edge_records(self):
+        """`pool` mean and attn: PyTorch = the NumPy reference on records cut down to one system, no objective, empty seats."""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from make_tiny_fixture import edge_cases
+
+        a = edge_cases(synth.synthetic(16, seed=21))
+        synth.write_shard(self.tmp / "e", a, synth.default_schema(), compress=False)
+        s = data.Shard(self.tmp / "e")
+        b = data.make_batch(s, np.arange(16))
+        for pool in ("mean", "attn"):
+            torch.manual_seed(2)
+            net = Net(s.schema, Config(d=24, heads=3, ff=32, pool=pool, pool_queries=2)).eval()
+            with torch.no_grad():
+                for p in net.parameters():
+                    p.add_(torch.randn_like(p) * 0.1)
+                o = net(b)
+            export.write_weights(net, self.tmp / f"{pool}.t4w")
+            raw = (self.tmp / f"{pool}.t4w").read_bytes()
+            self.assertEqual(int.from_bytes(raw[4:8], "little"), 2 if pool == "attn" else 1)
+            header, w = export.read_weights(self.tmp / f"{pool}.t4w")
+            self.assertEqual(any(k.startswith("pool_") for k in w), pool == "attn")
+            for i in range(16):
+                ref = reference.forward(header, w, reference.record(s, i))
+                k = int(b["opt_valid"][i].sum())
+                np.testing.assert_allclose(ref["win"], o["win"][i].numpy(), atol=1e-4, rtol=0)
+                np.testing.assert_allclose(ref["vp"], o["vp"][i].numpy(), atol=1e-4, rtol=0)
+                np.testing.assert_allclose(ref["logits"], o["logits"][i, :k].numpy(), atol=1e-4, rtol=0)
+
+    def test_a_config_without_pool_is_a_mean_net(self):
+        """Weights written before the `pool` field (format 1, run-v1/v2) load as the mean readout."""
+        self.assertEqual(Config().pool, "attn")
+        self.assertEqual(Config.from_dict({"d": 16, "heads": 2}).pool, "mean")
+        s = data.Shard(synth.write_synthetic(self.tmp / "s", 40, seed=9))
+        net = Net(s.schema, Config(d=16, heads=2, ff=32, pool="mean"))
+        export.write_weights(net, self.tmp / "m.t4w")
+        raw = bytearray((self.tmp / "m.t4w").read_bytes())
+        n = int.from_bytes(raw[8:12], "little")
+        import json as _json
+
+        head = _json.loads(raw[12:12 + n].decode())
+        del head["config"]["pool"], head["config"]["pool_queries"]
+        text = _json.dumps(head).encode()
+        text += b" " * (n - len(text))
+        (self.tmp / "old.t4w").write_bytes(bytes(raw[:12]) + text + bytes(raw[12 + n:]))
+        back = export.load_net(self.tmp / "old.t4w", s.schema)
+        self.assertEqual(back.cfg.pool, "mean")
+        b = data.make_batch(s, np.arange(8))
+        with torch.no_grad():
+            self.assertTrue(torch.equal(net.eval()(b)["win"], back(b)["win"]))
+
     def test_the_fixtures_reproduce_their_outputs(self):
         s = data.Shard(synth.write_synthetic(self.tmp / "s", 120, seed=8))
         net = Net(s.schema).eval()

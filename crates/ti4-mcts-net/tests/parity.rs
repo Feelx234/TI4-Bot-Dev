@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use ti4_mcts_features::npy;
-use ti4_mcts_net::{plain_shard, Net, Scratch};
+use ti4_mcts_net::{plain_shard, Net, Pool, Scratch};
 
 fn check(dir: &Path) -> (usize, f32) {
     let net = Net::load(&dir.join("weights.t4w")).expect("the weights load");
@@ -46,6 +46,33 @@ fn the_tiny_fixture_matches() {
     eprintln!("tiny: {n} records, max abs difference {worst:e}");
 }
 
+/// The readout fixtures of `tools/mcts/make_tiny_fixture.py --pool-fixtures`: attention pooling (format 2) and the mean (format
+/// 1) on real feature-version-1 records and on synthetic records at the feature-version-2 widths, every other record an edge
+/// case (a single system token, no objective, empty seats including the actor's, all three).
+#[test]
+fn the_pool_fixtures_match() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (name, pool) in [("tiny-attn", Pool::Attn), ("tiny-mean-edge", Pool::Mean), ("tiny-v2-attn", Pool::Attn), ("tiny-v2-mean", Pool::Mean)] {
+        let dir = root.join(name);
+        assert_eq!(Net::load(&dir.join("weights.t4w")).expect("loads").cfg.pool, pool, "{name}");
+        let (n, worst) = check(&dir);
+        assert!(n >= 16);
+        eprintln!("{name}: {n} records, max abs difference {worst:e}");
+    }
+}
+
+#[test]
+fn the_format_must_match_the_pool() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    assert_eq!(Net::load(&dir.join("tiny/weights.t4w")).expect("format 1 loads").cfg.pool, Pool::Mean);
+    // An attention net relabelled as format 1 (and a mean net as format 2) is refused.
+    for (name, wrong) in [("tiny-attn", 1u32), ("tiny/", 2u32)] {
+        let mut raw = std::fs::read(dir.join(name.trim_end_matches('/')).join("weights.t4w")).expect("read");
+        raw[4..8].copy_from_slice(&wrong.to_le_bytes());
+        assert!(Net::from_bytes(&raw).unwrap_err().contains("pool"), "{name}");
+    }
+}
+
 #[test]
 fn the_named_fixtures_match() {
     let Ok(dirs) = std::env::var("TI4_MCTS_FIXTURES") else {
@@ -62,7 +89,7 @@ fn the_named_fixtures_match() {
 fn a_wrong_file_is_refused() {
     assert!(Net::from_bytes(b"nope").is_err());
     let mut raw = b"T4MW".to_vec();
-    raw.extend_from_slice(&2u32.to_le_bytes());
+    raw.extend_from_slice(&3u32.to_le_bytes());
     raw.extend_from_slice(&0u32.to_le_bytes());
     assert!(Net::from_bytes(&raw).unwrap_err().contains("format"));
 }
