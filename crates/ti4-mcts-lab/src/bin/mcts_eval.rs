@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! mcts_eval --agent policy:W.t4w [--mode bench] [--seeds 24] [--first 900000] [--workers 4] [--out report.json]
-//!           [--sprt 0.25,0.30] [--agreement]
+//!           [--sprt 0.25,0.30] [--agreement] [--bot-version N]
 //! mcts_eval --mode gate --agent policy:CAND.t4w --vs policy:BEST.t4w [--sprt 0.5,0.55] ...
 //! ```
 //!
@@ -16,6 +16,8 @@
 //!   and an SPRT (`--sprt p0,p1`, alpha = beta = 0.05) over the agent's games in seed order. Games ended by the round cap count
 //!   with their victory points (most VP wins, ties split); errors are counted and left out.
 //! * `--agreement`: at the net's asks also ask the rule bot (top-1 agreement in play).
+//! * `--bot-version N`: the rule bot's tuning (default the shipped `BOT_VERSION`; 7 = the staging table `tuning::v7`). It changes the
+//!   baseline and every delegated ask, so the report names it (`rule_bot_version`) and comparisons must too.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -100,6 +102,11 @@ fn share(wins: f64, n: f64) -> Value {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let bot_version = ti4_mcts_lab::bot_version_from_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    eprintln!("rule bot version {bot_version}");
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let num = |flag: &str, d: u64| get(flag).and_then(|v| v.parse().ok()).unwrap_or(d);
     let mode = get("--mode").unwrap_or_else(|| "bench".to_owned());
@@ -223,6 +230,7 @@ fn main() {
         .into();
     let report = json!({
         "mode": mode,
+        "rule_bot_version": bot_version,
         "agent": agent_text,
         "vs": if gate { vs_text.clone() } else { "rule".to_owned() },
         "seeds": [first, first + seeds],
