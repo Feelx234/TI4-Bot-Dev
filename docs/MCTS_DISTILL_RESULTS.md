@@ -39,3 +39,26 @@ would take about 5 h.
 
 TODO (fill from `/root/deploytmp/distill/{train-d1.log,rescore.json,bench-summary.txt,distill1-bench.json}`): data size, training curves,
 held-out rescore, bench table, recommendation.
+
+## Larger nets (stage 5, queued; user request 2026-11-09)
+
+`tools/mcts/distill/stage5.sh`, appended to `pipeline.sh` (runs after the small net's stages; each step skips when its output exists).
+
+* Sizes (parameters counted on the real schema, mean pool): current d48 / 3 heads / ff 96 = 118,023. **big2** = d80, 4 heads, ff 160 = 241,289 (2.04x).
+  **big4** = d96, 4 heads, ff 192, 3 system + 2 joint blocks = 470,921 (3.99x). The Rust forward pass reads every width, head count and block
+  count from the weights header; parity (`cargo test --release -p ti4-mcts-net --test parity`) on a freshly exported d96/3+2 net (random
+  weights, 50 records): max abs difference 3.4e-7 (< 1e-4). The same test runs on the real big2 / big4 fixtures in stage 5b
+  (`/root/deploytmp/distill/parity-big.log`). Nothing needs adding to the loader.
+* Recipe: from scratch (a different shape cannot be warm-started): imitation on the v7 data (`train.py --stream`, 4 epochs, lr 1e-3, batch 256, same
+  held shards), then `selfplay_train` on the SAME snapshot of the distillation data as the small distilled net (`train-all` / `held` are not
+  rebuilt, so the comparison is fair), same flags (lr 3e-4, 6 passes, imitation 0.10 / 0.05). Both nets train in parallel at 3 threads each.
+* Deviation: the scaling queue will run for days, so stage 5 does not wait for it; it starts when the small net's pipeline ends and uses the 6
+  cores the generation frees. Scaling shards recorded after the snapshot are not in the big nets' data.
+* Measurements: forward time per record (`mcts_net_bench`, general and value-only) in `/root/deploytmp/distill/netbench-{start,distill1,big2,big4}.txt`;
+  search speed (sims/s, s/game) from the bench rows by `analyze_big.py`.
+* Benches (960 seeds, paired, 64/16 and 256/64, m 8, Gumbel 0, rule bot v7): each big net against (a) the distilled small net at the same sims, (b) the
+  distilled small net at equal wall time (sims x game-seconds ratio measured at the same sims, `ratio.py`), (c) the starting net. Output
+  `/root/deploytmp/distill/big-summary.txt`, `big-bench.json` (win share with Wilson interval, paired share and VP differences with SE, P(improve)
+  with bootstrap interval, minimum detectable effect, first 480 and all 960 seeds).
+
+Results: TODO when the stage has run.

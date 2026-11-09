@@ -47,3 +47,6 @@ E
 done
 python3 $D/analyze_d.py distill1 > $D/bench-summary.txt 2>&1
 log "analysis done"
+
+# stage 5 (user request 2026-11-09): larger nets, see stage5.sh
+bash /root/deploytmp/distill/stage5.sh
