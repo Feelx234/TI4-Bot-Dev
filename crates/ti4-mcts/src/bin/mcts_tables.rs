@@ -2,6 +2,11 @@
 //!
 //! ```text
 //! mcts_tables --tables IN.jsonl --out OUT.jsonl [--workers 4] [--max-rounds 12] [--bot-version N]
+//!              [--record DIR [--lambda 0.95]]
+//!
+//! `--record DIR` (lane distill-1) writes the training data of every MCTS seat (features, the Gumbel search's improved policy, TD(lambda)
+//! value and outcome targets, as `mcts_selfplay` does) to one shard `DIR/s<seed>-w<worker>` per game, written BEFORE the result line, so a
+//! restart never has a result without its shard. Recording does not change play (the search is seeded by the game seed).
 //! ```
 //!
 //! * `IN.jsonl`: one table per line, `{"id": "...", "seed": N, "seats": [SPEC x 4], "players": [NAME x 4]}`; a `SPEC` is a seat spec of
@@ -19,7 +24,8 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use ti4_engine_search::driver::Limits;
-use ti4_mcts::seats::{NetCache, SeatSpec, bot_version_from_args, play_table, score};
+use ti4_mcts::seats::{NetCache, SeatSpec, bot_version_from_args, play_table_recording, score};
+use ti4_mcts_features::shard::ShardWriter;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -42,6 +48,11 @@ fn main() {
     let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out OUT.jsonl".to_owned())));
     let workers: usize = get("--workers").and_then(|v| v.parse().ok()).unwrap_or(4).max(1);
     let limits = Limits { max_steps: 20_000, max_rounds: get("--max-rounds").and_then(|v| v.parse().ok()).unwrap_or(12) };
+    let record = get("--record").map(PathBuf::from);
+    let lambda: f32 = get("--lambda").and_then(|v| v.parse().ok()).unwrap_or(0.95);
+    if let Some(r) = &record {
+        std::fs::create_dir_all(r).unwrap_or_else(|e| fail(format!("{}: {e}", r.display())));
+    }
     let done: BTreeSet<String> = std::fs::read_to_string(&out)
         .unwrap_or_default()
         .lines()
@@ -73,8 +84,8 @@ fn main() {
     let finished = AtomicUsize::new(0);
     let started = Instant::now();
     std::thread::scope(|s| {
-        for _ in 0..workers {
-            let (tables, next, sink, finished) = (&tables, &next, &sink, &finished);
+        for wid in 0..workers {
+            let (tables, next, sink, finished, record) = (&tables, &next, &sink, &finished, &record);
             std::thread::Builder::new()
                 .stack_size(64 << 20)
                 .spawn_scoped(s, move || {
@@ -85,11 +96,11 @@ fn main() {
                         let mut line = t.line.clone();
                         let m = line.as_object_mut().expect("a table line is an object");
                         m.insert("rule_bot_version".into(), json!(bot_version));
-                        match play_table(t.seed, &t.specs, limits, None) {
+                        match play_table_recording(t.seed, &t.specs, limits, record.as_ref().map(|_| 0), None) {
                             Err(e) => {
                                 m.insert("error".into(), json!(e));
                             }
-                            Ok(g) => {
+                            Ok(mut g) => {
                                 let (z, vp) = score(&g.outcome);
                                 m.insert("factions".into(), json!(g.factions));
                                 m.insert("z".into(), json!(z));
@@ -97,6 +108,21 @@ fn main() {
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
                                 m.insert("error".into(), json!(g.error));
+                                if let (Some(dir), None) = (record, &g.error) {
+                                    let zv = [z[0], z[1], z[2], z[3]];
+                                    let mut w = ShardWriter::new();
+                                    let mut recs = 0usize;
+                                    for (_, mut rec) in std::mem::take(&mut g.recorders) {
+                                        recs += rec.finish(&zv, &vp, lambda, &mut w).0;
+                                    }
+                                    let d = dir.join(format!("s{:08}-w{wid:02}", t.seed));
+                                    match w.write(&d) {
+                                        Ok(_) => {
+                                            m.insert("records".into(), json!(recs));
+                                        }
+                                        Err(e) => eprintln!("write {}: {e}", d.display()),
+                                    }
+                                }
                             }
                         }
                         m.insert("seconds".into(), json!(t0.elapsed().as_secs_f64()));
