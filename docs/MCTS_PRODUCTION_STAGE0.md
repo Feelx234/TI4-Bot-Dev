@@ -48,4 +48,111 @@ Written before the evaluation set was run; the only play seen so far is one smok
 * Exploration tags (E): `--prod-explore EPS --prod-k K --prod-log auto|PATH` in `mcts_selfplay` and `mcts_tables`; section 5.
 * Staged rule-bot knobs (C, D), `--bot-set key=value,...`; section 4.
 
-RESULTS FOLLOW (filled in by the pipeline).
+
+## 2. A and B: headroom oracle and value probe (design as run)
+
+* **Games and windows**: the recorded net-d1 64/16 table games of the distill bench (`/root/deploytmp/distill/tables-d64.jsonl`, seeds
+  1000000.., net seat = seat 0, three rule bots v7). A replay of the answer tape reproduces the table result exactly (checked on 12
+  tables: identical VP and `z` for all 12). 100 games were scanned (`production-stage0/scan-eval.jsonl`, 389 windows of the net seat);
+  the evaluation set is **48 windows, 2 per (faction, round) cell for Sol, Letnev, Xxcha, Jol-Nar x rounds 1-6, 48 different games**
+  (`select_eval.py`, fixed seed; `jobs-eval.txt`).
+* **Bundles**: the engine's legal window tree is enumerated (DFS over the `produce_unit` questions, multisets, at most 3,000 per window;
+  the payments and placements inside the window are the rule bot's). Candidates, at most 10, distinct as multisets: `rule` (the rule bot's
+  own build), `save` (nothing; trade goods and planets stay), `all-ground`, `fighters`, `capital` (most resources in dreadnoughts,
+  carriers, flagship, war sun), `mid-ships` (cruisers/destroyers), `max-spend`, `max-units`, `cheaper` (largest build costing at most
+  60 % of the rule build), `more` (cheapest build costing more than the rule build). All are legal and cost-feasible by construction.
+* **Playouts**: each bundle is played K = 16 times; chance is re-seeded with salt 1..16 (the same 16 salts for every bundle of a window,
+  also mixed into the search seeds of the net seat); the continuation is the original table's seats: net-d1 at 64/16 plus three rule bots
+  v7 (no cheaper continuation was needed), to the end of the game (cap 12 rounds).
+* **Value probe**: the position right after the window (the first question after the seat's last window decision) is scored with the
+  win head of net-d1 and of the start net (`loop3-mean/gen2`), as the net seat's win probability, for each bundle (salt 1; the window has no
+  chance, so the afterstate is the same for every salt). Analysis: `tools/mcts/analyze_production_oracle.py`.
+* **Data generator**: the same run writes, per bundle, the afterstate record (v2 features of this build, actor = whoever asks next) with the
+  mean continuation outcome as value target (per-seat win share `z`, mean VP) as a standard shard (`oracle/eval/shards/o<seed>-<at>`),
+  and a JSON line with every per-salt outcome. The state reference for later re-encoding is (game seed, seat specs, decision index `at`
+  of the window start, bundle list): replay the table to decision `at`, play the bundle with `ProdAgent` (`force`), stop at the
+  afterstate, encode with any feature version. The 48 evaluation windows (games 1000000-1000099) are the held-out set; the training windows
+  come from other games (seeds 1100000+, never the same game id), generated with the exploration tags on so that production varies.
+* Directory: `/root/deploytmp/mcts-data/production/oracle/{eval,train}/` (`o<seed>.jsonl`, `shards/`, `eval.done`, `train.done`).
+
+## 3. Cost
+
+One playout from the middle of a net-d1 64/16 game is about 4 s of one core when the box is idle (the box was at load 17 on 8 cores, so
+about twice that). A window with K = 16 and 9 bundles is 144 playouts, 10 to 20 minutes of one core: the 48 evaluation windows are about
+12 core-hours, 3 to 5 hours at 4 workers. A training window at K = 8 is half of that.
+
+## 4. C and D: staged rule-bot knobs and the dock leak
+
+All knobs are in the staged tuning table (default off in every version, including 7; set with `--bot-set key=value,...` of
+`mcts_tables` / `mcts_selfplay`). They act ONLY at the net seat (`tuning::set_gate`: the three rule bots of the table keep the
+unchanged bot). Because the net seat's strategic and movement questions are decided by the search, a knob that lives in the rule bot's
+action pick only changes the production answers and the search's rollouts of that seat; the dock rule is therefore also implemented as a
+seat-level override (below).
+
+| knob | exact rule |
+|---|---|
+| `prod_tg_pay` (`prod_tg_round`=3) | from round 3 on, a resource bill is paid with trade goods before planets (the pay pick's score for a trade good is -100). Rationale: trade goods are not carried past the game's end; 28 % of spend is in the last two rounds. |
+| `prod_ground_cap`=8 | with 8 or more own ground forces on the board a ground force's production weight is x 0.35 (the bot's own x 1.6 bonus applies below 6). |
+| `prod_slot_fill` | with resources to spare (`rich`, >= 6), a non-fighter ship's weight per slot is x 1.25, so free slots take capital ships first. |
+| `prod_dock_activation` (`prod_dock_spare`=5) | **exact rule**: at the net seat's action menu, when the seat's answer is "pass" or "take the strategic action", and the seat holds at least 1 tactic token and at least 5 spare resources (available resources minus the rule bot's reserve), and it owns a space dock in a system that holds no command token of its own, the answer is replaced by "take a tactical action"; at the activation question that follows, the system with the most own docks (and no own token) is activated, so a production window opens in it (one more window per round: the activated system then holds the seat's token). A rule-bot seat running the knob does the same inside `pick_action`. |
+
+Smoke test (12 tables): the dock rule raises the production windows of the net seat from 4.5 to 8.1 per game; no engine errors.
+Bench: 384 paired games (seeds 1000000-1000383), net-d1 64/16 seat 0 against three rule bots v7, variants `base`, `tg`, `gcap`, `slot`,
+`dock`, `all3` (`production-stage0/bench/*.jsonl`); analysis `tools/mcts/analyze_production_bench.py base.jsonl tg.jsonl ...`.
+
+## 5. E: exploration tags (verified)
+
+`mcts_selfplay` and `mcts_tables`: `--prod-explore EPS --prod-k K --prod-log auto|PATH` (defaults off).
+At each production window of an MCTS seat, with probability EPS (a hash of game seed, decision number and seat, so a game is
+reproducible and replayable) the seat plays one of the first K candidate bundles (the list of section 2; the rule bundle is candidate 0,
+so a draw of 0 is not an exploration) instead of the rule bot's build; `explored` is true when the drawn bundle is not the rule bundle.
+The log (`prodlog.jsonl` next to the shards with `auto`, one JSON line per window) has: `game`, `seat`, `round`, `system`, `decision`
+(index of the window's first question: the state reference, replay the game to it), `slots`, `leaves` (number of legal bundles),
+`candidates` (name, picks, spent), `rule`, `chosen`, `explored`, `spent`, `costs`, and the seat's `before`/`after` facts (trade goods,
+commodities, tactic tokens, VP). Resources before/after are reported as trade goods and spent resources; the planets' resources are
+not part of the log.
+
+Check (12 tables of the d64 bench, 2 workers): with the flags off the results (`vp`, `z`) are identical to the recorded results for
+12 of 12 tables; with `--prod-log` only (explore off) 12 of 12 are identical; with `--prod-explore 0.5 --prod-k 6` play changes
+(1 of 12 identical), 54 windows were logged, 20 explored. No long generation was started.
+
+## 6. The afterstate chooser (option B): plan
+
+**What it is.** At a production window of the net seat, instead of the rule bot's one-unit-at-a-time answer, generate up to 48 candidate
+bundles, score the position after each bundle with a value net, and play the best.
+
+1. **Candidate plan generator.** `prodplan::enumerate` gives all legal multisets (cap 3,000; DFS with the payments by the rule bot).
+   Prune to at most 48: always the rule bundle and `save`; the nine named types of section 2; then, for coverage, the legal bundles that
+   maximise the rule bot's `worth` under a few weight vectors (the faction plan's unit weights, ground-heavy, ships-heavy), deduplicated by
+   multiset; drop any bundle that a cheaper one beats in every unit count while leaving the same slots free. A window with 900 multisets
+   is thus 48 candidates.
+2. **Afterstate evaluation.** Play the bundle on a fork (payments and placements by the rule bot), stop at the position after the window,
+   encode, one value forward pass (about 0.12 ms per record; 48 candidates = about 6 ms of net, plus 48 forks and encodings: roughly 20 to
+   50 ms per window; 4.8 windows per seat and game = 0.1 to 0.25 s per game, against 4 s of search). Step 1: the value head of net-d1 as is
+   (section 7 gives its agreement with the oracle). Step 2: a production fine-tune of the value head on the oracle shards.
+3. **Training recipe (step 2).** Data: the afterstate records of `oracle/train` (target: per-seat mean win share of the K continuations and
+   the mean VP; features at the afterstate). Loss: the usual value cross-entropy plus a pairwise ranking term over the bundles of one window
+   (logistic loss on the difference of the net seat's value for a pair, weight 0.5, label = which bundle had the higher mean VP over the K
+   salts; pairs with a mean-VP difference below 0.1 dropped as ties). Start from net-d1, learning rate 3e-5, 2 to 3 epochs, policy head
+   frozen. Split BY GAME: the 48 evaluation windows (games 1000000-1000099) are the held-out set; the training games (seeds 1100000+) never
+   share a game id with them; a validation slice of 10 % of the training games for early stopping.
+4. **Metrics.** (a) top-1 agreement with the oracle winner (equal or tie within 0.05 VP), against chance and against the rule bundle; (b)
+   regret in VP of the chosen bundle against the best (all salts); (c) P(improve) and paired VP gain of the chosen bundle against the rule
+   bundle on the held-out windows (no winner's curse: the chooser does not see the playouts); (d) Spearman per window. Then the end-to-end
+   paired bench: net seat with the chooser against the net seat with the rule bot's production, 384 or more seeds, 64/16, three rule bots
+   v7, same seeds; percentages computed directly.
+5. **Where it plugs in.** In `ti4_mcts::prodplan::ProdAgent`, which already wraps the net seat and already scripts a window's bundle
+   (`force` / the exploration draw): at a window start run the generator, score the candidates with the net (`NetEvaluator` on the fork's
+   afterstate, the same encoder as the search), and set the script to the best bundle. A seat spec flag (`prod=chooser`, default off)
+   selects it; nothing in the engine or the search changes, the payments and placements stay the rule bot's. The re-encode path (features
+   v3) uses (seed, `decision`, bundle) as the state reference.
+6. **Cost and effort.** Per window 20 to 50 ms (above). Generator pruning and the chooser flag about 1 day; the fine-tune with the ranking
+   loss about 1 day once the oracle data exists; the paired bench is hours of CPU.
+
+The first version (step 1, net-d1's own value head, flag off by default) was NOT built in this pass: the box is saturated (load 17 on 8
+cores) and the oracle data has to exist first to calibrate it.
+
+## 7. Results
+
+PENDING: the pipeline (`/root/deploytmp/production-stage0/pipeline.sh`, log `pipeline.log`) is running. A and B (stage A), C and D
+(stage 2) and the training windows (stage T) are filled in when it finishes.
