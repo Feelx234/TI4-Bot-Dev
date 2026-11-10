@@ -82,6 +82,12 @@ impl Streams {
         Self { seed, streams: Arc::default() }
     }
 
+    /// Throwaway (playout review): fresh streams under a new seed derived from `salt`; every later draw is another game.
+    pub fn reseed(&mut self, salt: u64) {
+        self.seed ^= salt.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.streams = Arc::default();
+    }
+
     #[must_use]
     pub const fn seed(&self) -> u64 {
         self.seed

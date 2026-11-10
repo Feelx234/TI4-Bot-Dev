@@ -19,6 +19,14 @@ name = "mcts_selfplay"
 path = "src/bin/mcts_selfplay.rs"
 
 [[bin]]
+name = "forkeval"
+path = "src/bin/forkeval.rs"
+
+[[bin]]
+name = "playlog"
+path = "src/bin/playlog.rs"
+
+[[bin]]
 name = "mcts_tables"
 path = "src/bin/mcts_tables.rs"
 

@@ -417,6 +417,11 @@ impl Position {
     // Forking
     // ---------------------------------------------------------------------------------------------------------------------------------
 
+    /// Throwaway (playout review): other dice from here on.
+    pub fn reseed_chance(&mut self, salt: u64) {
+        self.core.rng.reseed(salt);
+    }
+
     /// An independent copy in the same mode: the core cloned (shared slices, `Cow`), the renderer copied warm, the step's data and the
     /// question shared (`Rc`, immutable).
     #[must_use]

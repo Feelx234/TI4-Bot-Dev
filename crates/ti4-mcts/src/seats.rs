@@ -28,6 +28,7 @@ use std::time::Instant;
 
 use ti4_engine_search::agent::{RuleBotAgent, SeatAgent};
 use ti4_engine_search::driver::{Limits, play};
+use ti4_engine_search::Position;
 use ti4_engine_search::{Outcome, mcts_spec, start};
 use ti4_mcts_net::Net;
 
@@ -268,6 +269,90 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
         }
     }
     Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, secs, seats, recorders })
+}
+
+/// Throwaway: like play_table with every seat agent wrapped.
+/// [`play_table`] recording only the MCTS seats in `recorded` (`None`: every MCTS seat): a league table records the learner's seats, not
+/// the earlier generations'.
+///
+/// # Errors
+/// As [`play_table`].
+pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wrap: impl FnMut(u8, Box<dyn SeatAgent>) -> Box<dyn SeatAgent>) -> Result<TableGame, String> {
+    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
+    }
+    let mut pos = start(&mcts_spec(seed))?;
+    if specs.len() != pos.table().seats.len() {
+        return Err(format!("{} specs for {} seats", specs.len(), pos.table().seats.len()));
+    }
+    let factions = pos.table().factions.clone();
+    let mut handles: Vec<(u8, Rc<RefCell<MctsAgent>>)> = Vec::new();
+    let mut agents: Vec<Box<dyn SeatAgent>> = Vec::new();
+    for (s, spec) in specs.iter().enumerate() {
+        let seat = u8::try_from(s).unwrap_or(u8::MAX);
+        match spec {
+            SeatSpec::Rule => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
+            SeatSpec::Mcts(m) => {
+                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
+                let mut agent = MctsAgent::new(cfg, m.eval.build());
+                if m.peek {
+                    agent = agent.with_determinizer(Box::new(PerfectInformation));
+                }
+                if let Some(net) = None::<u32> {
+                    agent.recorder = Some(Recorder::new(seed, seed, net));
+                }
+                let (shared, handle) = Shared::new(agent);
+                handles.push((seat, handle));
+                agents.push(wrap(seat, Box::new(shared)));
+            }
+        }
+    }
+    let t = Instant::now();
+    let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |_, _| {});
+    let secs = t.elapsed().as_secs_f64();
+    drop(agents);
+    let mut seats = vec![SeatReport::default(); specs.len()];
+    let mut recorders = Vec::new();
+    for (seat, h) in handles {
+        let mut a = h.borrow_mut();
+        if let Some(r) = seats.get_mut(usize::from(seat)) {
+            r.counts = a.counts;
+            r.stats = a.stats;
+            r.error_samples = std::mem::take(&mut a.error_samples);
+        }
+        if let Some(rec) = a.recorder.take() {
+            recorders.push((seat, rec));
+        }
+    }
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, secs, seats, recorders })
+}
+
+/// Throwaway (playout review): play `pos` (a position part-way through the table game of `seed`) on with fresh agents.
+/// `salt` is mixed into the search seeds. Returns the outcome and the error.
+pub fn play_from(pos: &mut Position, seed: u64, specs: &[SeatSpec], limits: Limits, salt: u64) -> (Outcome, Option<String>) {
+    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
+    }
+    let mut agents: Vec<Box<dyn SeatAgent>> = Vec::new();
+    let mut any = false;
+    for (s, spec) in specs.iter().enumerate() {
+        let seat = u8::try_from(s).unwrap_or(u8::MAX);
+        match spec {
+            SeatSpec::Rule => agents.push(Box::new(RuleBotAgent::seeing())),
+            SeatSpec::Mcts(m) => {
+                any = true;
+                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56) ^ salt.wrapping_mul(0xc2b2_ae3d_27d4_eb4f), ..m.cfg.clone() };
+                let mut agent = MctsAgent::new(cfg, m.eval.build());
+                if m.peek {
+                    agent = agent.with_determinizer(Box::new(PerfectInformation));
+                }
+                let (shared, _h) = Shared::new(agent);
+                agents.push(Box::new(shared));
+            }
+        }
+    }
+    let ended = play(pos, &mut agents, limits, any, |_, _| {});
+    (ended.outcome, ended.error)
 }
 
 /// The outcome as the harness scores it: `z` (1 for the winner; a game stopped unfinished: the seats with the most points share it) and
