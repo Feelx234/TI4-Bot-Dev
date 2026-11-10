@@ -62,3 +62,27 @@ held-out rescore, bench table, recommendation.
   with bootstrap interval, minimum detectable effect, first 480 and all 960 seeds).
 
 Results: TODO when the stage has run.
+
+
+## Stage 6: distillation again on the scaling queue's data (queued; user request 2026-11-10)
+
+`tools/mcts/distill/stage6.sh`, appended to `pipeline.sh` after stage 5. It waits for `queue2.py` (it had already exited when this was written: all rows
+done) and then:
+
+1. **Replay (cores are idle once the queue ended).** `replay.py` replays, with recording, every start-net scaling row at 256/64 or more whose games
+   were played before recording existed (mean-d256-m8 960, mean-r256-m8 960, mean-d256-m16 480, mean-d256-m32 480, mean-d1024-m8 240, the first 259 of
+   mean-r256-m16, plus a dozen probe games), about 3,400 games, same ids / seeds / places, 8 workers. `replay_check.py` reports how many replayed games
+   equal the original (vp, z) in `/root/deploytmp/distill/replay-check.txt`. Shards: `scaling/<row>-replay`.
+2. **Snapshot** (`build_train6.py`; counts of games, records, held games and records, and the weight of every row in `/root/deploytmp/distill/s6-data.json`):
+   `train6` = gen-a (minus the 5 shards held in stage 2) + every scaling shard (one shard per game). Held-out `held6` = those 5 shards + every 20th
+   shard of each scaling row with at least 20 shards. Weights: the 1024/256 rows are repeated twice and the 4096/1024 rows four times (their search is the
+   strongest teacher; a repeat is a symlink, so the shard is drawn that many times per pass); 256/64 rows and gen-a once. The `attn-d1024-m8` row's teacher
+   is the attention net (another net, a strong search of the same family): kept at weight 2. Before the replay the recorded scaling data was about 72 k
+   records (1,853 games) against gen-a's 311 k.
+3. **Two arms, same recipe as the first distilled net** (lr 3e-4, 6 passes, imitation 0.10 / 0.05, mean pool, 4 threads each): `s6a` = from the first
+   distilled net (iteration: a second round of distillation), `s6b` = from the start net on the same data (separates the data effect from the iteration effect).
+4. Rescore of start / distilled-1 / s6a / s6b on `held6` (`rescore-s6.json`); paired benches of s6a and s6b on the same 960 seeds at 64/16 and 256/64
+   (8 workers) against the first distilled net, the start net, and each other (`analyze_s6.py`: win share with Wilson interval, paired share and VP
+   differences with SE, P(improve) with bootstrap interval, minimum detectable effect; first 480 and all 960 seeds): `s6-summary.txt`, `s6-bench.json`.
+
+Results: TODO when the stage has run.

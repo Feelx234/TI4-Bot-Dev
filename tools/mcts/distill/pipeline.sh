@@ -50,3 +50,6 @@ log "analysis done"
 
 # stage 5 (user request 2026-11-09): larger nets, see stage5.sh
 bash /root/deploytmp/distill/stage5.sh
+
+# stage 6 (user request 2026-11-10): repeat the distillation on the scaling data, see stage6.sh
+bash /root/deploytmp/distill/stage6.sh
