@@ -10,6 +10,7 @@ A batch pads the ragged option block to the largest option count of the batch: `
 from __future__ import annotations
 
 import gzip
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,19 @@ ARRAYS = (
     "sys", "sys_id", "adj", "seat", "seat_fac", "obj", "obj_id", "glob", "ask_kind",
     "opt", "opt_kind", "opt_ptr", "opt_mask", "opt_off", "pi", "z", "vp", "meta",
 )
+
+
+#: Per block ("sys", "seat", "obj", "glob") a 0/1 vector over its columns that multiplies the batch (feature-group ablations, `v3.py`); `None`: keep all.
+COLUMN_KEEP: dict[str, np.ndarray] | None = None
+
+
+def set_column_keep(keep: dict[str, np.ndarray] | None) -> None:
+    global COLUMN_KEEP
+    COLUMN_KEEP = keep
+
+
+def _kept(x: np.ndarray, block: str) -> np.ndarray:
+    return x * COLUMN_KEEP[block] if COLUMN_KEEP and block in COLUMN_KEEP else x
 
 
 def read_array(path_base: Path) -> np.ndarray:
@@ -40,6 +54,10 @@ class Shard:
     def __init__(self, root: str | Path):
         self.root = Path(root)
         self.schema = Schema.load(self.root)
+        if os.environ.get("TI4_DROP_GROUPS"):
+            from . import v3
+
+            v3.apply_env(self.schema)
         self.a = {name: read_array(self.root / name) for name in ARRAYS}
         s = self.schema
         n = len(self.a["ask_kind"])
@@ -121,15 +139,15 @@ def make_batch(shard: Shard, rows: np.ndarray) -> dict[str, torch.Tensor]:
     obj_id = np.asarray(a["obj_id"][rows], dtype=np.int64)
     t = torch.from_numpy
     return {
-        "sys": t(np.asarray(a["sys"][rows], dtype=np.float32)),
+        "sys": t(_kept(np.asarray(a["sys"][rows], dtype=np.float32), "sys")),
         "sys_mask": t(sys_id >= 0),
         "adj": t(unpack_adj(np.asarray(a["adj"][rows]), s.max_sys)),
-        "seat": t(np.asarray(a["seat"][rows], dtype=np.float32)),
+        "seat": t(_kept(np.asarray(a["seat"][rows], dtype=np.float32), "seat")),
         "seat_fac": t(np.asarray(a["seat_fac"][rows], dtype=np.int64)),
-        "obj": t(np.asarray(a["obj"][rows], dtype=np.float32)),
+        "obj": t(_kept(np.asarray(a["obj"][rows], dtype=np.float32), "obj")),
         "obj_id": t(obj_id),
         "obj_mask": t(obj_id >= 0),
-        "glob": t(np.asarray(a["glob"][rows], dtype=np.float32)),
+        "glob": t(_kept(np.asarray(a["glob"][rows], dtype=np.float32), "glob")),
         "ask_kind": t(np.asarray(a["ask_kind"][rows], dtype=np.int64)),
         "opt": t(opt),
         "opt_kind": t(opt_kind),
