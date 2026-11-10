@@ -30,7 +30,7 @@
 
 use std::path::Path;
 
-use crate::encode::{Encoded, ADJ_BYTES, FA, FG, FO, FP, FS, MAX_OBJ, MAX_SYS, PTRS, SEATS};
+use crate::encode::{Encoded, Layout, ADJ_BYTES, FEATURE_VERSION, MAX_OBJ, MAX_SYS, PTRS, SEATS};
 use crate::npy::{self, Dtype};
 
 /// The meta columns, in order.
@@ -157,14 +157,22 @@ impl ShardWriter {
     pub fn write(&mut self, dir: &Path) -> std::io::Result<usize> {
         std::fs::create_dir_all(dir)?;
         let n = self.done.len();
-        let mut sys = Vec::with_capacity(n * MAX_SYS * FS);
+        // The layout of the records (all of one feature version): by the width of the first system block.
+        let layout = self
+            .done
+            .first()
+            .and_then(|d| [2u32, 3].into_iter().filter_map(Layout::of).find(|l| l.fs * MAX_SYS == d.0.enc.sys.len()))
+            .or_else(|| Layout::of(FEATURE_VERSION))
+            .expect("the latest layout exists");
+        let (fs, fp, fo, fg, fa) = (layout.fs, layout.fp, layout.fo, layout.fg, layout.fa);
+        let mut sys = Vec::with_capacity(n * MAX_SYS * fs);
         let mut sys_id = Vec::with_capacity(n * MAX_SYS);
         let mut adj = Vec::with_capacity(n * MAX_SYS * ADJ_BYTES);
-        let mut seat = Vec::with_capacity(n * SEATS * FP);
+        let mut seat = Vec::with_capacity(n * SEATS * fp);
         let mut seat_fac = Vec::with_capacity(n * SEATS);
-        let mut obj = Vec::with_capacity(n * MAX_OBJ * FO);
+        let mut obj = Vec::with_capacity(n * MAX_OBJ * fo);
         let mut obj_id = Vec::with_capacity(n * MAX_OBJ);
-        let mut glob = Vec::with_capacity(n * FG);
+        let mut glob = Vec::with_capacity(n * fg);
         let mut ask_kind = Vec::with_capacity(n);
         let (mut opt, mut opt_kind, mut opt_ptr, mut opt_mask, mut pi) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut opt_off = vec![0u32];
@@ -229,16 +237,16 @@ impl ShardWriter {
                 npy::write_gz(Path::new(&gz), dtype, shape, data)
             }
         };
-        put(&dir.join("sys.npy"), Dtype::F16, &[n, MAX_SYS, FS], &npy::f16_bytes(&sys))?;
+        put(&dir.join("sys.npy"), Dtype::F16, &[n, MAX_SYS, fs], &npy::f16_bytes(&sys))?;
         put(&dir.join("sys_id.npy"), Dtype::I16, &[n, MAX_SYS], &npy::i16_bytes(&sys_id))?;
         put(&dir.join("adj.npy"), Dtype::U8, &[n, MAX_SYS, ADJ_BYTES], &adj)?;
-        put(&dir.join("seat.npy"), Dtype::F16, &[n, SEATS, FP], &npy::f16_bytes(&seat))?;
+        put(&dir.join("seat.npy"), Dtype::F16, &[n, SEATS, fp], &npy::f16_bytes(&seat))?;
         put(&dir.join("seat_fac.npy"), Dtype::I16, &[n, SEATS], &npy::i16_bytes(&seat_fac))?;
-        put(&dir.join("obj.npy"), Dtype::F16, &[n, MAX_OBJ, FO], &npy::f16_bytes(&obj))?;
+        put(&dir.join("obj.npy"), Dtype::F16, &[n, MAX_OBJ, fo], &npy::f16_bytes(&obj))?;
         put(&dir.join("obj_id.npy"), Dtype::I16, &[n, MAX_OBJ], &npy::i16_bytes(&obj_id))?;
-        put(&dir.join("glob.npy"), Dtype::F16, &[n, FG], &npy::f16_bytes(&glob))?;
+        put(&dir.join("glob.npy"), Dtype::F16, &[n, fg], &npy::f16_bytes(&glob))?;
         put(&dir.join("ask_kind.npy"), Dtype::I16, &[n], &npy::i16_bytes(&ask_kind))?;
-        put(&dir.join("opt.npy"), Dtype::F16, &[k, FA], &npy::f16_bytes(&opt))?;
+        put(&dir.join("opt.npy"), Dtype::F16, &[k, fa], &npy::f16_bytes(&opt))?;
         put(&dir.join("opt_kind.npy"), Dtype::I16, &[k], &npy::i16_bytes(&opt_kind))?;
         put(&dir.join("opt_ptr.npy"), Dtype::I16, &[k, PTRS], &npy::i16_bytes(&opt_ptr))?;
         put(&dir.join("opt_mask.npy"), Dtype::U8, &[k], &opt_mask)?;
@@ -250,7 +258,7 @@ impl ShardWriter {
         if with_zo {
             put(&dir.join("zo.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&zo))?;
         }
-        std::fs::write(dir.join("schema.json"), crate::schema::json(self.names.as_ref()))?;
+        std::fs::write(dir.join("schema.json"), crate::schema::json(self.names.as_ref(), layout))?;
         self.done.clear();
         Ok(n)
     }

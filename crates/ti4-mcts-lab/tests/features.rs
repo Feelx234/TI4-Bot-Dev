@@ -274,7 +274,7 @@ fn a_shard_round_trips_its_shapes_and_rotates_the_outcome() {
     let sys = read("sys.npy");
     assert_eq!(sys.len() - header_len(&sys), 3 * MAX_SYS * FS * 2);
     let schema = String::from_utf8(read("schema.json")).expect("utf8");
-    assert!(schema.contains("\"feature_version\": 2") && schema.contains("\"p0_space_Carrier\""));
+    assert!(schema.contains("\"feature_version\": 3") && schema.contains("\"p0_space_Carrier\""));
     // The same records gzip-compressed (the default): every file decompresses to the plain one.
     let mut gz = ShardWriter::new();
     assert!(gz.compress());
@@ -397,4 +397,31 @@ fn the_xxcha_questions_are_tree_kinds_with_planet_columns() {
         }
     }
     assert_eq!(checked, [true; 3], "Peace Accords, the ready question and the agent's menu option were all reached");
+}
+
+/// A version-3 record starts with the version-2 record of the same state, block by block (the extra columns are appended), the option
+/// block is identical, and the caching encoder of either version equals its reference.
+#[test]
+fn version_3_extends_version_2_and_the_encoders_agree() {
+    use ti4_mcts_features::encode::{FA, FEATURE_VERSION_2, FG_V2, FO_V2, FP_V2, FS_V2};
+    let (t, mut pos) = start(&ti4_mcts_lab::spec(11)).expect("the table builds");
+    let mut all = All(Vec::new());
+    let _ = ti4_mcts_lab::play(&t, &mut pos, &mut all, 6000, 12, |_, _| {});
+    let (mut e2c, mut e3c) = (encode::Encoder::with_version(FEATURE_VERSION_2), encode::Encoder::with_version(3));
+    for (i, (core, choice)) in all.0.iter().enumerate().step_by(3) {
+        let seen = Seen::new(core, t.kernel, choice.actor);
+        let (e2, e3) = (encode::encode_v(&seen, choice, 2), encode::encode_v(&seen, choice, 3));
+        assert_eq!(e2.sys.len(), MAX_SYS * FS_V2);
+        assert_eq!(e3.sys.len(), MAX_SYS * FS);
+        let cut = |v3: &[f32], w3: usize, w2: usize, n: usize| -> Vec<f32> { (0..n).flat_map(|k| v3[k * w3..k * w3 + w2].to_vec()).collect() };
+        assert_eq!(cut(&e3.sys, FS, FS_V2, MAX_SYS), e2.sys, "sys {i}");
+        assert_eq!(cut(&e3.seat, FP, FP_V2, SEATS), e2.seat, "seat {i}");
+        assert_eq!(cut(&e3.obj, FO, FO_V2, MAX_OBJ), e2.obj, "obj {i}");
+        assert_eq!(e3.glob[..FG_V2], e2.glob[..], "glob {i}");
+        assert_eq!((&e3.opt, &e3.opt_kind, &e3.opt_ptr, &e3.mask, e3.ask_kind, &e3.sys_id, &e3.adj, &e3.seat_fac, &e3.obj_id), (&e2.opt, &e2.opt_kind, &e2.opt_ptr, &e2.mask, e2.ask_kind, &e2.sys_id, &e2.adj, &e2.seat_fac, &e2.obj_id), "rest {i}");
+        assert_eq!(e3.opt.len(), choice.opts.len() * FA);
+        assert_eq!(e2c.encode(&seen, choice), e2, "cached v2 {i}");
+        assert_eq!(e3c.encode(&seen, choice), e3, "cached v3 {i}");
+        assert!(e3.sys.iter().chain(&e3.seat).chain(&e3.obj).chain(&e3.glob).all(|x| x.is_finite() && x.abs() < 64.0), "finite and bounded {i}");
+    }
 }
