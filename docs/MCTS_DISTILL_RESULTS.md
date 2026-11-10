@@ -1,7 +1,6 @@
-# MCTS distillation from large-search games (lane distill-1): WIP
+# MCTS distillation from large-search games (lane distill-1)
 
-Branch `core-mcts-distill-1` (from `core-mcts-selfplay-3`, 2c77bd1b4). Not pushed. Status written 2026-11-09 19:30 Berlin: generation is running,
-training and benches are queued in a detached pipeline. **The results section below is empty until the pipeline finishes.**
+Branch `core-mcts-distill-1` (from `core-mcts-selfplay-3`, 2c77bd1b4). Not pushed. Stage 6 (retraining on the scaling data) is still running; its section is TODO.
 
 ## Setup
 
@@ -30,17 +29,42 @@ training and benches are queued in a detached pipeline. **The results section be
   bootstrap interval, minimum detectable effect (2.8 SE), for the first 480 and all 960 seeds. Choice fine-tune (not retrain): the data
   (~0.3 M records) is small next to the 1.96 M imitation records, and the target is a search improvement over this very net.
 
-## Throughput (so far)
+## Throughput
 
-At 896 s: 150 games, 15.8 k records (105 records per game), 5 workers, 1,400 simulations/s per worker: about 600 games/hour. 3,000 games
-would take about 5 h.
+Generation `gen-a` finished on 2026-11-10 at 00:03 Berlin: **3,000 games in 17,528 s (4.9 h), about 616 games/hour** on 5 workers (the scaling queue used 2
+more cores; 1,400-1,420 simulations/s per worker), 318,203 records (106 per game; the 4-net self-play tables give about 4x the records of the one-seat
+tables).
 
-## Results
+## Results: the first distilled net (`net-d1`)
 
-TODO (fill from `/root/deploytmp/distill/{train-d1.log,rescore.json,bench-summary.txt,distill1-bench.json}`): data size, training curves,
-held-out rescore, bench table, recommendation.
+* **Data.** gen-a 318 k records (3,000 games; 5 shards, 7,059 records, held out) + the scaling queue's recorded shards at that moment; 1,866 training
+  shards in the snapshot (`train-all`). Fine-tune from the start net, 8,868 steps of batch 256 (2.27 M samples: 0.99 M self-play, 0.17 M imitation
+  records of v7; 378 k "new" records x 6 passes), 680 s on 6 threads. Imitation shares 0.10 (search kinds) and 0.05 (move / closing), lr 3e-4.
+* **Training curve** (trainer's own held shard, 1 shard of gen-a): policy CE against the search target 1.108 -> 1.010, value CE against the TD target
+  1.011 -> 0.995, value CE against the outcome 0.536 -> 0.451; mean training loss 2.150 (policy 1.153, value 0.994).
+* **Rescore on the 5 held gen-a shards (7,059 records, common set)**:
 
-## Larger nets (stage 5, queued; user request 2026-11-09)
+| net | policy CE vs search | top-1 vs search | value CE vs TD | value CE vs outcome | imitation top-1 (search / keep kinds) |
+|---|---:|---:|---:|---:|---:|
+| start | 1.264 | 45.1 % | 1.122 | 1.129 | 69.3 / 79.2 % |
+| distilled-1 | **1.210** | **48.4 %** | **1.112** | **1.083** | 71.5 / 80.5 % |
+
+  The imitation agreement did not fall (it rose 2 points), so the 0.10 / 0.05 imitation shares were a sufficient regulariser here.
+* **Paired bench**, rule bot v7, net seat against 3 rule bots, m 8, Gumbel 0, the same seeds and places as the starting net's rows
+  (`bench-summary.txt`; MDE = 2.8 SE of the paired share difference):
+
+| budget | games | start win share (Wilson) | distilled-1 win share (Wilson) | paired share diff | paired VP diff | P(improve) [bootstrap 95 %] | MDE (80 %) |
+|---|---:|---|---|---:|---:|---|---:|
+| 64/16 | 480 | 56.2 % (51.8-60.6) | **66.5 % (62.1-70.5)** | +10.2 +- 3.0 | +0.42 +- 0.11 | 55.4 % [52.1, 58.6] | 8.4 |
+| 64/16 | 960 | 55.4 % (52.3-58.5) | **67.2 % (64.2-70.1)** | **+11.8 +- 2.1** | +0.46 +- 0.08 | 55.9 % [53.5, 58.2] | 5.9 |
+| 256/64 | 480 | 69.4 % (65.1-73.3) | 74.8 % (70.7-78.5) | +5.4 +- 2.7 | +0.25 +- 0.09 | 52.9 % [50.0, 55.8] | 7.7 |
+| 256/64 | 960 | 67.7 % (64.7-70.6) | **75.5 % (72.7-78.1)** | **+7.8 +- 2.0** | +0.32 +- 0.07 | 54.6 % [52.5, 56.7] | 5.5 |
+
+  The distilled net adds about +12 points at 64/16 and +8 points at 256/64 (both beyond the MDE; both with a positive VP difference of 3 to 6 SE).
+  Strikingly, the distilled net at 64/16 (67.2 %) is as strong as the start net at 256/64 (67.7 %), i.e. the distillation is worth about a 4x search
+  budget. A 256/64 game costs 3.5x the time of a 64/16 one, so at fixed time the distilled net is the better choice at every budget measured.
+
+## Larger nets (stage 5; user request 2026-11-09)
 
 `tools/mcts/distill/stage5.sh`, appended to `pipeline.sh` (runs after the small net's stages; each step skips when its output exists).
 
@@ -61,10 +85,54 @@ held-out rescore, bench table, recommendation.
   `/root/deploytmp/distill/big-summary.txt`, `big-bench.json` (win share with Wilson interval, paired share and VP differences with SE, P(improve)
   with bootstrap interval, minimum detectable effect, first 480 and all 960 seeds).
 
-Results: TODO when the stage has run.
+### Results
+
+Sizes: big2 = d80, 4 heads, ff 160 (241 k parameters, 2.04x); big4 = d96, 4 heads, ff 192, 3 system + 2 joint blocks (471 k, 3.99x). Mean pool, weights
+format 1, nothing needed in the Rust loader. Parity against PyTorch on the real trained nets (200 records): **big2 8.1e-6, big4 8.0e-6** (< 1e-4).
+
+* **Training (from scratch).** Imitation on v7, 4 epochs, 3 threads each, in parallel: big2 6,102 s, big4 10,936 s (run-v3 d48: 5 epochs, 1 thread).
+  Held-out imitation top-1 by epoch (6 held v7 shards): big2 75.1 / 78.8 / 81.4 / 82.0 %, big4 73.7 / 76.9 / 78.8 / 79.7 % (run-v3 d48, 5 epochs: 81.9 %);
+  value CE at the last epoch 1.060 (big2) and 1.063 (big4) against 1.054 for d48. The bigger nets do not fit the imitation data better in 4 epochs
+  (big4 is slower to converge: its value CE was 3.07 / 2.46 / 1.22 / 1.06 per epoch). Then the same fine-tune as the small net on the same snapshot: big2 1,184 s, big4 1,917 s.
+* **Rescore on the 7,059 held records** (common set): big2 policy CE 1.215 / top-1 48.2 % / value CE vs outcome 1.0845, big4 1.223 / 48.0 % / 1.0814, against
+  distilled-1 1.210 / 48.4 % / 1.0831 and the start net 1.264 / 45.1 % / 1.129. The three distilled nets are indistinguishable on the held targets; the larger nets did not
+  learn the search targets better. Imitation top-1 (search / keep kinds): big2 71.9 / 82.2 %, big4 70.2 / 80.9 %.
+* **Forward time per record** (`mcts_net_bench`, d48 baseline, 200 records, 9.6 options each, x86-64-v3, box loaded): d48 120.6 us, **big2 246.2 us (2.04x)**, **big4 509.8 us (4.23x)**;
+  value-only pass the same (the policy head is not the cost). In the search the games take: 64/16 3.0 s (d48), 3.5 s (big2), 4.5 s (big4) per game;
+  256/64 10.5 s, 12.2 s, 16.1 s. The search is therefore 1.14x / 1.17x (big2) and 1.49x / 1.54x (big4) slower per game at equal simulations (engine time and the
+  rule bots' own time dilute the net cost).
+* **Bench against the distilled-1 net**, same 960 paired seeds (the equal-wall rows run the small net at 64/16 x f; f = the measured game-time ratio: big2 1.14 -> 73/18 and
+  1.17 -> 300/75; big4 1.49 -> 95/24 and 1.54 -> 394/99). Win share with Wilson interval, paired differences (share in points, VP) +- SE, P(improve) with bootstrap 95 % interval,
+  MDE of the share difference (80 % power):
+
+| comparison | n | new share | base share | paired share diff | paired VP diff | P(improve) | MDE |
+|---|---:|---|---|---:|---:|---|---:|
+| big2 64/16 vs distilled-1 64/16 (equal sims) | 960 | 69.0 % (66.0-71.8) | 67.2 % (64.2-70.1) | +1.8 +- 2.0 | +0.01 +- 0.07 | 50.5 % [48.2, 52.7] | 5.6 |
+| big2 64/16 vs distilled-1 73/18 (equal wall) | 960 | 69.0 % (66.0-71.8) | 68.9 % (65.9-71.7) | +0.1 +- 2.0 | +0.01 +- 0.07 | 49.2 % [47.1, 51.5] | 5.6 |
+| big2 256/64 vs distilled-1 256/64 (equal sims) | 960 | 75.4 % (72.6-78.0) | 75.5 % (72.7-78.1) | -0.1 +- 1.9 | -0.06 +- 0.06 | 49.8 % [47.9, 51.9] | 5.3 |
+| big2 256/64 vs distilled-1 300/75 (equal wall) | 959 | 75.4 % (72.6-78.0) | 73.3 % (70.4-76.0) | +2.1 +- 1.9 | +0.01 +- 0.06 | 50.5 % [48.5, 52.5] | 5.4 |
+| big4 64/16 vs distilled-1 64/16 (equal sims) | 960 | 69.9 % (66.9-72.7) | 67.2 % (64.2-70.1) | +2.7 +- 2.0 | +0.09 +- 0.07 | 51.8 % [49.7, 54.0] | 5.6 |
+| big4 64/16 vs distilled-1 95/24 (equal wall) | 960 | 69.9 % (66.9-72.7) | 67.3 % (64.3-70.2) | +2.6 +- 2.0 | +0.16 +- 0.07 | 50.9 % [48.8, 53.1] | 5.6 |
+| big4 256/64 vs distilled-1 256/64 (equal sims) | 960 | 75.5 % (72.7-78.1) | 75.5 % (72.7-78.1) | +0.0 +- 1.9 | -0.05 +- 0.06 | 49.6 % [47.7, 51.6] | 5.2 |
+| big4 256/64 vs distilled-1 394/99 (equal wall) | 960 | 75.5 % (72.7-78.1) | 75.0 % (72.2-77.6) | +0.5 +- 1.9 | -0.02 +- 0.06 | 49.6 % [47.6, 51.6] | 5.4 |
+
+  The first 480 seeds agree (largest deviations: big2 256/64 equal wall +4.6 +- 2.7 on 479 games, big4 64/16 equal sims +2.9 +- 2.8). Against the start net the larger nets give
+  big2 +13.5 +- 2.1 (64/16) / +7.7 +- 1.9 (256/64), big4 +14.5 +- 2.1 / +7.8 +- 2.0, i.e. the same gain as the small distilled net (+11.8 / +7.8); none of the
+  net-size effects is distinguishable from 0 (all |diff| <= 2.7 points against MDEs of 5.2 to 5.6).
+
+## Recommendation (small distilled net and larger nets)
+
+* **Adopt the distilled net** (`/root/deploytmp/mcts-data/distill/net-d1/weights.t4w`, d48, mean pool, weights format 1): +11.8 points of win share at 64/16 and +7.8 at 256/64 over the
+  starting net on 960 paired games, both beyond the minimum detectable effect, VP +0.46 / +0.32, P(improve) 55.9 % / 54.6 % (lower bounds 53.5 / 52.5 %). It costs nothing at run time.
+* **Do not adopt the larger nets.** Point estimates at equal simulations are +1.8 / +2.7 (64/16) and -0.1 / 0.0 (256/64), at equal wall time +0.1 / +2.6 (64/16) and +2.1 / +0.5 (256/64): inside the noise
+  (MDE about 5.5), they are 1.1-1.5x slower per game, and their held-out policy / value CE is no better. By the standing rule (adopt on a positive point estimate) big4 at 64/16 would
+  qualify (+2.7 equal sims, +2.6 / VP +0.16 at equal wall), but the effect at 256/64 is nil, so the evidence says the net capacity is not the limit at this data size (about 0.38 M self-play records);
+  revisit with more search data (stage 6) before spending more on size.
+* The shared limit is data, not width: the same ~11 points came with 118 k, 241 k and 471 k parameters.
 
 
-## Stage 6: distillation again on the scaling queue's data (queued; user request 2026-11-10)
+
+## Stage 6: distillation again on the scaling queue's data (user request 2026-11-10)
 
 `tools/mcts/distill/stage6.sh`, appended to `pipeline.sh` after stage 5. It waits for `queue2.py` (it had already exited when this was written: all rows
 done) and then:
