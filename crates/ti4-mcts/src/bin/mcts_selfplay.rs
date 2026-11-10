@@ -3,7 +3,7 @@
 //! ```text
 //! mcts_selfplay --net W.t4w --gen K --games N --first SEED --out DIR [--workers 4] [--sims 32/8] [--full 0.25] [--gumbel 1]
 //!               [--mix 0.2] [--lambda 0.95] [--per-shard 20] [--max-rounds 12] [--max-secs S] [--seed X]
-//!               [--m 8] [--rule3 0.5]  (--rule3: share of tables with one net seat against three rule bots)
+//!               [--m 8] [--mode round] [--rule3 0.5]  (--rule3: share of tables with one net seat against three rule bots)
 //!               [--league A.t4w,B.t4w,...] [--league-frac 0.3] [--bot-version N]
 //! ```
 //!
@@ -282,6 +282,7 @@ fn main() {
         sims_fast: ss.parse().unwrap_or(8),
         full_fraction: num("--full", 0.25),
         max_considered: num("--m", 8.0) as usize,
+        round: if get("--mode").as_deref() == Some("round") { Some(ti4_mcts::round::RoundCfg::default()) } else { None },
         gumbel_scale: num("--gumbel", 1.0) as f32,
         seed: num("--seed", f64::from(0x6d63_7473u32)) as u64,
         ..Config::default()

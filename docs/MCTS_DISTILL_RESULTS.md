@@ -1,6 +1,6 @@
 # MCTS distillation from large-search games (lane distill-1)
 
-Branch `core-mcts-distill-1` (from `core-mcts-selfplay-3`, 2c77bd1b4). Not pushed. Stage 6 (retraining on the scaling data) is still running; its section is TODO.
+Branch `core-mcts-distill-1` (from `core-mcts-selfplay-3`, 2c77bd1b4). Not pushed. Stages 1-6 are done; gen-b (teacher net-d1) is running, see the end.
 
 ## Setup
 
@@ -153,4 +153,95 @@ done) and then:
    (8 workers) against the first distilled net, the start net, and each other (`analyze_s6.py`: win share with Wilson interval, paired share and VP
    differences with SE, P(improve) with bootstrap interval, minimum detectable effect; first 480 and all 960 seeds): `s6-summary.txt`, `s6-bench.json`.
 
-Results: TODO when the stage has run.
+### Results of stage 6
+
+**Two runs; the first one had a stale snapshot.** The first run (arms `s6a` from net-d1, `s6b` from the start net) was built from a `train6` snapshot that did NOT contain the replayed games:
+`s6-data.json` already existed (a test run of `build_train6.py` before the replay), so `stage6.sh` skipped the rebuild. It therefore trained on gen-a + the 1,853 games the queue had recorded
+(about 72 k records, weights below) only. This was found at write-up time; the stage was rerun with the replay included (`stage6r.sh`, arms `s6c` from net-d1 and `s6d` from the start net;
+`build_train6r.py` = `train6` + the replay shards, the same held shards). Both runs are reported; the rerun is the one that answers the question.
+
+**Data** (games / records, after holding out; weight = times a shard is drawn per pass; teacher = the start net unless noted):
+
+| row | search | weight | games | records | in run 1 | in rerun |
+|---|---|---:|---:|---:|---|---|
+| gen-a | default 256/64, gumbel 1 | 1 | 2,900 (5 shards held) | 311,144 | yes | yes |
+| mean-r256-hnone | round, 256/64, no horizon | 1 | 456 | 17,663 | yes | yes |
+| mean-r256-k8 | round, k 8 | 1 | 456 | 17,291 | yes | yes |
+| mean-r256-m16 | round, m 16 (second half of its 480 games) | 1 | 210 | 8,141 | yes | yes |
+| mean-r1024-m8 | round, 1024/256 | 2 | 228 | 8,873 | yes | yes |
+| mean-d1024-m8 / m32 | default 1024/256 | 2 | 114 / 228 | 4,837 / 9,414 | yes | yes |
+| attn-d1024-m8 | default 1024/256, teacher = the attention net | 2 | 114 | 4,606 | yes | yes |
+| mean-d4096-m8 | default 4096/1024 | 4 | 23 | 948 | yes | yes |
+| replay mean-d256-m8 | default 256/64 | 1 | 960 | 38,517 | no | yes |
+| replay mean-r256-m8 | round 256/64 | 1 | 960 | 37,014 | no | yes |
+| replay mean-d256-m16 / m32 | default 256/64, m 16 / 32 | 1 | 480 / 480 | 19,067 / 19,047 | no | yes |
+| replay mean-d1024-m8 | default 1024/256 | 2 | 240 | 10,045 | no | yes |
+| replay mean-r256-m16 | round, first 259 games | 1 | 259 | 9,946 | no | yes |
+
+  Held out (`held6`): the 5 gen-a shards (7,059 records) and every 20th shard of each scaling row (about 3,900 records), 10,921 records in all. The replay itself reproduced all 3,379 replayed (plus 8 probe)
+  games exactly (vp and z identical, `replay-check.txt`). Run 1 trained on 413,439 "new" records (2.48 M samples, 9,689 steps), the rerun on 557,127 (3.34 M samples, 13,057 steps), lr 3e-4,
+  imitation 0.10 / 0.05, 4 threads each, about 15 and 20 minutes.
+
+**Training** (mean loss over the run; policy / value): s6a 2.116 (1.135 / 0.978), s6b 2.141 (1.157 / 0.981), s6c 2.108 (1.136 / 0.969), s6d 2.127 (1.153 / 0.971).
+
+**Rescore on `held6`** (10,921 records, policy CE / top-1 vs search / value CE vs TD / value CE vs outcome / imitation top-1 on search kinds):
+
+| net | policy CE | top-1 | value CE TD | value CE outcome | imit. top-1 search / keep |
+|---|---:|---:|---:|---:|---:|
+| start | 1.242 | 46.2 % | 1.072 | 1.051 | 69.3 / 79.2 % |
+| distilled-1 | 1.176 | 50.3 % | 1.059 | 0.997 | 71.5 / 80.5 % |
+| s6a (from d1, run 1) | 1.173 | 49.9 % | 1.062 | 0.997 | 71.8 / 81.2 % |
+| s6b (from start, run 1) | 1.184 | 49.5 % | 1.063 | 1.003 | 70.9 / 80.5 % |
+| s6c (from d1, rerun) | 1.173 | 50.0 % | 1.064 | 0.993 | 71.8 / 81.7 % |
+| s6d (from start, rerun) | 1.184 | 49.3 % | 1.066 | 0.999 | 71.1 / 81.1 % |
+
+  On the held targets all four are the same as distilled-1 within about 0.01 CE; the held set is mostly start-net-taught data (the net-d1 teacher was never used), so it cannot show a difference.
+
+**Benches** (960 paired seeds, rule bot v7, net seat vs 3 rule bots, Gumbel 0, m 8; share difference in points +- SE; VP difference +- SE; P(improve) with bootstrap 95 % interval; MDE at 80 % power
+is 5.2-6.3 points; the first 480 seeds agree in sign everywhere). Win shares: start 55.4 % (52.3-58.5) at 64/16 and 67.7 % (64.7-70.6) at 256/64; distilled-1 67.2 % (64.2-70.1) and 75.5 % (72.7-78.1).
+
+| net | budget | win share (Wilson) | vs distilled-1: share / VP / P(improve) | vs start: share / VP / P(improve) |
+|---|---|---|---|---|
+| s6a (run 1) | 64/16 | 63.6 % (60.6-66.6) | -3.5 +- 2.1 / -0.13 +- 0.07 / 48.2 % [45.8, 50.5] | +8.2 +- 2.2 / +0.33 +- 0.08 / 54.2 % [51.8, 56.7] |
+| s6a (run 1) | 256/64 | 73.6 % (70.8-76.3) | -1.9 +- 1.9 / -0.06 +- 0.06 / 48.3 % [46.4, 50.3] | +5.9 +- 2.0 / +0.26 +- 0.07 / 54.1 % [52.0, 56.1] |
+| s6b (run 1) | 64/16 | 64.9 % (61.8-67.9) | -2.3 +- 2.0 / -0.07 +- 0.07 / 49.1 % [46.8, 51.4] | +9.5 +- 2.1 / +0.39 +- 0.08 / 55.7 % [53.3, 58.1] |
+| s6b (run 1) | 256/64 | 74.5 % (71.6-77.1) | -1.0 +- 1.9 / -0.07 +- 0.06 / 49.4 % [47.4, 51.5] | +6.8 +- 2.0 / +0.25 +- 0.07 / 53.9 % [51.7, 55.9] |
+| **s6c (rerun, from d1)** | 64/16 | 61.3 % (58.1-64.3) | **-5.9 +- 2.1** / -0.20 +- 0.07 / 46.5 % [44.2, 48.9] | +5.8 +- 2.2 / +0.26 +- 0.08 / 54.0 % [51.5, 56.4] |
+| **s6c (rerun, from d1)** | 256/64 | 70.5 % (67.6-73.3) | **-5.0 +- 1.9** / -0.15 +- 0.06 / 46.7 % [44.7, 48.7] | +2.8 +- 2.0 / +0.17 +- 0.07 / 52.4 % [50.2, 54.5] |
+| s6d (rerun, from start) | 64/16 | 63.4 % (60.3-66.4) | -3.8 +- 2.2 / -0.21 +- 0.07 / 47.4 % [45.3, 49.9] | +8.0 +- 2.2 / +0.24 +- 0.08 / 52.6 % [50.0, 54.9] |
+| s6d (rerun, from start) | 256/64 | 71.9 % (68.9-74.6) | -3.6 +- 1.9 / -0.19 +- 0.06 / 48.5 % [46.4, 50.4] | +4.2 +- 2.1 / +0.13 +- 0.07 / 52.6 % [50.4, 54.8] |
+
+  Arm comparison (from d1 vs from the start net, same data): run 1 s6a - s6b = -1.2 +- 2.1 (64/16), -0.8 +- 2.0 (256/64); rerun s6c - s6d = -2.2 +- 2.1, -1.4 +- 1.9 (VP +0.02 / +0.04): no difference
+  (so starting from the distilled net gave no benefit: the iteration effect is nil, and the data effect is what is left, i.e. negative against net-d1).
+
+**Reading.** More start-net-taught data did not help: every stage-6 net is 1 to 6 points below net-d1 (the rerun with the 3,400 replayed games is the worst, -5.9 / -5.0 for s6c, significant at about 2.5 SE) and
+only +3 to +9.5 above the start net. Why, as far as the numbers say: (1) the first distillation already extracted what 3,000 games of the start net's 256/64 search can teach; the second batch has the same
+teacher, so it adds samples, not information, and the net-d1 initialisation gets pulled back toward the start net's targets (for the same reason the arm started from d1 ends no better than the one from the start net).
+(2) The scaling rows are a heterogeneous mix (round-deep and default searches, m 8 / 16 / 32, 256 to 4096 simulations, a different net for one row) whose targets are not all from the budget the net is later
+used at; the replay adds about 144 k weighted records of them (a 35 % larger snapshot, 13 k steps at the same lr: more drift from net-d1; untested, the number of passes was not varied). (3) Quality: those games are
+the start net's, a weaker teacher than net-d1 would be; the recorder's value targets are the TD chain over the start net's own root values. The held targets cannot decide this (all the same). Untested; the next
+experiment below tests (3).
+
+### Which scaling rows are valid training data, in particular the round-deep rows
+
+All rows that were recorded are valid targets for every decision kind. In round mode only the tree below the root differs: `MctsAgent::search` runs the same root procedure for a major question
+(Gumbel top-m + sequential halving over the root's candidates, `improved_policy(logits, completed Q)` over ALL candidates, root value = mean backed-up value of the root), only with round-deep lines
+(minor `Move` questions inside a line are answered by the policy's argmax; combat dice sampled; horizon = next round). A real `Move` question (a minor one) is searched by the default search
+(half budget, `half_kinds`) as always. `Recorder::note` takes `r.policy` / `r.cands` / `r.root_value` from whichever search ran, so every full search of every tree kind has a per-option search distribution
+and a root value, of the same form as in the default search; the TD chain runs over the root values of all searches (full and fast) of the seat. Differences: in the round-deep rows the Q behind the improved
+policy comes from lines that run to the end of the round (values at the horizon), and the recorded value is of that tree (a different bias from the default tree); neither row type is weighted by the trainer
+beyond the repeat weights above (the trainer has no per-kind or per-row weight for self-play records). No kind is value-only. Not recorded: the 64/16 rows (`mean-r64-m8`, `mean-d64-*`, v3 / attn 256 rows
+of other nets) and `mean-d64-full`; of the round rows `mean-r256-m8` (960 games) was only added by the replay (rerun), `mean-r256-m16` (first 259 games) likewise, `mean-r1024-m8`, `mean-r256-hnone`, `mean-r256-k8` and
+`mean-r256-m16` (second half) were recorded live. In run 1 the round rows were 1,350 of the 1,853 recorded scaling games (73 %); in the rerun 2,569 of 5,232 (49 %).
+
+## Final recommendation across stages 1-6
+
+* **Adopt net-d1**: `/root/deploytmp/mcts-data/distill/net-d1/weights.t4w` (d48, mean pool, weights format 1; also `model.pt` there). +11.8 points at 64/16 and +7.8 at 256/64 over the start net on 960 paired games
+  (beyond the MDE; P(improve) 55.9 % / 54.6 %), no extra run-time cost. No later net improved on it.
+* Not adopted (kept for reference): the larger nets `/root/deploytmp/mcts-data/distill/net-big2/weights.t4w`, `net-big4/weights.t4w` (no gain, 1.1-1.5x slower), the stage-6 nets
+  `net-s6a`, `net-s6b`, `net-s6c`, `net-s6d` (all 1-6 points below net-d1; they beat the start net by +3 to +9.5). The starting net stays at
+  `/root/deploytmp/mcts-selfplay/loop3-mean/gen2/net/weights.t4w`.
+* What did not help: width (stage 5) and more of the same start-net-taught data (stage 6). **Next generation**: new data with net-d1 as the TEACHER (the actual iteration step: net-d1's 256/64
+  search is a better teacher than the start net's, and the net being trained is then on-policy for its data). Generation `gen-b` (teacher net-d1, round-deep 256/64 since its records are valid targets for all
+  decisions, 8 workers, seeds 6,000,000+, then fine-tune from net-d1 on gen-b + gen-a, rescore, the same paired 960-seed benches against net-d1 and the start net) was launched for this; log
+  `/root/deploytmp/distill/pipeline_b.log`. A clean test of the teacher effect should keep the amount of data comparable (about 3,000 games).
