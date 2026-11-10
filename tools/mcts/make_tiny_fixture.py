@@ -79,7 +79,23 @@ def pool_fixtures(shard_dir: str, out_root: Path) -> None:
             print(name, write_fixtures(small(s.schema, pool, seed), s, out_root / name, n=len(s), seed=3))
 
 
+def v3_fixtures(shard_dir: str, out_root: Path) -> None:
+    """`tiny-v3-mean` and `tiny-v3-attn`: 24 real feature-version-3 records of SHARD_DIR (every other one an edge case)."""
+    shard = Shard(shard_dir)
+    assert shard.schema.feature_version == 3, "give a feature-version-3 shard"
+    rows = np.sort(np.random.default_rng(3).choice(len(shard), size=24, replace=False)).tolist()
+    real = edge_cases(subset({k: np.asarray(v) for k, v in shard.a.items()}, rows))
+    with tempfile.TemporaryDirectory() as tmp:
+        write_shard(Path(tmp) / "real", real, shard.schema, compress=False)
+        rs = Shard(Path(tmp) / "real")
+        for name, pool, seed in (("tiny-v3-mean", "mean", 12), ("tiny-v3-attn", "attn", 13)):
+            print(name, write_fixtures(small(rs.schema, pool, seed), rs, out_root / name, n=len(rs), seed=3))
+
+
 def main() -> None:
+    if sys.argv[1] == "--v3-fixtures":
+        v3_fixtures(sys.argv[2], Path(sys.argv[3]))
+        return
     if sys.argv[1] == "--pool-fixtures":
         pool_fixtures(sys.argv[2], Path(sys.argv[3]))
         return
