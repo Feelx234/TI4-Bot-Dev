@@ -417,7 +417,7 @@ impl Position {
     // Forking
     // ---------------------------------------------------------------------------------------------------------------------------------
 
-    /// Throwaway (playout review): other dice from here on.
+    /// Other dice from here on.
     pub fn reseed_chance(&mut self, salt: u64) {
         self.core.rng.reseed(salt);
     }

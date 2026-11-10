@@ -1,4 +1,4 @@
-//! Throwaway: fork a game at decision --at (1-based, the playlog numbering), force option --force for arm B, original answer for arm A,
+//! Fork a game at decision --at (1-based, the playlog numbering), force option --force for arm B, original answer for arm A,
 //! K paired continuations (chance reseeded by salt 1..=K, same salts both arms). One JSON line per continuation.
 use std::cell::RefCell;
 use std::rc::Rc;

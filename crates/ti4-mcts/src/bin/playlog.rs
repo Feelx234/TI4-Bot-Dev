@@ -1,4 +1,4 @@
-//! Throwaway: play one table and write a JSONL decision log (every decision of every seat) with state snapshots.
+//! Play one table and write a JSONL decision log (every decision of every seat) with state snapshots.
 //! playlog --seed N --seats "a;b;c;d" --out DIR [--max-rounds 12] [--bot-version 7] [--snap-seat S]
 use std::cell::RefCell;
 use std::io::Write as _;
