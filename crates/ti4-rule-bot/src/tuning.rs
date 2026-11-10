@@ -168,6 +168,12 @@ tuning! {
     xxcha_commander: bool = false, "v7 staging (off in v1-v6): an Xxcha seat values influence more while Elder Qanoj is locked (unlock: 12 influence controlled) and every planet a little more once it is unlocked (one more vote each)";
     commander_influence_weight: f64 = 0.5, "v7 staging (xxcha_commander): extra planet worth per influence while Elder Qanoj is locked";
     commander_vote_worth: f64 = 0.5, "v7 staging (xxcha_commander): extra worth of every planet once Elder Qanoj is unlocked";
+    prod_tg_pay: bool = false, "v7 staged production knob (docs/MCTS_PRODUCTION_STAGE0.md, off): from round prod_tg_round on a bill is paid with trade goods before planets";
+    prod_tg_round: u32 = 3, "v7 staged (prod_tg_pay): first round of the trade-good spending";
+    prod_ground_cap: i64 = 0, "v7 staged production knob (off = 0): from this many own ground forces on the board a ground force loses most of its weight in the production pick";
+    prod_slot_fill: bool = false, "v7 staged production knob (off): with resources to spare (rich) a non-fighter ship weighs 25 % more per slot, so free slots take capital ships first";
+    prod_dock_activation: bool = false, "v7 staged production knob (off): when the action pick would otherwise pass or play a card, a seat with a tactic token and 5 spare resources activates one more dock system of its own for production";
+    prod_dock_spare: i64 = 5, "v7 staged (prod_dock_activation): spare resources a dock activation needs";
 }
 
 /// The rule bot's behaviour version that new games play. Version 1 is the bot before the
@@ -402,11 +408,40 @@ fn v1() -> Tuning {
         xxcha_commander: false,
         commander_influence_weight: 0.5,
         commander_vote_worth: 0.5,
+        prod_tg_pay: false,
+        prod_tg_round: 3,
+        prod_ground_cap: 0,
+        prod_slot_fill: false,
+        prod_dock_activation: false,
+        prod_dock_spare: 5,
     }
 }
 
 thread_local! {
     static CURRENT: Cell<Tuning> = Cell::new(for_version(BOT_VERSION));
+}
+
+thread_local! {
+    /// Seat gate of the staged production knobs: 0 = ungated (every seat), 1 = gated and closed, 2 = gated and open (the seat under test
+    /// is deciding). Set by the MCTS harness (`ti4_mcts::prodplan::ProdAgent`) so that a knob changes ONE seat, not the three rule bots.
+    static GATE: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Gate the staged production knobs to one seat: `None` = ungated, `Some(open)` = gated, open while the seat under test decides.
+pub fn set_gate(gate: Option<bool>) {
+    GATE.with(|g| g.set(match gate { None => 0, Some(false) => 1, Some(true) => 2 }));
+}
+
+/// Whether a staged production knob that is `flag` acts now (see [`set_gate`]).
+#[must_use]
+pub fn knob(flag: bool) -> bool {
+    flag && GATE.with(|g| g.get() != 1)
+}
+
+/// Whether a gate is installed (the harness must open it around the seat's decisions).
+#[must_use]
+pub fn gated() -> bool {
+    GATE.with(|g| g.get() != 0)
 }
 
 /// Install `tuning` for this thread.

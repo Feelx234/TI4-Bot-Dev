@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! mcts_tables --tables IN.jsonl --out OUT.jsonl [--workers 4] [--max-rounds 12] [--bot-version N]
-//!              [--record DIR [--lambda 0.95]]
+//!              [--record DIR [--lambda 0.95]] [--prod-explore EPS --prod-k K] [--prod-log auto|PATH]
 //!
 //! `--record DIR` (lane distill-1) writes the training data of every MCTS seat (features, the Gumbel search's improved policy, TD(lambda)
 //! value and outcome targets, as `mcts_selfplay` does) to one shard `DIR/s<seed>-w<worker>` per game, written BEFORE the result line, so a
@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use ti4_engine_search::driver::Limits;
-use ti4_mcts::seats::{NetCache, SeatSpec, bot_version_from_args, play_table_recording, score};
+use ti4_mcts::seats::{NetCache, SeatSpec, bot_version_from_args, play_table_recording, prod_flags_from_args, score};
 use ti4_mcts_features::shard::ShardWriter;
 
 #[global_allocator]
@@ -49,6 +49,7 @@ fn main() {
     let workers: usize = get("--workers").and_then(|v| v.parse().ok()).unwrap_or(4).max(1);
     let limits = Limits { max_steps: 20_000, max_rounds: get("--max-rounds").and_then(|v| v.parse().ok()).unwrap_or(12) };
     let record = get("--record").map(PathBuf::from);
+    prod_flags_from_args(&args, record.as_deref().or(out.parent())).unwrap_or_else(|e| fail(e));
     let lambda: f32 = get("--lambda").and_then(|v| v.parse().ok()).unwrap_or(0.95);
     if let Some(r) = &record {
         std::fs::create_dir_all(r).unwrap_or_else(|e| fail(format!("{}: {e}", r.display())));

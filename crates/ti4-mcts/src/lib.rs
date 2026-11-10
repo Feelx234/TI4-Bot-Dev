@@ -28,6 +28,7 @@ pub mod canon;
 pub mod eval;
 pub mod gumbel;
 pub mod play;
+pub mod prodplan;
 pub mod round;
 pub mod search;
 pub mod seats;

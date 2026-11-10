@@ -4,6 +4,7 @@
 //! mcts_selfplay --net W.t4w --gen K --games N --first SEED --out DIR [--workers 4] [--sims 32/8] [--full 0.25] [--gumbel 1]
 //!               [--mix 0.2] [--lambda 0.95] [--per-shard 20] [--max-rounds 12] [--max-secs S] [--seed X]
 //!               [--m 8] [--mode round] [--rule3 0.5]  (--rule3: share of tables with one net seat against three rule bots)
+//!               [--prod-explore EPS --prod-k K] [--prod-log auto|PATH]  (production exploration tags and per-window log, docs/MCTS_PRODUCTION_STAGE0.md)
 //!               [--league A.t4w,B.t4w,...] [--league-frac 0.3] [--bot-version N]
 //! ```
 //!
@@ -32,7 +33,7 @@ use serde_json::json;
 use ti4_engine_search::driver::Limits;
 use ti4_mcts::play::EvalSpec;
 use ti4_mcts::search::{Config, Stats};
-use ti4_mcts::seats::{MctsSpec, NetCache, SeatSpec, bot_version_from_args, play_table_recording, score};
+use ti4_mcts::seats::{MctsSpec, NetCache, SeatSpec, bot_version_from_args, prod_flags_from_args, play_table_recording, score};
 use ti4_mcts_features::shard::ShardWriter;
 
 #[global_allocator]
@@ -273,6 +274,7 @@ fn main() {
     eprintln!("rule bot version {bot_version}");
     let net_path = get("--net").unwrap_or_else(|| fail("--net W.t4w".to_owned()));
     let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out DIR".to_owned())));
+    prod_flags_from_args(&args, Some(&out)).unwrap_or_else(|e| fail(e));
     let mut nets = NetCache::default();
     let net = nets.get(&net_path).unwrap_or_else(|e| fail(e));
     let sims = get("--sims").unwrap_or_else(|| "32/8".to_owned());

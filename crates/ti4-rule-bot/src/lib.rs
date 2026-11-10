@@ -1923,9 +1923,48 @@ fn biggest_stack(seen: &dyn View, me: &PlayerId) -> usize {
 
 // -- the questions -------------------------------------------------------------------------------
 
+thread_local! {
+    /// The dock activation knob has chosen "tactical": the next activation question takes a dock system.
+    static DOCK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Systems with a space dock of the seat and no command token of it (activatable for production), the most docks first.
+fn free_dock_systems(seen: &dyn View, me: &PlayerId) -> Vec<SystemId> {
+    let tokens = seen.systems_with_token(me);
+    let mut out: Vec<(usize, SystemId)> = seen
+        .board()
+        .iter()
+        .filter(|(id, _)| !tokens.contains(*id))
+        .filter_map(|(id, st)| {
+            let n = st.planet_units.values().flatten().filter(|u| &u.owner == me && u.type_id.as_str().contains("spacedock")).count();
+            (n > 0).then(|| (n, id.clone()))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    out.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Staged knob D (docs/MCTS_PRODUCTION_STAGE0.md): the seat holds a tactic token and `prod_dock_spare` spare resources and owns a dock
+/// system without its command token: its ids, the most docks first (empty: the leak is not open). Used by the MCTS harness seat, whose
+/// action menu is decided by the search, not by [`pick_action`].
+#[must_use]
+pub fn dock_activation_ready(seen: &dyn View, me: &PlayerId) -> Vec<SystemId> {
+    let tokens = seen.seat(me).map_or(0, |s| s.tactic_tokens);
+    if tokens <= 0 || spare_resources(seen, me) < tuning::prod_dock_spare() {
+        return Vec::new();
+    }
+    free_dock_systems(seen, me)
+}
+
 /// Best activation among the offered systems; avoid losing fights; random among the rest.
 fn pick_activation(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
     seen.galaxy()?;
+    if DOCK_PENDING.with(|d| d.replace(false)) {
+        let docks = free_dock_systems(seen, me);
+        if let Some(index) = choice.options.iter().position(|o| o.kind == "activate" && docks.iter().any(|d| d.as_str() == o.id)) {
+            return Some(index);
+        }
+    }
     if wait_move_pays(seen, me)
         && let Some(index) = pick_wait_activation(choice, seen, me)
     {
@@ -2032,6 +2071,15 @@ fn pick_action(
     }
     if out_of_tokens {
         return None;
+    }
+    if worth < tuning::activation_threshold()
+        && tuning::knob(tuning::prod_dock_activation())
+        && !free_dock_systems(seen, me).is_empty()
+        && spare_resources(seen, me) >= tuning::prod_dock_spare()
+    {
+        // Staged knob (docs/MCTS_PRODUCTION_STAGE0.md D): a spare token and spare resources buy one more production window.
+        DOCK_PENDING.with(|d| d.set(true));
+        return Some(tactical);
     }
     if worth < tuning::activation_threshold() {
         // Nothing worth a command token: play the card or pass rather than waste one. But not
@@ -3117,6 +3165,10 @@ fn pick_produce_biased(
         if kind.is_ground_force() && ground < 6 {
             worth *= 1.6;
         }
+        let cap = tuning::prod_ground_cap();
+        if tuning::knob(cap > 0) && kind.is_ground_force() && i64::try_from(ground).unwrap_or(0) >= cap {
+            worth *= 0.35;
+        }
         if kind.capacity() >= 4 && carriers < 2 {
             worth *= 2.0;
         }
@@ -3157,6 +3209,9 @@ fn pick_produce_biased(
         // With resources to spare, production slots are what runs out: value per slot.
         let rich =
             payload_f64(option, "available_resources").unwrap_or(0.0) >= tuning::rich_resources();
+        if rich && tuning::knob(tuning::prod_slot_fill()) && kind.is_ship() && !kind.is_fighter() {
+            worth *= 1.25;
+        }
         let price = if rich {
             payload_f64(option, "production_spent")
                 .unwrap_or(count)
@@ -3197,6 +3252,10 @@ fn pick_pay(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
         .filter_map(|(i, o)| {
             let worth = payload_f64(o, "worth")?;
             let owed = payload_f64(o, "owed")?;
+            let tg_first = tuning::knob(tuning::prod_tg_pay())
+                && resources
+                && seen.round() >= tuning::prod_tg_round()
+                && o.id.strip_prefix("exhaust|").is_none();
             let other = match o.id.strip_prefix("exhaust|") {
                 Some(rest) => {
                     let planet = rest.split('|').next().unwrap_or(rest);
@@ -3213,6 +3272,7 @@ fn pick_pay(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
                         },
                     )
                 }
+                None if tg_first => -100.0,
                 None => worth,
             };
             Some((i, (worth - owed).max(0.0) + weight * other, worth))

@@ -73,7 +73,66 @@ pub fn bot_version_from_args(args: &[String]) -> Result<u32, String> {
     if let Some(text) = args.iter().position(|a| a == "--bot-version").and_then(|i| args.get(i + 1)) {
         set_bot_version(text.parse().map_err(|_| format!("--bot-version {text}: not a number"))?)?;
     }
+    bot_set_from_args(args)?;
     Ok(bot_version())
+}
+
+/// `--prod-explore EPS --prod-k K --prod-log PATH` (stage 0 exploration tags, `prodplan`): all default off. `default_log` is the log path
+/// used when `--prod-log` is given without a value other than `auto` (the shard directory's `prodlog.jsonl`).
+///
+/// # Errors
+/// A bad number or an unwritable log.
+pub fn prod_flags_from_args(args: &[String], default_log: Option<&std::path::Path>) -> Result<(), String> {
+    let get = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
+    if let Some(e) = get("--prod-explore") {
+        let eps: f64 = e.parse().map_err(|_| format!("--prod-explore {e}: not a number"))?;
+        let k: usize = get("--prod-k").map_or(Ok(8), |k| k.parse().map_err(|_| format!("--prod-k {k}: not a number")))?;
+        crate::prodplan::set_explore(eps, k);
+    }
+    if let Some(l) = get("--prod-log") {
+        let path = if l == "auto" { default_log.ok_or("--prod-log auto needs an output directory")?.join("prodlog.jsonl") } else { std::path::PathBuf::from(l) };
+        crate::prodplan::set_log(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+static OVERRIDES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Install the rule bot's tuning on this thread: the chosen version plus the `--bot-set` overrides; when an override names a staged
+/// production knob (`prod_*`) the knobs are gated to the seats wrapped by [`crate::prodplan::ProdAgent`] (the seat under test).
+pub fn install_tuning() {
+    let mut t = ti4_rule_bot::tuning::for_version(bot_version());
+    let ov = OVERRIDES.lock().expect("overrides lock");
+    let mut gated = false;
+    for (k, v) in ov.iter() {
+        let _ = t.set_key(k, v);
+        gated |= k.starts_with("prod_");
+    }
+    ti4_rule_bot::tuning::set(t);
+    ti4_rule_bot::tuning::set_gate(gated.then_some(false));
+}
+
+/// Whether staged production knobs are set (the net seat then needs the [`crate::prodplan::ProdAgent`] wrapper that opens their gate).
+#[must_use]
+pub fn knobs_set() -> bool {
+    OVERRIDES.lock().expect("overrides lock").iter().any(|(k, _)| k.starts_with("prod_"))
+}
+
+/// `--bot-set key=value,key=value`: rule-bot tuning overrides on top of the version (staged `prod_*` knobs, `docs/MCTS_PRODUCTION_STAGE0.md`).
+///
+/// # Errors
+/// An unknown key or a value that does not parse.
+pub fn bot_set_from_args(args: &[String]) -> Result<(), String> {
+    if let Some(text) = args.iter().position(|a| a == "--bot-set").and_then(|i| args.get(i + 1)) {
+        let mut probe = ti4_rule_bot::tuning::Tuning::default();
+        let mut ov = OVERRIDES.lock().expect("overrides lock");
+        for kv in text.split(',').filter(|s| !s.is_empty()) {
+            let (k, v) = kv.split_once('=').ok_or_else(|| format!("--bot-set {kv}: key=value"))?;
+            probe.set_key(k, v)?;
+            ov.push((k.to_owned(), v.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 /// A cache of loaded nets by path.
@@ -223,7 +282,7 @@ pub fn play_table(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<
 /// As [`play_table`].
 pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<u32>, recorded: Option<&[u8]>) -> Result<TableGame, String> {
     if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
+        install_tuning();
     }
     let mut pos = start(&mcts_spec(seed))?;
     if specs.len() != pos.table().seats.len() {
@@ -247,7 +306,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                agents.push(Box::new(shared));
+                agents.push(if crate::prodplan::wanted() { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared))) } else { Box::new(shared) });
             }
         }
     }
@@ -279,7 +338,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
 /// As [`play_table`].
 pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wrap: impl FnMut(u8, Box<dyn SeatAgent>) -> Box<dyn SeatAgent>) -> Result<TableGame, String> {
     if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
+        install_tuning();
     }
     let mut pos = start(&mcts_spec(seed))?;
     if specs.len() != pos.table().seats.len() {
@@ -303,7 +362,8 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                agents.push(wrap(seat, Box::new(shared)));
+                let inner: Box<dyn SeatAgent> = if crate::prodplan::wanted() { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared))) } else { Box::new(shared) };
+                agents.push(wrap(seat, inner));
             }
         }
     }
@@ -327,18 +387,15 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
     Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, secs, seats, recorders })
 }
 
-/// Throwaway (playout review): play `pos` (a position part-way through the table game of `seed`) on with fresh agents.
-/// `salt` is mixed into the search seeds. Returns the outcome and the error.
-pub fn play_from(pos: &mut Position, seed: u64, specs: &[SeatSpec], limits: Limits, salt: u64) -> (Outcome, Option<String>) {
-    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
-    }
+/// Fresh agents for every seat of a table (the continuation of a forked position): the search seeds mix `salt`. `wrap` may wrap the
+/// agent of an MCTS seat or a rule seat. Returns the agents and whether any is an MCTS seat.
+pub fn build_agents(seed: u64, specs: &[SeatSpec], salt: u64, mut wrap: impl FnMut(u8, Box<dyn SeatAgent>) -> Box<dyn SeatAgent>) -> (Vec<Box<dyn SeatAgent>>, bool) {
     let mut agents: Vec<Box<dyn SeatAgent>> = Vec::new();
     let mut any = false;
     for (s, spec) in specs.iter().enumerate() {
         let seat = u8::try_from(s).unwrap_or(u8::MAX);
         match spec {
-            SeatSpec::Rule => agents.push(Box::new(RuleBotAgent::seeing())),
+            SeatSpec::Rule => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
             SeatSpec::Mcts(m) => {
                 any = true;
                 let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56) ^ salt.wrapping_mul(0xc2b2_ae3d_27d4_eb4f), ..m.cfg.clone() };
@@ -347,10 +404,19 @@ pub fn play_from(pos: &mut Position, seed: u64, specs: &[SeatSpec], limits: Limi
                     agent = agent.with_determinizer(Box::new(PerfectInformation));
                 }
                 let (shared, _h) = Shared::new(agent);
-                agents.push(Box::new(shared));
+                agents.push(wrap(seat, Box::new(shared)));
             }
         }
     }
+    (agents, any)
+}
+
+/// Play `pos` (a position part-way through the table game of `seed`) on with fresh agents (`salt` mixed into the search seeds).
+pub fn play_from(pos: &mut Position, seed: u64, specs: &[SeatSpec], limits: Limits, salt: u64) -> (Outcome, Option<String>) {
+    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        install_tuning();
+    }
+    let (mut agents, any) = build_agents(seed, specs, salt, |_, a| a);
     let ended = play(pos, &mut agents, limits, any, |_, _| {});
     (ended.outcome, ended.error)
 }
