@@ -4300,6 +4300,7 @@ dependencies = [
 name = "ti4-mcts"
 version = "0.1.0"
 dependencies = [
+ "mimalloc",
  "serde_json",
  "ti4-chance",
  "ti4-engine-core",
@@ -4307,6 +4308,7 @@ dependencies = [
  "ti4-mcts-features",
  "ti4-mcts-net",
  "ti4-perf-alloc",
+ "ti4-rule-bot",
 ]
 
 [[package]]
@@ -4327,6 +4329,8 @@ dependencies = [
  "ti4-content",
  "ti4-engine",
  "ti4-engine-core",
+ "ti4-engine-search",
+ "ti4-mcts",
  "ti4-mcts-features",
  "ti4-mcts-net",
  "ti4-model",

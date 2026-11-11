@@ -166,6 +166,58 @@ class Stream(Tmp):
         self.assertTrue((self.tmp / "run" / "weights.t4w").exists())
 
 
+class SelfPlay(Tmp):
+    def test_a_generation_trains_on_the_window_with_the_imitation_mix(self):
+        from ti4mcts import selfplay_train
+
+        s0 = data.Shard(synth.write_synthetic(self.tmp / "gen1" / "s000", 300, seed=40))
+        for i in range(1, 3):
+            synth.write_synthetic(self.tmp / "gen1" / f"s{i:03d}", 300, seed=40 + i)
+        # A self-play shard carries the outcome as `zo` (here: the synthetic z).
+        for d in (self.tmp / "gen1").iterdir():
+            np.save(d / "zo.npy", np.asarray(data.read_array(d / "z"), dtype=np.float16))
+        for i in range(6):
+            synth.write_synthetic(self.tmp / "imit" / f"g{i:03d}", 300, seed=60 + i)
+        net = Net(s0.schema, Config(d=16, heads=2, ff=32, sys_blocks=1))
+        export.write_weights(net, self.tmp / "init.t4w")
+        r = selfplay_train.train_generation(self.tmp / "init.t4w", [self.tmp / "gen1"], [self.tmp / "imit"], self.tmp / "net", samples=900, ratio=2.0,
+                                            imit_frac=0.25, batch=64, pool=2, log=lambda *_: None)
+        self.assertTrue((self.tmp / "net" / "weights.t4w").exists())
+        self.assertEqual(len(r["held_selfplay"]), 1)
+        self.assertEqual(r["new_records"], 600)
+        self.assertGreater(r["selfplay_samples"], 0)
+        self.assertGreater(r["imitation_samples"], 0)
+        for k in ("policy_ce_vs_search", "value_ce_vs_td", "value_ce_vs_outcome", "imitation_top1"):
+            self.assertIn(k, r["after"])
+        self.assertEqual(r["after"]["selfplay_records"], 300)
+        # The trained net loads back with the shards' schema.
+        export.load_net(self.tmp / "net" / "weights.t4w", s0.schema)
+
+    def test_the_imitation_share_by_kind_takes_only_the_keep_kinds_when_the_search_share_is_zero(self):
+        from ti4mcts import selfplay_train
+
+        s0 = data.Shard(synth.write_synthetic(self.tmp / "gen1" / "s000", 300, seed=40))
+        synth.write_synthetic(self.tmp / "gen1" / "s001", 300, seed=41)
+        # 12 imitation shards: the held-out split (every 20th, from index 10) holds one.
+        for i in range(12):
+            synth.write_synthetic(self.tmp / "imit" / f"g{i:03d}", 150, seed=60 + i)
+        net = Net(s0.schema, Config(d=16, heads=2, ff=32, sys_blocks=1))
+        export.write_weights(net, self.tmp / "init.t4w")
+        r = selfplay_train.train_generation(self.tmp / "init.t4w", [self.tmp / "gen1"], [self.tmp / "imit"], self.tmp / "net", samples=600, ratio=2.0,
+                                            batch=64, pool=2, log=lambda *_: None, imit_search_frac=0.0, imit_keep_frac=0.2,
+                                            im_held_records=0, im_held_shards=1)
+        self.assertEqual(r["imit_by_kind"], {"search_frac": 0.0, "keep_frac": 0.2, "keep_kinds": ["move", "closing"]})
+        keep = sum(1 for k in data.Shard(self.tmp / "imit" / "g000").meta("tree_kind") if k in (2, 4))
+        self.assertGreater(keep, 0)
+        self.assertGreater(r["imitation_samples"], 0)
+        self.assertGreater(r["after"]["imitation_records"], 0)
+        # The held-out imitation shard is scored whole, per kind; the two groups partition it.
+        by = r["after"]["imitation_top1_by_kind"]
+        self.assertEqual(sum(v["n"] for v in by.values()), r["after"]["imitation_records"])
+        self.assertIsNotNone(r["after"]["imitation_top1_keep_kinds"])
+        self.assertIsNotNone(r["after"]["imitation_top1_search_kinds"])
+
+
 class Export(Tmp):
     def test_the_weights_round_trip_and_the_numpy_reference_matches(self):
         s = data.Shard(synth.write_synthetic(self.tmp / "s", 80, seed=7))
@@ -190,6 +242,56 @@ class Export(Tmp):
             np.testing.assert_allclose(ref["win"], o1["win"][i].numpy(), atol=1e-4, rtol=0)
             np.testing.assert_allclose(ref["vp"], o1["vp"][i].numpy(), atol=1e-4, rtol=0)
             np.testing.assert_allclose(ref["logits"], o1["logits"][i, :k].numpy(), atol=1e-4, rtol=0)
+
+    def test_both_readouts_match_the_reference_on_edge_records(self):
+        """`pool` mean and attn: PyTorch = the NumPy reference on records cut down to one system, no objective, empty seats."""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from make_tiny_fixture import edge_cases
+
+        a = edge_cases(synth.synthetic(16, seed=21))
+        synth.write_shard(self.tmp / "e", a, synth.default_schema(), compress=False)
+        s = data.Shard(self.tmp / "e")
+        b = data.make_batch(s, np.arange(16))
+        for pool in ("mean", "attn"):
+            torch.manual_seed(2)
+            net = Net(s.schema, Config(d=24, heads=3, ff=32, pool=pool, pool_queries=2)).eval()
+            with torch.no_grad():
+                for p in net.parameters():
+                    p.add_(torch.randn_like(p) * 0.1)
+                o = net(b)
+            export.write_weights(net, self.tmp / f"{pool}.t4w")
+            raw = (self.tmp / f"{pool}.t4w").read_bytes()
+            self.assertEqual(int.from_bytes(raw[4:8], "little"), 2 if pool == "attn" else 1)
+            header, w = export.read_weights(self.tmp / f"{pool}.t4w")
+            self.assertEqual(any(k.startswith("pool_") for k in w), pool == "attn")
+            for i in range(16):
+                ref = reference.forward(header, w, reference.record(s, i))
+                k = int(b["opt_valid"][i].sum())
+                np.testing.assert_allclose(ref["win"], o["win"][i].numpy(), atol=1e-4, rtol=0)
+                np.testing.assert_allclose(ref["vp"], o["vp"][i].numpy(), atol=1e-4, rtol=0)
+                np.testing.assert_allclose(ref["logits"], o["logits"][i, :k].numpy(), atol=1e-4, rtol=0)
+
+    def test_a_config_without_pool_is_a_mean_net(self):
+        """Weights written before the `pool` field (format 1, run-v1/v2) load as the mean readout."""
+        self.assertEqual(Config().pool, "attn")
+        self.assertEqual(Config.from_dict({"d": 16, "heads": 2}).pool, "mean")
+        s = data.Shard(synth.write_synthetic(self.tmp / "s", 40, seed=9))
+        net = Net(s.schema, Config(d=16, heads=2, ff=32, pool="mean"))
+        export.write_weights(net, self.tmp / "m.t4w")
+        raw = bytearray((self.tmp / "m.t4w").read_bytes())
+        n = int.from_bytes(raw[8:12], "little")
+        import json as _json
+
+        head = _json.loads(raw[12:12 + n].decode())
+        del head["config"]["pool"], head["config"]["pool_queries"]
+        text = _json.dumps(head).encode()
+        text += b" " * (n - len(text))
+        (self.tmp / "old.t4w").write_bytes(bytes(raw[:12]) + text + bytes(raw[12 + n:]))
+        back = export.load_net(self.tmp / "old.t4w", s.schema)
+        self.assertEqual(back.cfg.pool, "mean")
+        b = data.make_batch(s, np.arange(8))
+        with torch.no_grad():
+            self.assertTrue(torch.equal(net.eval()(b)["win"], back(b)["win"]))
 
     def test_the_fixtures_reproduce_their_outputs(self):
         s = data.Shard(synth.write_synthetic(self.tmp / "s", 120, seed=8))

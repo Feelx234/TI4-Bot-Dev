@@ -69,6 +69,8 @@ pub struct Config {
     pub max_time: Option<Duration>,
     /// Answers per segment before the expansion gives up.
     pub max_segment: usize,
+    /// The round-deep search ([`crate::round`]): `None` is the search above, unchanged.
+    pub round: Option<crate::round::RoundCfg>,
 }
 
 impl Default for Config {
@@ -91,6 +93,7 @@ impl Default for Config {
             reuse: true,
             max_time: None,
             max_segment: 20_000,
+            round: None,
         }
     }
 }
@@ -136,6 +139,71 @@ pub struct Stats {
     pub eval_ns: u64,
     pub engine_ns: u64,
     pub wall_ns: u64,
+    /// Depth of the backed-up simulations ([`Depth`]): summed over them, and the deepest.
+    pub depth: Depth,
+    /// The same split by the root: `[major root (round mode: the round-deep search), minor root (a Move)][fast, full]`.
+    pub depth_by: [[Depth; 2]; 2],
+    /// Root visit distributions: the entropy of the visits over the candidates (milli-nats, summed over searches), the same divided
+    /// by `ln(candidates)` (per mille), and the candidates (summed).
+    pub root_entropy_mnats: u64,
+    pub root_entropy_norm_pm: u64,
+    pub root_cands: u64,
+    /// Round mode: minor questions answered by the policy's top option (or the rule bot, `minor=rule`), major questions answered
+    /// greedily in a policy leaf (`leaf=policy`), and the evaluator calls those took.
+    pub minor_answered: u64,
+    pub rollout_major: u64,
+    pub minor_evals: u64,
+}
+
+/// How deep the simulations went, counted per backed-up simulation from the root to where its value came from: the major decisions
+/// (tree decision nodes of a major kind, [`crate::round::is_major`]; in a `leaf=policy` line also the ones its greedy leaf answered), all
+/// decision nodes (incl. `Move`), chance nodes, and the engine steps (answers given: picks, delegated, single, sampled and forced answers,
+/// minor answers). `ended_horizon` / `ended_terminal`: simulations whose value is the horizon's (round mode) or the game's end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Depth {
+    pub sims: u64,
+    pub major_sum: u64,
+    pub major_max: u64,
+    pub decision_sum: u64,
+    pub decision_max: u64,
+    pub chance_sum: u64,
+    pub steps_sum: u64,
+    pub steps_max: u64,
+    pub ended_horizon: u64,
+    pub ended_terminal: u64,
+}
+
+impl Depth {
+    pub fn add(&mut self, o: &Self) {
+        self.sims += o.sims;
+        self.major_sum += o.major_sum;
+        self.major_max = self.major_max.max(o.major_max);
+        self.decision_sum += o.decision_sum;
+        self.decision_max = self.decision_max.max(o.decision_max);
+        self.chance_sum += o.chance_sum;
+        self.steps_sum += o.steps_sum;
+        self.steps_max = self.steps_max.max(o.steps_max);
+        self.ended_horizon += o.ended_horizon;
+        self.ended_terminal += o.ended_terminal;
+    }
+
+    /// One simulation's line.
+    pub fn push(&mut self, major: u64, decision: u64, chance: u64, steps: u64) {
+        self.sims += 1;
+        self.major_sum += major;
+        self.major_max = self.major_max.max(major);
+        self.decision_sum += decision;
+        self.decision_max = self.decision_max.max(decision);
+        self.chance_sum += chance;
+        self.steps_sum += steps;
+        self.steps_max = self.steps_max.max(steps);
+    }
+
+    /// Mean of a sum over the simulations.
+    #[must_use]
+    pub fn mean(&self, sum: u64) -> f64 {
+        if self.sims == 0 { 0.0 } else { sum as f64 / self.sims as f64 }
+    }
 }
 
 impl Stats {
@@ -161,6 +229,47 @@ impl Stats {
         self.eval_ns += o.eval_ns;
         self.engine_ns += o.engine_ns;
         self.wall_ns += o.wall_ns;
+        self.depth.add(&o.depth);
+        for (a, b) in self.depth_by.iter_mut().zip(&o.depth_by) {
+            for (x, y) in a.iter_mut().zip(b) {
+                x.add(y);
+            }
+        }
+        self.root_entropy_mnats += o.root_entropy_mnats;
+        self.root_entropy_norm_pm += o.root_entropy_norm_pm;
+        self.root_cands += o.root_cands;
+        self.minor_answered += o.minor_answered;
+        self.rollout_major += o.rollout_major;
+        self.minor_evals += o.minor_evals;
+    }
+
+    /// The depth and speed summary as JSON (reports).
+    #[must_use]
+    pub fn depth_json(&self) -> serde_json::Value {
+        let line = |d: &Depth| serde_json::json!({"sims": d.sims, "major_mean": d.mean(d.major_sum), "major_max": d.major_max,
+            "decision_nodes_mean": d.mean(d.decision_sum), "steps_mean": d.mean(d.steps_sum), "steps_max": d.steps_max,
+            "ended_horizon": d.mean(d.ended_horizon), "ended_terminal": d.mean(d.ended_terminal)});
+        let by = serde_json::json!({"major_fast": line(&self.depth_by[0][0]), "major_full": line(&self.depth_by[0][1]),
+            "move_fast": line(&self.depth_by[1][0]), "move_full": line(&self.depth_by[1][1])});
+        let d = &self.depth;
+        let per = |x: u64| if self.searches == 0 { 0.0 } else { x as f64 / self.searches as f64 };
+        serde_json::json!({
+            "searches": self.searches, "sims": self.sims, "sims_per_search": per(self.sims), "sims_per_s": self.sims_per_s(),
+            "ms_per_search": per(self.wall_ns) / 1e6,
+            "depth_sims": d.sims,
+            "major_mean": d.mean(d.major_sum), "major_max": d.major_max,
+            "decision_nodes_mean": d.mean(d.decision_sum), "decision_nodes_max": d.decision_max,
+            "chance_nodes_mean": d.mean(d.chance_sum),
+            "steps_mean": d.mean(d.steps_sum), "steps_max": d.steps_max,
+            "ended_horizon": d.mean(d.ended_horizon), "ended_terminal": d.mean(d.ended_terminal),
+            "root_entropy_nats": per(self.root_entropy_mnats) / 1e3, "root_entropy_norm": per(self.root_entropy_norm_pm) / 1e3,
+            "root_cands": per(self.root_cands),
+            "minor_answered_per_search": per(self.minor_answered), "rollout_major_per_search": per(self.rollout_major),
+            "evals_per_search": per(self.evals + self.minor_evals),
+            "eval_share": if self.wall_ns == 0 { 0.0 } else { self.eval_ns as f64 / self.wall_ns as f64 },
+            "engine_share": if self.wall_ns == 0 { 0.0 } else { self.engine_ns as f64 / self.wall_ns as f64 },
+            "by_root": by,
+        })
     }
 
     /// Simulations per second of wall time.
@@ -208,6 +317,18 @@ enum Halted {
     Decision { cands: Vec<usize>, last_move: Option<(u8, MoveKey)> },
     Chance(ti4_chance::Request),
     End,
+    /// Round mode: the horizon (a tree question of a later round than the root's): a leaf valued by the evaluator.
+    Horizon { cands: Vec<usize> },
+}
+
+/// Where a leaf's value came from, beyond the tree path (a `leaf=policy` line: the majors its greedy play answered, its steps, and
+/// whether it ended at the horizon or the game's end).
+#[derive(Debug, Clone, Copy, Default)]
+struct LeafLine {
+    major: u64,
+    steps: u64,
+    horizon: bool,
+    terminal: bool,
 }
 
 /// What [`Searcher::ensure_positions`] did.
@@ -235,6 +356,10 @@ pub struct Searcher<'a> {
     pub tree: Tree,
     pub rules: Rules,
     pub stats: Stats,
+    /// The first failed expansion's message (diagnostics: `Stats::errors` counts them).
+    pub first_error: Option<String>,
+    /// The root position's round (round mode: the horizon is the first tree question of a later round).
+    root_round: u32,
 }
 
 /// The root of a fresh tree at `pos` (a search copy), with its candidates (2+), evaluated.
@@ -253,7 +378,7 @@ pub fn new_root(pos: Position, cands: Vec<usize>, last_move: Option<(u8, MoveKey
     for (s, x) in v.iter().enumerate() {
         w[s] = f64::from(*x);
     }
-    tree.root = tree.push(Node { n: 1, w, pos: Some(pos), key, decisions, body });
+    tree.root = tree.push(Node { n: 1, w, pos: Some(pos), key, decisions, steps: 0, horizon: false, body });
     Ok(tree)
 }
 
@@ -321,22 +446,26 @@ impl<'a> Searcher<'a> {
     #[must_use]
     pub fn new(cfg: &'a Config, eval: &'a mut dyn Evaluator, tree: Tree) -> Self {
         let rules = Rules { max_answers: cfg.max_segment, ..Rules::default() };
-        Self { cfg, eval, tree, rules, stats: Stats::default() }
+        let root_round = tree.nodes.get(tree.root as usize).and_then(|n| n.pos.as_ref()).map_or(0, Position::round);
+        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None, root_round }
     }
 
-    /// Fork `parent`, answer the edge, play on to the next halt (a tree question with 2+ candidates, a hit-node request, the end).
-    fn derive(&mut self, parent: NodeId, edge: Edge, key: u64) -> Result<(Position, Halted), SearchError> {
-        let t = Instant::now();
+    /// Fork `parent`, answer the edge, play on to the next halt (a tree question with 2+ candidates, a hit-node request, the end; round
+    /// mode: a major question, a big roll, the horizon, the end). Also the steps it took (the edge's answer included).
+    fn derive(&mut self, parent: NodeId, edge: Edge, key: u64) -> Result<(Position, Halted, u32), SearchError> {
+        let (t, e0) = (Instant::now(), self.stats.eval_ns);
         let result = self.derive_inner(parent, edge, key);
-        self.stats.engine_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        // Without the evaluator's time (round mode's minor answers).
+        let spent = u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.stats.engine_ns += spent.saturating_sub(self.stats.eval_ns - e0);
         result
     }
 
-    fn derive_inner(&mut self, parent: NodeId, edge: Edge, key: u64) -> Result<(Position, Halted), SearchError> {
+    fn derive_inner(&mut self, parent: NodeId, edge: Edge, key: u64) -> Result<(Position, Halted, u32), SearchError> {
         let node = self.tree.node(parent);
         let pos = node.pos.as_ref().ok_or_else(|| SearchError::Failed("the parent has no position".to_owned()))?;
         let mut p = pos.fork_search();
-        let mut last_move = match (&node.body, edge) {
+        let last_move = match (&node.body, edge) {
             (Body::Decision(d), Edge::Pick(slot)) => {
                 let pick = d.picks[slot];
                 p.answer(pick)?;
@@ -350,51 +479,187 @@ impl<'a> Searcher<'a> {
         };
         let mut delegate = RuleBotAgent { view: true, seed: Some(key), index: None };
         let mut rng = SearchRng::at(key, &[0x7365_676d]);
+        let mut steps = 1u32;
+        let halted = self.play_on(&mut p, last_move, &mut delegate, &mut rng, key, &mut steps)?;
+        p.trim_ledger();
+        Ok((p, halted, steps))
+    }
+
+    /// Play `p` on to the next halt. The old search: the next tree question with 2+ candidates (a lone candidate taken), hit-node
+    /// request or the end. Round mode ([`crate::round`]): minor questions answered by the policy's top candidate (or the rule bot), only
+    /// big rolls kept as chance nodes (the rest sampled from `rng`), and the horizon checked before every tree question.
+    fn play_on(&mut self, p: &mut Position, mut last_move: Option<(u8, MoveKey)>, delegate: &mut RuleBotAgent, rng: &mut SearchRng, key: u64, steps: &mut u32) -> Result<Halted, SearchError> {
+        let round = self.cfg.round;
         let mut walked = Walked::default();
         let halted = loop {
-            let (halt, w) = advance_to_tree_decision(&mut p, &mut delegate, &mut rng, &self.rules)?;
+            let (halt, w) = advance_to_tree_decision(p, delegate, rng, &self.rules)?;
             walked.delegated += w.delegated;
             walked.single += w.single;
             walked.sampled += w.sampled;
             match halt {
                 Halt::End => break Halted::End,
-                Halt::Chance(req) => break Halted::Chance(req),
+                Halt::Chance(req) => {
+                    if let Some(r) = round
+                        && !r.is_chance_node(&req)
+                    {
+                        let faces = rng.sample(&req);
+                        p.answer_chance(faces)?;
+                        walked.sampled += 1;
+                        continue;
+                    }
+                    break Halted::Chance(req);
+                }
                 Halt::Tree => {
                     let choice = p.choice().ok_or(SearchError::NotAsking)?;
                     let lm = last_move.filter(|(seat, _)| crate::canon::is_move(choice) && *seat == choice.actor.0);
-                    let cands = candidates(&p, choice, lm);
+                    let cands = candidates(p, choice, lm);
+                    if let Some(r) = round
+                        && r.past_horizon(p.round(), self.root_round)
+                    {
+                        break Halted::Horizon { cands };
+                    }
                     if cands.len() == 1 {
                         let opt = choice.opts.as_slice().get(cands[0]).copied();
                         last_move = after_pick(choice, opt.as_ref());
                         let pick = choice.pick(cands[0]).ok_or(SearchError::Illegal)?;
                         p.answer(pick)?;
                         self.stats.forced += 1;
+                        *steps += 1;
+                        continue;
+                    }
+                    if let Some(r) = round
+                        && !tree_kind_of(choice).is_some_and(crate::round::is_major)
+                    {
+                        let choice = choice.clone();
+                        let at = self.answer_minor(p, &choice, &cands, r, child_key(key, *steps as usize, 5))?;
+                        last_move = after_pick(&choice, choice.opts.as_slice().get(at));
+                        let pick = choice.pick(at).ok_or(SearchError::Illegal)?;
+                        p.answer(pick)?;
+                        self.stats.minor_answered += 1;
+                        *steps += 1;
                         continue;
                     }
                     break Halted::Decision { cands, last_move: lm };
                 }
             }
         };
+        *steps += u32::try_from(walked.delegated + walked.single + walked.sampled).unwrap_or(u32::MAX);
         self.stats.delegated += walked.delegated as u64;
         self.stats.single += walked.single as u64;
         self.stats.sampled += walked.sampled as u64;
-        p.trim_ledger();
-        Ok((p, halted))
+        Ok(halted)
     }
 
-    /// A node for a derived position: evaluated (decision), exact (terminal) or passed through (chance: no value).
-    fn make_node(&mut self, pos: Position, halted: Halted, key: u64) -> Result<(Node, Option<Value>), String> {
+    /// The answer (an option index) to a minor question in round mode: the evaluator's top candidate (`minor=policy`, ties to the lower
+    /// option) or the rule bot's pick (`minor=rule`, seeded by `key`).
+    fn answer_minor(&mut self, p: &Position, choice: &ti4_engine_core::choice::Choice, cands: &[usize], r: crate::round::RoundCfg, key: u64) -> Result<usize, SearchError> {
+        match r.minor {
+            crate::round::Minor::Rule => {
+                let bot = RuleBotAgent { view: true, seed: Some(key), index: None };
+                let (picked, _, _, _) = bot.pick(p).map_err(SearchError::Failed)?;
+                Ok(picked)
+            }
+            crate::round::Minor::Policy => {
+                let logits = self.policy_logits(p, choice, cands, key)?;
+                Ok(cands[crate::round::argmax(&logits)])
+            }
+        }
+    }
+
+    fn policy_logits(&mut self, p: &Position, choice: &ti4_engine_core::choice::Choice, cands: &[usize], key: u64) -> Result<Vec<f32>, SearchError> {
+        let t = Instant::now();
+        let e = self.eval.evaluate(p, choice, cands, key).map_err(SearchError::Failed);
+        self.stats.eval_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.stats.minor_evals += 1;
+        let e = e?;
+        if e.logits.len() != cands.len() {
+            return Err(SearchError::Failed(format!("the evaluator gave {} logits for {} candidates", e.logits.len(), cands.len())));
+        }
+        Ok(e.logits)
+    }
+
+    /// The evaluator's value (absolute) at a horizon position (a tree question).
+    fn horizon_value(&mut self, pos: &Position, cands: &[usize], key: u64) -> Result<Value, String> {
+        let choice = pos.choice().ok_or("the horizon asks no question")?.clone();
+        let t = Instant::now();
+        let e = self.eval.evaluate(pos, &choice, cands, key);
+        self.stats.eval_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.stats.evals += 1;
+        Ok(to_absolute(&e?.value, usize::from(choice.actor.0) % SEATS))
+    }
+
+    /// A `leaf=policy` value: play a fork of `pos` greedily (major questions by the policy's top candidate too) to the horizon or the
+    /// end; the evaluator's value there (the outcome at the end). Its own streams are keyed by `key`.
+    fn policy_leaf(&mut self, pos: &Position, key: u64) -> Result<(Value, LeafLine), String> {
+        let (t, e0) = (Instant::now(), self.stats.eval_ns);
+        let r = self.policy_leaf_inner(pos, key);
+        let spent = u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.stats.engine_ns += spent.saturating_sub(self.stats.eval_ns - e0);
+        r
+    }
+
+    fn policy_leaf_inner(&mut self, pos: &Position, key: u64) -> Result<(Value, LeafLine), String> {
+        let mut p = pos.fork_search();
+        let mut delegate = RuleBotAgent { view: true, seed: Some(key ^ 0x6c65_6166), index: None };
+        let mut rng = SearchRng::at(key, &[0x6c65_6166]);
+        let mut line = LeafLine::default();
+        let mut steps = 0u32;
+        let mut last_move = None;
+        // The node's own question first (its position stands at it).
+        let mut halted = match p.choice() {
+            Some(choice) => Halted::Decision { cands: candidates(&p, choice, None), last_move: None },
+            None => return Err("a policy leaf at a position that asks nothing".to_owned()),
+        };
+        loop {
+            match halted {
+                Halted::End => {
+                    line.terminal = true;
+                    line.steps = u64::from(steps);
+                    return Ok((outcome_value(&p.outcome()), line));
+                }
+                Halted::Horizon { cands } => {
+                    line.horizon = true;
+                    line.steps = u64::from(steps);
+                    return Ok((self.horizon_value(&p, &cands, key)?, line));
+                }
+                Halted::Chance(req) => {
+                    let faces = rng.sample(&req);
+                    p.answer_chance(faces).map_err(|e| e.to_string())?;
+                    steps += 1;
+                }
+                Halted::Decision { cands, .. } => {
+                    let choice = p.choice().ok_or("no question")?.clone();
+                    let logits = self.policy_logits(&p, &choice, &cands, child_key(key, steps as usize, 6)).map_err(|e| e.to_string())?;
+                    let at = cands[crate::round::argmax(&logits)];
+                    last_move = after_pick(&choice, choice.opts.as_slice().get(at));
+                    p.answer(choice.pick(at).ok_or("no pick")?).map_err(|e| e.to_string())?;
+                    self.stats.rollout_major += 1;
+                    line.major += 1;
+                    steps += 1;
+                }
+            }
+            halted = self.play_on(&mut p, last_move, &mut delegate, &mut rng, key, &mut steps).map_err(|e| e.to_string())?;
+        }
+    }
+
+    /// A node for a derived position: evaluated (decision), exact (terminal) or passed through (chance: no value). Round mode: a horizon
+    /// is a terminal valued by the evaluator; with `leaf=policy` a new decision node's backed-up value is its greedy line's.
+    fn make_node(&mut self, pos: Position, halted: Halted, key: u64, steps: u32) -> Result<(Node, Option<Value>, LeafLine), String> {
         let decisions = pos.decisions();
         match halted {
             Halted::End => {
                 let v = outcome_value(&pos.outcome());
                 self.stats.terminals += 1;
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, body: Body::Terminal(v) }, Some(v)))
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v) }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
+            }
+            Halted::Horizon { cands } => {
+                let v = self.horizon_value(&pos, &cands, key)?;
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: true, body: Body::Terminal(v) }, Some(v), LeafLine { horizon: true, ..LeafLine::default() }))
             }
             Halted::Chance(req) => {
                 self.stats.chance_nodes += 1;
                 let body = chance_body(req, self.cfg.chance_min_p)?;
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, body }, None))
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, steps, horizon: false, body }, None, LeafLine::default()))
             }
             Halted::Decision { cands, last_move } => {
                 let body = decision_body(&pos, cands, last_move, key, self.eval, &mut self.stats)?;
@@ -402,7 +667,8 @@ impl<'a> Searcher<'a> {
                     Body::Decision(d) => d.v_hat,
                     _ => unreachable!(),
                 };
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, body }, Some(v)))
+                let (v, line) = if self.cfg.round.is_some_and(|r| r.leaf == crate::round::Leaf::Policy) { self.policy_leaf(&pos, key)? } else { (v, LeafLine::default()) };
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, steps, horizon: false, body }, Some(v), line))
             }
         }
     }
@@ -410,7 +676,7 @@ impl<'a> Searcher<'a> {
     /// Whether a re-derived halt is the node's.
     fn same_halt(node: &Node, pos: &Position, halted: &Halted) -> bool {
         match (&node.body, halted) {
-            (Body::Terminal(_), Halted::End) => true,
+            (Body::Terminal(_), Halted::End | Halted::Horizon { .. }) => true,
             (Body::Chance(c), Halted::Chance(req)) => c.req == *req,
             (Body::Decision(d), Halted::Decision { cands, last_move }) => pos.choice() == Some(&d.choice) && *cands == d.cands && *last_move == d.last_move,
             _ => false,
@@ -446,6 +712,11 @@ impl<'a> Searcher<'a> {
         let (n, q) = self.child_stats(d, actor);
         let sum_n: u32 = n.iter().sum();
         let prior = softmax(&d.logits);
+        if let Some(r) = self.cfg.round {
+            // Round mode: PUCT on a sharp prior over the top-k (progressively widened) candidates.
+            let raw = completed_q(&prior, &n, &q, d.v_hat[actor], false);
+            return r.select(&d.logits, &n, &raw, &d.dead);
+        }
         let cq = completed_q(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q);
         let score: Vec<f32> = match self.cfg.non_root {
             NonRoot::Gumbel => {
@@ -513,7 +784,7 @@ impl<'a> Searcher<'a> {
             }
             let key = node.key;
             self.stats.rederived += 1;
-            let Ok((pos, halted)) = self.derive(parent, edge, key) else {
+            let Ok((pos, halted, steps)) = self.derive(parent, edge, key) else {
                 self.set_slot(parent, edge, None);
                 self.kill(parent, edge);
                 return Err(());
@@ -523,7 +794,7 @@ impl<'a> Searcher<'a> {
                 continue;
             }
             self.stats.mismatched += 1;
-            let Ok((node, v)) = self.make_node(pos, halted, key) else {
+            let Ok((node, v, _)) = self.make_node(pos, halted, key, steps) else {
                 self.set_slot(parent, edge, None);
                 self.kill(parent, edge);
                 return Err(());
@@ -540,12 +811,41 @@ impl<'a> Searcher<'a> {
         Ok(Ensured::Ready)
     }
 
+    /// The depth of a backed-up simulation's line (the nodes below the root, the leaf's greedy line).
+    fn note_depth(&mut self, path: &[NodeId], leaf: LeafLine) {
+        let (mut major, mut decision, mut chance, mut steps) = (leaf.major, 0u64, 0u64, leaf.steps);
+        let mut horizon = leaf.horizon;
+        let mut terminal = leaf.terminal;
+        for &id in path.iter().skip(1) {
+            let node = self.tree.node(id);
+            steps += u64::from(node.steps);
+            match &node.body {
+                Body::Decision(d) => {
+                    decision += 1;
+                    major += u64::from(crate::round::is_major(d.kind));
+                }
+                Body::Chance(_) => chance += 1,
+                // A terminal reached again: the game's end, or (round mode, positionless leaf of a later round) the horizon.
+                Body::Terminal(_) => {
+                    if !leaf.horizon && !leaf.terminal {
+                        horizon |= node.horizon;
+                        terminal |= !node.horizon;
+                    }
+                }
+            }
+        }
+        self.stats.depth.push(major, decision, chance, steps);
+        self.stats.depth.ended_horizon += u64::from(horizon);
+        self.stats.depth.ended_terminal += u64::from(terminal);
+    }
+
     /// One simulation, its first action at the root fixed (`None`: selected).
     fn simulate(&mut self, root_action: Option<usize>) -> Sim {
         let mut path = vec![self.tree.root];
         let mut edges: Vec<Edge> = Vec::new();
         let mut cur = self.tree.root;
         let mut forced = root_action;
+        let mut leaf = LeafLine::default();
         let value = 'descent: loop {
             let edge = match &self.tree.node(cur).body {
                 Body::Terminal(v) => break *v,
@@ -587,26 +887,38 @@ impl<'a> Searcher<'a> {
                 Edge::Class(s) => (s, 2),
             };
             let key = child_key(self.tree.node(cur).key, slot, tag);
-            let made = self.derive(cur, edge, key).map_err(|e| e.to_string()).and_then(|(pos, halted)| self.make_node(pos, halted, key));
+            let made = self.derive(cur, edge, key).map_err(|e| e.to_string()).and_then(|(pos, halted, steps)| self.make_node(pos, halted, key, steps));
             match made {
-                Ok((node, v)) => {
+                Ok((node, v, line)) => {
                     let id = self.tree.push(node);
                     self.stats.expanded += 1;
                     self.set_slot(cur, edge, Some(id));
                     path.push(id);
                     edges.push(edge);
                     match v {
-                        Some(v) => break v,
+                        Some(v) => {
+                            leaf = line;
+                            break v;
+                        }
                         None => cur = id,
                     }
                 }
-                Err(_) => {
+                Err(e) => {
+                    if self.first_error.is_none() {
+                        let node = self.tree.node(cur);
+                        let at = match (&node.body, edge) {
+                            (Body::Decision(d), Edge::Pick(s)) => format!("{:?} pick {:?}", tree_kind_of(&d.choice), d.picks.get(s)),
+                            _ => "a chance class".to_owned(),
+                        };
+                        self.first_error = Some(format!("{e} (depth {}, {at})", path.len() - 1));
+                    }
                     self.kill(cur, edge);
                     return Sim::Dropped;
                 }
             }
         };
         self.stats.max_depth = self.stats.max_depth.max(path.len() as u64 - 1);
+        self.note_depth(&path, leaf);
         for id in path {
             let node = self.tree.node_mut(id);
             node.n += 1;
@@ -707,6 +1019,20 @@ impl<'a> Searcher<'a> {
         for (s, x) in root_value.iter_mut().enumerate() {
             *x = rn.q(s).unwrap_or(0.25);
         }
+        // The root's visit distribution: entropy (nats) and the same over ln(candidates).
+        let total: u32 = n.iter().sum();
+        if total > 0 {
+            let h: f64 = n.iter().filter(|x| **x > 0).map(|x| {
+                let p = f64::from(*x) / f64::from(total);
+                -p * p.ln()
+            }).sum();
+            self.stats.root_entropy_mnats += (h * 1e3).round() as u64;
+            if k > 1 {
+                self.stats.root_entropy_norm_pm += (h / (k as f64).ln() * 1e3).round() as u64;
+            }
+        }
+        self.stats.root_cands += k as u64;
+        self.stats.depth_by[usize::from(!crate::round::is_major(d.kind))][usize::from(full)] = self.stats.depth;
         self.stats.searches += 1;
         self.stats.sims += sims as u64;
         self.stats.wall_ns += u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);

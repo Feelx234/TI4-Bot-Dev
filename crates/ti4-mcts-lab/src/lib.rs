@@ -119,11 +119,54 @@ impl Pos {
     }
 }
 
-/// Set up the game of `spec` on the native setup.
+/// The rule bot version the lab's games play (`--bot-version N` of the lab binaries, [`bot_version_from_args`]); 0 = not set, the
+/// shipped [`ti4_rule_bot::tuning::BOT_VERSION`].
+static BOT_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The rule bot version every later [`start`] installs on its thread: a shipped version (1 to
+/// [`ti4_rule_bot::tuning::MAX_BOT_VERSION`]) or the staging table 7 ([`ti4_rule_bot::tuning::v7`]).
+///
+/// # Errors
+/// Any other number.
+pub fn set_bot_version(version: u32) -> Result<(), String> {
+    if !(1..=ti4_rule_bot::tuning::MAX_BOT_VERSION).contains(&version) && version != 7 {
+        return Err(format!("bot version {version}: 1 to {} or the staging 7", ti4_rule_bot::tuning::MAX_BOT_VERSION));
+    }
+    BOT_VERSION.store(version, std::sync::atomic::Ordering::SeqCst);
+    // The core driver's tables (`ti4_mcts::seats::play_table`, the `mcts:` agents of `mcts_eval`) install it too.
+    ti4_mcts::seats::set_bot_version(version)
+}
+
+/// The rule bot version the lab's games play (the shipped one unless [`set_bot_version`] chose another). Every report and
+/// data set that compares against the rule bot names it: the rule bot of version 7 answers differently from the shipped one.
+#[must_use]
+pub fn bot_version() -> u32 {
+    match BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => ti4_rule_bot::tuning::BOT_VERSION,
+        v => v,
+    }
+}
+
+/// `--bot-version N` of a lab binary's arguments: installs it ([`set_bot_version`]) and returns the version played.
+///
+/// # Errors
+/// A value that is not a known version.
+pub fn bot_version_from_args(args: &[String]) -> Result<u32, String> {
+    if let Some(text) = args.iter().position(|a| a == "--bot-version").and_then(|i| args.get(i + 1)) {
+        set_bot_version(text.parse().map_err(|_| format!("--bot-version {text}: not a number"))?)?;
+    }
+    Ok(bot_version())
+}
+
+/// Set up the game of `spec` on the native setup. Installs the rule bot's tuning of [`bot_version`] on this thread when
+/// [`set_bot_version`] chose one (the default leaves the thread's tuning as it is).
 ///
 /// # Errors
 /// A spec the native setup does not build.
 pub fn start(spec: &GameSpec) -> Result<(Table, Pos), String> {
+    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
+    }
     let Some(start) = spec.start()? else { return Err("not a native table".to_owned()) };
     let parts = start.into_parts().map_err(|e| e.to_string())?;
     let ti4_engine::core_setup::StartParts { core, cx, state, galaxy, seed } = parts;

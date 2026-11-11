@@ -11,12 +11,13 @@ use ti4_engine_search::{Outcome, mcts_spec, start};
 use crate::agent::{Counts, MctsAgent, Shared};
 use ti4_mcts_net::Net;
 
-use crate::eval::{Evaluator, NetEvaluator, RuleBotPrior, Rollout, Uniform};
+use crate::eval::{Evaluator, NetEvaluator, NetValuePrior, RuleBotPrior, Rollout, Uniform};
 use crate::search::{Config, Stats};
 
 /// Which evaluator: `uniform`, `rule` (rule-bot prior, VP-share value), `rule-flat` (rule-bot prior, uniform value), `rollout:H` (flat
 /// priors, rule-bot rollout of `H` answers), `rollout-rule:H` (the same with rule-bot priors), `net:PATH` (the policy + value net of a
-/// `.t4w` file, [`NetEvaluator`]).
+/// `.t4w` file, [`NetEvaluator`]), `rule-net:PATH` (the rule bot's pick as the prior with mass `weight`, the net's value: the ablation of
+/// lane selfplay-3, [`NetValuePrior`]), `flat-net:PATH` (flat priors, the net's value).
 #[derive(Clone)]
 pub enum EvalSpec {
     Uniform,
@@ -24,6 +25,8 @@ pub enum EvalSpec {
     RuleFlat,
     Rollout { horizon: usize, rule_prior: bool },
     Net(Arc<Net>),
+    /// The net's value with another prior: the rule bot's pick with this mass (`Some`), or flat (`None`).
+    NetValue { net: Arc<Net>, rule_weight: Option<f32> },
 }
 
 impl std::fmt::Debug for EvalSpec {
@@ -34,6 +37,7 @@ impl std::fmt::Debug for EvalSpec {
             Self::RuleFlat => f.write_str("RuleFlat"),
             Self::Rollout { horizon, rule_prior } => write!(f, "Rollout {{ horizon: {horizon}, rule_prior: {rule_prior} }}"),
             Self::Net(net) => write!(f, "Net({:?})", net.dims),
+            Self::NetValue { net, rule_weight } => write!(f, "NetValue({:?}, rule prior {rule_weight:?})", net.dims),
         }
     }
 }
@@ -49,7 +53,9 @@ impl EvalSpec {
             Some(("rollout", h)) => Ok(Self::Rollout { horizon: h.parse().map_err(|_| format!("horizon {h}"))?, rule_prior: false }),
             Some(("rollout-rule", h)) => Ok(Self::Rollout { horizon: h.parse().map_err(|_| format!("horizon {h}"))?, rule_prior: true }),
             Some(("net", path)) => Ok(Self::Net(Arc::new(NetEvaluator::load(std::path::Path::new(path))?))),
-            _ => Err(format!("evaluator {text}: want uniform, rule, rule-flat, rollout:H, rollout-rule:H or net:PATH")),
+            Some(("rule-net", path)) => Ok(Self::NetValue { net: Arc::new(NetEvaluator::load(std::path::Path::new(path))?), rule_weight: Some(RuleBotPrior::default().weight) }),
+            Some(("flat-net", path)) => Ok(Self::NetValue { net: Arc::new(NetEvaluator::load(std::path::Path::new(path))?), rule_weight: None }),
+            _ => Err(format!("evaluator {text}: want uniform, rule, rule-flat, rollout:H, rollout-rule:H, net:PATH, rule-net:PATH or flat-net:PATH")),
         }
     }
 
@@ -62,6 +68,9 @@ impl EvalSpec {
             Self::Rollout { horizon, rule_prior: false } => Box::new(Rollout::new(*horizon)),
             Self::Rollout { horizon, rule_prior: true } => Box::new(Rollout::new(*horizon).with_rule_prior()),
             Self::Net(net) => Box::new(NetEvaluator::new(Arc::clone(net))),
+            Self::NetValue { net, rule_weight } => {
+                Box::new(NetValuePrior { net: NetEvaluator::new(Arc::clone(net)), rule: rule_weight.map(|weight| RuleBotPrior { weight, ..RuleBotPrior::default() }) })
+            }
         }
     }
 }
@@ -115,6 +124,7 @@ pub fn play_game(seed: u64, mcts: &[u8], cfg: &Config, eval: &EvalSpec, limits: 
         counts.full += a.counts.full;
         counts.forced += a.counts.forced;
         counts.delegated += a.counts.delegated;
+        counts.undetermined += a.counts.undetermined;
     }
     Ok(GameReport { seed, mcts: mcts.to_vec(), outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, stats, counts, secs, records })
 }

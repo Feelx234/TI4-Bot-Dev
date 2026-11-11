@@ -658,6 +658,19 @@ impl Position {
         *asking = Rc::new(copy);
     }
 
+    /// Whether the live core, asked again, puts the stop's question (`None`: no question is asked, or it cannot be asked again here). A
+    /// determinisation must keep this: the question can depend on hidden cards (a scoring window skips the seats with nothing to score,
+    /// their secrets included), and a copy whose core would ask another question refuses the stop's options.
+    pub(crate) fn asks_its_stop(&self) -> Option<bool> {
+        let Stop::Decide(asking) = &self.stop else { return None };
+        let (_, ask) = self.fns().ok()?;
+        let env = self.cursor.run_env.as_ref()?;
+        match ask(&self.core, env) {
+            Ok(Some(again)) => Some(again.choice == asking.choice),
+            Ok(None) | Err(_) => Some(false),
+        }
+    }
+
     /// The agendas `seat` put back on the deck with Politics in this line of play, in the order it placed them.
     pub(crate) fn placed_by(&self, seat: ti4_engine_core::Seat) -> impl Iterator<Item = Agenda> + '_ {
         self.placed.iter().filter(move |(s, _)| *s == seat).map(|(_, a)| *a)

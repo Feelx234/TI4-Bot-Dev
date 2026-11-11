@@ -160,6 +160,14 @@ tuning! {
     agenda_second_vote: bool = false, "v6 (off in v1-v5): on the second agenda of a phase voting is free (nothing follows it, the planets ready next round), so the seat votes for any outcome it values: the no-opinion threshold falls to agenda_second_min_margin (agenda_vote.rs)";
     agenda_second_min_margin: f64 = 0.05, "v6: value points the best outcome must lead by on the second agenda, else no opinion (agenda_second_vote)";
     land_all: bool = false, "v5 (off in v1-v4): the landing step commits every ground force aboard to a planet of the system (never leaves them in space)";
+    xxcha_peace_accords: bool = false, "v7 staging (off in v1-v6; docs/BOT_XXCHA.md): Peace Accords never declines and annexes the worthiest planet (planet_worth, a technology specialty a little more; ties to the first offered)";
+    xxcha_quash: bool = false, "v7 staging (off in v1-v6): Quash is declined unless the revealed agenda's forecast value for the seat is at most -quash_threshold and the strategy pool keeps a token (-quash_last_threshold when the pool would be empty)";
+    quash_threshold: f64 = 8.0, "v7 staging (xxcha_quash): value points (a victory point is 10) the forecast must lose for a Quash that keeps a strategy token";
+    quash_last_threshold: f64 = 30.0, "v7 staging (xxcha_quash): value points the forecast must lose for a Quash that spends the last strategy token";
+    xxcha_agent_rule: bool = false, "v7 staging (off in v1-v6): Ggrocuto Rinn is never used (not even by the random fallback) while no planet of the seat is exhausted, so no rival planet is readied; its infantry removal only ever takes a rival's infantry";
+    xxcha_commander: bool = false, "v7 staging (off in v1-v6): an Xxcha seat values influence more while Elder Qanoj is locked (unlock: 12 influence controlled) and every planet a little more once it is unlocked (one more vote each)";
+    commander_influence_weight: f64 = 0.5, "v7 staging (xxcha_commander): extra planet worth per influence while Elder Qanoj is locked";
+    commander_vote_worth: f64 = 0.5, "v7 staging (xxcha_commander): extra worth of every planet once Elder Qanoj is unlocked";
 }
 
 /// The rule bot's behaviour version that new games play. Version 1 is the bot before the
@@ -171,7 +179,7 @@ pub const BOT_VERSION: u32 = 6;
 /// ([`v5`]) the one before it; the `Tuning::default()` table stays version 4.
 pub const MAX_BOT_VERSION: u32 = 6;
 
-/// The tuning of bot version `version` (1 to 6; anything else: the current one).
+/// The tuning of bot version `version` (1 to 6, and 7 = the staging table [`v7`]; anything else: version 6).
 ///
 /// Version 1 is written out in full (every field, no `..`), so a new knob cannot slip into it
 /// with a changed default: the compiler asks for its version-1 value. Version 2 is version 1 plus
@@ -184,6 +192,7 @@ pub fn for_version(version: u32) -> Tuning {
         3 => v3(),
         4 => Tuning::default(),
         5 => v5(),
+        7 => v7(),
         _ => v6(),
     }
 }
@@ -224,6 +233,22 @@ pub fn v6() -> Tuning {
         rift_risk: true,
         agenda_second_vote: true,
         ..v5()
+    }
+}
+
+/// Version 7, **staging only** (not shipped: [`BOT_VERSION`] and [`MAX_BOT_VERSION`] stay 6, so the
+/// browser host refuses it): version 6 plus the Xxcha fixes of 2026-11-08 (docs/BOT_XXCHA.md): Peace
+/// Accords takes the worthiest planet, Quash only against a clearly bad agenda, Ggrocuto Rinn never
+/// readies a rival's planet, and the Elder Qanoj unlock is steered for. Reached through
+/// `bot_version=7` in the self-play harness and `--bot-version 7` in the MCTS lab binaries.
+#[must_use]
+pub fn v7() -> Tuning {
+    Tuning {
+        xxcha_peace_accords: true,
+        xxcha_quash: true,
+        xxcha_agent_rule: true,
+        xxcha_commander: true,
+        ..v6()
     }
 }
 
@@ -369,6 +394,14 @@ fn v1() -> Tuning {
         rift_gain_scale: 1.0,
         rift_margin: 3.0,
         rift_flagship_weight: 1.0,
+        xxcha_peace_accords: false,
+        xxcha_quash: false,
+        quash_threshold: 8.0,
+        quash_last_threshold: 30.0,
+        xxcha_agent_rule: false,
+        xxcha_commander: false,
+        commander_influence_weight: 0.5,
+        commander_vote_worth: 0.5,
     }
 }
 
@@ -462,7 +495,25 @@ mod tests {
         );
         assert!(for_version(6).muaat_keeps_note && !for_version(5).muaat_keeps_note);
         assert!(for_version(6).rift_risk && !for_version(5).rift_risk && !for_version(1).rift_risk);
-        assert_eq!(for_version(7), for_version(6));
+        assert_eq!(for_version(8), for_version(6));
+        assert_eq!(for_version(7), v7());
+        for v in 1..=MAX_BOT_VERSION {
+            let t = for_version(v);
+            assert!(
+                !t.xxcha_peace_accords && !t.xxcha_quash && !t.xxcha_agent_rule && !t.xxcha_commander,
+                "the v7 staging knobs are off in v{v}"
+            );
+        }
+        assert_eq!(
+            Tuning {
+                xxcha_peace_accords: false,
+                xxcha_quash: false,
+                xxcha_agent_rule: false,
+                xxcha_commander: false,
+                ..for_version(7)
+            },
+            for_version(6)
+        );
         assert!(!v4.nekro_tech && v4.tech_pick_rule && v4.r1_tech);
         assert!((v4.planner_gap - 5.0).abs() < f64::EPSILON);
         assert!(v4.bw_enabled && v4.bw_prep_build && v4.bw_prep_warfare && v4.bw_agenda);

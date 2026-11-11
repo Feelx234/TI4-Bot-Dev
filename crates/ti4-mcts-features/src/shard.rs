@@ -22,9 +22,11 @@
 //! | `z` | f16 | `[N, SEATS]` (outcome, actor-relative: 1 for the winner, a tie split, 0 else) |
 //! | `vp` | f16 | `[N, SEATS]` (final victory points / 10, actor-relative) |
 //! | `meta` | i64 | `[N, META.len()]` |
+//! | `zo` (optional, self-play) | f16 | `[N, SEATS]` (the outcome itself, actor-relative, when `z` holds a bootstrapped TD(lambda) target) |
 //!
 //! Outcomes are known at the end of a game only: [`ShardWriter::push`] buffers the game's records, [`ShardWriter::end_game`]
-//! fills `z` and `vp` (given by absolute seat) and rotates them to the actor of each record.
+//! fills `z` and `vp` (given by absolute seat) and rotates them to the actor of each record. Self-play (lane L8) gives every record its
+//! own value target with [`ShardWriter::push_finished`] (`z` = the TD(lambda) target, `zo` = the outcome).
 
 use std::path::Path;
 
@@ -74,11 +76,23 @@ pub struct Record {
     pub meta: Meta,
 }
 
+/// `v` (absolute seats) in the actor-relative order of `m.rel`, divided by `div`.
+fn rotate(m: &Meta, v: &[f32], div: f32) -> [f32; SEATS] {
+    let mut out = [0.0; SEATS];
+    for (i, seat) in m.rel.iter().enumerate() {
+        out[i] = v.get(usize::from(*seat)).copied().unwrap_or(0.0) / div;
+    }
+    out
+}
+
+/// A finished record: the record, its value target, its VP target and (self-play) its outcome.
+type Finished = (Record, [f32; SEATS], [f32; SEATS], Option<[f32; SEATS]>);
+
 /// Collects records; writes them as one shard.
 #[derive(Default)]
 pub struct ShardWriter {
     pending: Vec<Record>,
-    done: Vec<(Record, [f32; SEATS], [f32; SEATS])>,
+    done: Vec<Finished>,
     /// Names of the columns (from [`crate::encode::column_names`]), written to `schema.json`.
     pub names: Option<[Vec<String>; 5]>,
     /// Write `.npy` files without gzip.
@@ -116,15 +130,19 @@ impl ShardWriter {
 
     /// The game ended: `z` and `vp` by absolute seat. Records are rotated to their actor.
     pub fn end_game(&mut self, z: &[f32], vp: &[f32]) {
-        for r in self.pending.drain(..) {
-            let mut zr = [0.0; SEATS];
-            let mut vr = [0.0; SEATS];
-            for (i, seat) in r.meta.rel.iter().enumerate() {
-                zr[i] = z.get(usize::from(*seat)).copied().unwrap_or(0.0);
-                vr[i] = vp.get(usize::from(*seat)).copied().unwrap_or(0.0) / 10.0;
-            }
-            self.done.push((r, zr, vr));
+        for r in std::mem::take(&mut self.pending) {
+            let (zr, vr) = (rotate(&r.meta, z, 1.0), rotate(&r.meta, vp, 10.0));
+            self.done.push((r, zr, vr, None));
         }
+    }
+
+    /// A finished record with its own value target `z` (absolute seats), the final points `vp` (absolute) and optionally the outcome
+    /// `zo` (absolute; written as the `zo` column when any record has one). Rotated to the record's actor.
+    pub fn push_finished(&mut self, r: Record, z: &[f32], vp: &[f32], zo: Option<&[f32]>) {
+        debug_assert_eq!(r.pi.len(), r.enc.k());
+        let (zr, vr) = (rotate(&r.meta, z, 1.0), rotate(&r.meta, vp, 10.0));
+        let or = zo.map(|o| rotate(&r.meta, o, 1.0));
+        self.done.push((r, zr, vr, or));
     }
 
     /// Drop the records of a game that did not end (an error).
@@ -153,7 +171,12 @@ impl ShardWriter {
         let mut z = Vec::with_capacity(n * SEATS);
         let mut vp = Vec::with_capacity(n * SEATS);
         let mut meta = Vec::with_capacity(n * META.len());
-        for (r, zr, vr) in &self.done {
+        let with_zo = self.done.iter().any(|d| d.3.is_some());
+        let mut zo = Vec::with_capacity(if with_zo { n * SEATS } else { 0 });
+        for (r, zr, vr, or) in &self.done {
+            if with_zo {
+                zo.extend_from_slice(or.as_ref().unwrap_or(zr));
+            }
             let e = &r.enc;
             sys.extend_from_slice(&e.sys);
             sys_id.extend_from_slice(&e.sys_id);
@@ -224,6 +247,9 @@ impl ShardWriter {
         put(&dir.join("z.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&z))?;
         put(&dir.join("vp.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&vp))?;
         put(&dir.join("meta.npy"), Dtype::I64, &[n, META.len()], &npy::i64_bytes(&meta))?;
+        if with_zo {
+            put(&dir.join("zo.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&zo))?;
+        }
         std::fs::write(dir.join("schema.json"), crate::schema::json(self.names.as_ref()))?;
         self.done.clear();
         Ok(n)

@@ -76,6 +76,10 @@ pub struct Node {
     pub key: u64,
     /// The position's decision count (the real game's numbering), for matching a reused node.
     pub decisions: usize,
+    /// The engine steps (answers) the edge from the parent and the segment after it took (0 at the root): the depth statistics.
+    pub steps: u32,
+    /// Round mode: a terminal that is the horizon (valued by the evaluator), not the game's end.
+    pub horizon: bool,
     pub body: Body,
 }
 

@@ -1,9 +1,9 @@
 """Export for the Rust forward pass (lane L4): a flat weights file and the parity fixtures.
 
-Weights file (`.t4w`, format 1), little endian:
+Weights file (`.t4w`, format 1 or 2), little endian:
 
 ```text
-b"T4MW"  u32 format (1)  u32 header length H  header (JSON, UTF-8, padded with spaces so that 12 + H is a multiple of 16)
+b"T4MW"  u32 format (1: `pool` "mean"; 2: `pool` "attn", the extra tensors `pool_q`, `pool_cond`, `pool_kv`, `pool_out`)  u32 header length H  header (JSON, UTF-8, padded with spaces so that 12 + H is a multiple of 16)
 f32 data: every tensor in header order, C order
 ```
 
@@ -31,7 +31,14 @@ from .schema import Schema
 from .synth import subset, write_shard
 
 MAGIC = b"T4MW"
+#: The format a mean-readout net is written in (unchanged since the first nets) and the one of an attention-pooling net.
 FORMAT = 1
+FORMAT_ATTN = 2
+FORMATS = (FORMAT, FORMAT_ATTN)
+
+
+def format_of(cfg: Config) -> int:
+    return FORMAT_ATTN if cfg.pool == "attn" else FORMAT
 
 
 def write_weights(net: Net, path: str | Path) -> dict:
@@ -41,13 +48,14 @@ def write_weights(net: Net, path: str | Path) -> dict:
         tensors.append({"name": name, "shape": list(a.shape), "offset": offset})
         blobs.append(np.ascontiguousarray(a).tobytes())
         offset += a.size
-    header = {"format": FORMAT, "config": net.cfg.to_dict(), "dims": net.schema.dims(), "tensors": tensors}
+    fmt = format_of(net.cfg)
+    header = {"format": fmt, "config": net.cfg.to_dict(), "dims": net.schema.dims(), "tensors": tensors}
     text = json.dumps(header).encode()
     pad = (16 - (12 + len(text)) % 16) % 16
     text += b" " * pad
     with open(path, "wb") as f:
         f.write(MAGIC)
-        f.write(struct.pack("<II", FORMAT, len(text)))
+        f.write(struct.pack("<II", fmt, len(text)))
         f.write(text)
         for b in blobs:
             f.write(b)
@@ -59,9 +67,12 @@ def read_weights(path: str | Path) -> tuple[dict, dict[str, np.ndarray]]:
     if raw[:4] != MAGIC:
         raise ValueError(f"{path}: not a T4MW file")
     fmt, n = struct.unpack("<II", raw[4:12])
-    if fmt != FORMAT:
-        raise ValueError(f"{path}: format {fmt}, expected {FORMAT}")
+    if fmt not in FORMATS:
+        raise ValueError(f"{path}: format {fmt}, expected one of {FORMATS}")
     header = json.loads(raw[12:12 + n].decode())
+    header["config"].setdefault("pool", "mean")
+    if format_of(Config.from_dict(header["config"])) != fmt:
+        raise ValueError(f"{path}: format {fmt} does not match pool {header['config']['pool']!r}")
     data = np.frombuffer(raw, dtype="<f4", offset=12 + n)
     out = {}
     for t in header["tensors"]:
@@ -72,7 +83,7 @@ def read_weights(path: str | Path) -> tuple[dict, dict[str, np.ndarray]]:
 
 def load_net(path: str | Path, schema: Schema) -> Net:
     header, weights = read_weights(path)
-    net = Net(schema, Config(**header["config"]))
+    net = Net(schema, Config.from_dict(header["config"]))
     net.load_state_dict({k: torch.from_numpy(np.array(v)) for k, v in weights.items()})
     return net.eval()
 

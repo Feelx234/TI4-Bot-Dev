@@ -305,3 +305,46 @@ fn the_objective_pools_hold_the_dealt_objectives_and_the_draw_leaves_them() {
     }
 }
 
+
+/// Lane L8's refused scoring option: the status window skips every seat with nothing to score, so the seats before the asked one hold
+/// no scoreable secret; a plain relabelling could deal them one, and that copy's core then asked that seat first and refused every option
+/// of the stop's question. The draw is now conditioned on the stop's question: over every question of rule-bot games (seeds 7000-7011)
+/// the determinised copy asks the stop's question again and takes each of its options. The unconditioned draw (the old one) does refuse
+/// some, and those positions are the ones drawn again.
+#[test]
+fn a_determinised_copy_asks_the_stop_question_and_takes_every_option() {
+    use crate::determinize::determinize_drawn;
+    let (mut questions, mut refused_before, mut refused, mut redrawn) = (0usize, 0usize, 0usize, 0usize);
+    let refuses = |root: &Position, choice: &ti4_engine_core::choice::Choice| (0..choice.opts.len()).any(|i| choice.pick(i).is_some_and(|p| root.fork_search().answer(p).is_err()));
+    for seed in 7000..7012u64 {
+        let mut pos = start(&mcts_spec(seed)).unwrap();
+        let mut bot = RuleBotAgent::seeing();
+        while let Node::Decide(choice) = pos.node() {
+            let choice = choice.clone();
+            assert_eq!(pos.asks_its_stop(), Some(true), "seed {seed} question {}: the real core asks its stop again", pos.decisions());
+            if matches!(choice.ask, ti4_engine_core::choice::Ask::Objectives(_) | ti4_engine_core::choice::Ask::Strategy(_)) {
+                questions += 1;
+                let rng = || SearchRng::at(pos.decisions() as u64, &[0x4c38]);
+                let (old, _) = determinize_drawn(&pos, choice.actor, &mut rng(), false);
+                let (root, report) = determinize_report(&pos, choice.actor, &mut rng());
+                assert!(!report.inconsistent);
+                assert_eq!(root.asks_its_stop(), Some(true));
+                let before = refuses(&old, &choice);
+                refused_before += usize::from(before);
+                refused += usize::from(refuses(&root, &choice));
+                redrawn += usize::from(report.redraws > 0);
+                if before {
+                    assert!(report.redraws > 0, "seed {seed} question {}: a refusing draw was kept", pos.decisions());
+                }
+                if report.redraws == 0 {
+                    assert!(root.same_as(&old), "a consistent first draw is the draw of before");
+                }
+            }
+            let d = bot.decide(&pos, &choice).unwrap();
+            pos.apply(d).unwrap();
+        }
+    }
+    eprintln!("objective/strategy questions {questions}: the old draw refused {refused_before}, drawn again {redrawn}, refused now {refused}");
+    assert!(refused_before > 0, "the unconditioned draw refuses no option here: the test lost its case");
+    assert_eq!(refused, 0, "a determinised copy refuses an option of the stop's question");
+}

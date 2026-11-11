@@ -10,6 +10,11 @@
 //! * [`agent`]: [`MctsAgent`], a `SeatAgent`: searches its tree questions, the rule bot answers the rest; playout-cap randomisation, tree
 //!   reuse, the determinisation hook ([`agent::Determinize`], lane C8).
 //! * [`value`]: the value vector and its orders.
+//! * [`seats`]: seat specs (`rule`, `mcts:net=PATH,sims=32/8,...`) and whole games with any mix of them (lane L8, the evaluation
+//!   harness `mcts_eval` and the self-play generator).
+//! * [`round`]: the round-deep search (an experiment, `mode=round`): branches only on the major decisions, the minor ones played by the
+//!   policy, lines to the end of the round, PUCT with top-k widening below the root.
+//! * [`selfplay`]: the self-play recorder, TD(lambda) value targets, shards (lane L8, `docs/L8_RESUME.md`).
 //!
 //! What the search branches on (user decisions 2026-11-06): the strategic asks and the unit moves (the tree kinds of
 //! `ti4_mcts_features::kind`, not an action card's question) and the combat dice; never on action cards or exploration draws (answered
@@ -23,7 +28,10 @@ pub mod canon;
 pub mod eval;
 pub mod gumbel;
 pub mod play;
+pub mod round;
 pub mod search;
+pub mod seats;
+pub mod selfplay;
 pub mod tree;
 pub mod value;
 
