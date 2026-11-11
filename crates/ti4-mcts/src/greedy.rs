@@ -28,6 +28,12 @@ pub enum Criterion {
     Max,
     /// `mine` alone (ablation).
     Own,
+    /// `mine - sum(rivals)` (three times the `Mean` score).
+    Sum,
+    /// A win-probability-like unit: the softmax over the four seats' expected gains at temperature `ctemp`, the seat's own share.
+    Soft,
+    /// `total - max(rivals' totals)` with total = standing at the root + gain (the current standings count).
+    TotMax,
 }
 
 /// The settings of the greedy seat (the `greedy=PATH` key of an `mcts:` seat spec).
@@ -56,6 +62,11 @@ pub struct GreedySpec {
     pub leaf_search: bool,
     /// Value added to the winner of a game that ends inside the search's round (the realised gain does not see the win).
     pub end_bonus: f32,
+    /// Temperature (gain points) of [`Criterion::Soft`].
+    pub ctemp: f32,
+    /// Hybrid leaf (stage 2, `winw > 0`): both terms are divided by their typical spread before they are mixed.
+    pub wscale: f32,
+    pub gscale: f32,
 }
 
 impl std::fmt::Debug for GreedySpec {
@@ -77,6 +88,10 @@ pub struct GreedyStats {
     pub diag_rule: u64,
     pub diag_search: u64,
     pub diag_rule_search: u64,
+    /// Hybrid leaf moments (GreedyLeaf): evaluations, sums of squares of the centred win term and of the centred gain term.
+    pub leaf_n: f64,
+    pub leaf_w2: f64,
+    pub leaf_g2: f64,
 }
 
 /// The chooser (state: encoder buffers).
@@ -140,12 +155,20 @@ impl Greedy {
         Some((abs, win))
     }
 
-    fn score(&self, gains: &[f32; SEATS], me: usize) -> f32 {
+    fn score(&self, gains: &[f32; SEATS], base: &[f32; SEATS], me: usize) -> f32 {
         let rivals = (0..SEATS).filter(|s| *s != me).map(|s| gains[s]);
         match self.spec.criterion {
             Criterion::Mean => gains[me] - rivals.sum::<f32>() / (SEATS - 1) as f32,
             Criterion::Max => gains[me] - rivals.fold(f32::NEG_INFINITY, f32::max),
             Criterion::Own => gains[me],
+            Criterion::Sum => gains[me] - rivals.sum::<f32>(),
+            Criterion::TotMax => (base[me] + gains[me]) - (0..SEATS).filter(|s| *s != me).map(|s| base[s] + gains[s]).fold(f32::NEG_INFINITY, f32::max),
+            Criterion::Soft => {
+                let t = self.spec.ctemp.max(1e-3);
+                let m = gains.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let z: f32 = gains.iter().map(|g| ((g - m) / t).exp()).sum();
+                ((gains[me] - m) / t).exp() / z
+            }
         }
     }
 
@@ -169,6 +192,10 @@ impl Greedy {
         }
         root.trim_ledger();
         let vp_now = root.vp();
+        let mut base = [0.0f32; SEATS];
+        for (s, b) in base.iter_mut().enumerate() {
+            *b = f32::from(vp_now.get(s).copied().unwrap_or(0));
+        }
         self.last_scores.clear();
         let mut best: Option<(usize, f32)> = None;
         for (ci, &c) in cands.iter().enumerate() {
@@ -234,7 +261,7 @@ impl Greedy {
             }
             let n = used as f32;
             let gains = sums.map(|v| v / n);
-            let mut sc = self.score(&gains, me);
+            let mut sc = self.score(&gains, &base, me);
             if have_win {
                 let w = wsums.map(|v| v / n);
                 sc += self.spec.win_weight * (w[me] - (0..SEATS).filter(|s| *s != me).map(|s| w[s]).sum::<f32>() / (SEATS - 1) as f32);
@@ -254,10 +281,10 @@ impl Greedy {
 impl Greedy {
     /// The per-seat score vector (absolute seats) of a gain vector: each seat's own gain minus the mean (or max) of the other three; `own`: the gain.
     #[must_use]
-    pub fn differential(&self, gains: &[f32; SEATS]) -> [f32; SEATS] {
+    pub fn differential(&self, gains: &[f32; SEATS], base: &[f32; SEATS]) -> [f32; SEATS] {
         let mut v = [0.0; SEATS];
         for (s, x) in v.iter_mut().enumerate() {
-            *x = self.score(gains, s);
+            *x = self.score(gains, base, s);
         }
         v
     }
@@ -283,6 +310,30 @@ impl GreedyLeaf {
         Self { greedy: Greedy::new(spec), policy, root_vp: Vec::new(), root_round: 0 }
     }
 
+    /// The leaf value (absolute): the gain differential alone, or with `winw` the hybrid
+    /// `winw * (p_win - 1/4) / wscale + (1 - winw) * (differential - centre) / gscale` (both terms centred and divided by their typical spread:
+    /// `wscale` for the win probabilities of the seat's net, `gscale` for the gain score; the centre of a softmax score is 1/4, of the others 0).
+    fn mix(&mut self, gains: &[f32; SEATS], win: Option<&[f32; SEATS]>) -> [f32; SEATS] {
+        let mut base = [0.0f32; SEATS];
+        for (s, b) in base.iter_mut().enumerate() {
+            *b = f32::from(self.root_vp.get(s).copied().unwrap_or(0));
+        }
+        let d = self.greedy.differential(gains, &base);
+        let Some(w) = win else { return d };
+        let a = self.greedy.spec.win_weight;
+        let centre = if self.greedy.spec.criterion == Criterion::Soft { 0.25 } else { 0.0 };
+        let (ws, gs) = (self.greedy.spec.wscale.max(1e-6), self.greedy.spec.gscale.max(1e-6));
+        let mut v = [0.0f32; SEATS];
+        for s in 0..SEATS {
+            let (wt, gt) = (w[s] - 0.25, d[s] - centre);
+            self.greedy.stats.leaf_n += 1.0;
+            self.greedy.stats.leaf_w2 += f64::from(wt * wt);
+            self.greedy.stats.leaf_g2 += f64::from(gt * gt);
+            v[s] = a * wt / ws + (1.0 - a) * gt / gs;
+        }
+        v
+    }
+
     fn realised(&self, pos: &Position) -> [f32; SEATS] {
         let vp = pos.vp();
         let mut g = [0.0f32; SEATS];
@@ -295,9 +346,16 @@ impl GreedyLeaf {
 
 impl crate::eval::Evaluator for GreedyLeaf {
     fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<crate::eval::Evaluation, String> {
-        let logits = match self.policy.as_mut() {
-            Some(p) => p.policy(pos, choice, candidates, key)?,
-            None => vec![0.0; candidates.len()],
+        let hybrid = self.greedy.spec.win_weight > 0.0;
+        let actor = usize::from(choice.actor.0) % SEATS;
+        let (logits, win) = match self.policy.as_mut() {
+            Some(p) if hybrid => {
+                // One forward pass of the seat's net gives the priors and the win head.
+                let e = p.evaluate(pos, choice, candidates, key)?;
+                (e.logits, Some(crate::value::to_absolute(&e.value, actor)))
+            }
+            Some(p) => (p.policy(pos, choice, candidates, key)?, None),
+            None => (vec![0.0; candidates.len()], None),
         };
         let mut gains = self.realised(pos);
         if pos.round() <= self.root_round
@@ -307,8 +365,8 @@ impl crate::eval::Evaluator for GreedyLeaf {
                 gains[s] += rest[s];
             }
         }
-        let abs = self.greedy.differential(&gains);
-        Ok(crate::eval::Evaluation { logits, value: crate::value::to_relative(&abs, usize::from(choice.actor.0) % SEATS) })
+        let abs = self.mix(&gains, win.as_ref());
+        Ok(crate::eval::Evaluation { logits, value: crate::value::to_relative(&abs, actor) })
     }
 
     fn begin_search(&mut self, root: &Position) {
@@ -321,7 +379,9 @@ impl crate::eval::Evaluator for GreedyLeaf {
         if let Some(w) = pos.outcome().winner.filter(|w| *w < SEATS) {
             gains[w] += self.greedy.spec.end_bonus;
         }
-        Some(self.greedy.differential(&gains))
+        let win = self.greedy.spec.win_weight > 0.0;
+        let outcome = crate::value::outcome_value(&pos.outcome());
+        Some(self.mix(&gains, win.then_some(&outcome)))
     }
 
     fn policy(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<Vec<f32>, String> {

@@ -108,6 +108,10 @@ fn main() {
                                 m.insert("vp".into(), json!(vp));
                                 m.insert("support_vp".into(), json!(g.support_vp));
                                 let gr: Vec<Value> = g.seats.iter().map(|s| s.greedy.map_or(Value::Null, |x| json!([x.decisions, x.afterstates, x.terminal, x.failed, x.secs, x.diag_n, x.diag_rule, x.diag_search, x.diag_rule_search]))).collect();
+                                let lf: Vec<Value> = g.seats.iter().map(|s| s.leaf.map_or(Value::Null, |x| json!([x.leaf_n, x.leaf_w2, x.leaf_g2]))).collect();
+                                if lf.iter().any(|v| !v.is_null()) {
+                                    m.insert("leaf".into(), json!(lf));
+                                }
                                 if gr.iter().any(|v| !v.is_null()) {
                                     m.insert("greedy".into(), json!(gr));
                                 }

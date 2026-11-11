@@ -26,6 +26,7 @@
 //! | `winnet`, `winw` | hook of the later hybrid: a win net and its weight in gain points | off |
 //! | `leaf` | `greedy` (stage 2): the major questions are searched round-deep (`mode=round`) with the greedy net as the leaf value (gain differential), from round `from`; needs `greedy=`; priors from `net=` or uniform | off |
 //! | `endbonus` | gain points added to the winner of a game that ends inside the searched round | `2` |
+//! | `crit` extra values `sum` (mine - sum of rivals) and `soft` (softmax share, temperature `ctemp`); `winw` > 0 with `leaf=greedy` mixes the seat's own net's win head into the leaf: `winw*(p-1/4)/wscale + (1-winw)*score/gscale` (defaults wscale 0.26, gscale by criterion: mean 0.61, max 0.79, sum 1.8, soft 0.11, totmax 2.75) | off |
 //! | `diag` | `1`: at every greedy decision also ask the rule bot and this seat's search; count the agreements (slow) | `0` |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
@@ -151,7 +152,7 @@ impl SeatSpec {
         let mut cfg = Config { gumbel_scale: 0.0, ..Config::default() };
         let mut eval = None;
         let mut peek = false;
-        let (mut diag, mut gleaf, mut endb) = (false, false, 2.0f32);
+        let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
             let (k, v) = part.split_once('=').ok_or_else(|| format!("seat {text}: {part} is not KEY=VALUE"))?;
@@ -194,6 +195,9 @@ impl SeatSpec {
                         "mean" => crate::greedy::Criterion::Mean,
                         "max" => crate::greedy::Criterion::Max,
                         "own" => crate::greedy::Criterion::Own,
+                        "sum" => crate::greedy::Criterion::Sum,
+                        "soft" => crate::greedy::Criterion::Soft,
+                        "totmax" => crate::greedy::Criterion::TotMax,
                         _ => return Err(format!("seat {text}: crit={v}: want mean, max or own")),
                     }
                 }
@@ -202,6 +206,9 @@ impl SeatSpec {
                 "dice" => dice = v.parse().map_err(|e| bad(&e))?,
                 "winnet" => winnet = Some(nets.get(v)?),
                 "diag" => diag = v == "1",
+                "ctemp" => ctemp = v.parse().map_err(|e| bad(&e))?,
+                "wscale" => wscale = v.parse().map_err(|e| bad(&e))?,
+                "gscale" => gscale = v.parse().map_err(|e| bad(&e))?,
                 "endbonus" => endb = v.parse().map_err(|e| bad(&e))?,
                 "winw" => winw = v.parse().map_err(|e| bad(&e))?,
                 "reuse" => cfg.reuse = v == "1",
@@ -226,7 +233,18 @@ impl SeatSpec {
                 }
             }
         }
-        let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb });
+        // The typical spread of the gain score per criterion (measured on the hybrid's leaves, docs/MCTS_GREEDY_VALUE.md), unless `gscale=` is given.
+        if gscale <= 0.0 {
+            gscale = match crit {
+                crate::greedy::Criterion::Mean => 0.61,
+                crate::greedy::Criterion::Max => 0.79,
+                crate::greedy::Criterion::Own => 0.5,
+                crate::greedy::Criterion::Sum => 1.8,
+                crate::greedy::Criterion::Soft => 0.11,
+                crate::greedy::Criterion::TotMax => 2.75,
+            };
+        }
+        let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale });
         Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, greedy })))
     }
 
@@ -245,6 +263,8 @@ pub struct SeatReport {
     pub error_samples: Vec<String>,
     /// The greedy chooser's counters (seats with `greedy=`).
     pub greedy: Option<crate::greedy::GreedyStats>,
+    /// The stage 2 leaf's counters (`gleaf`).
+    pub leaf: Option<crate::greedy::GreedyStats>,
 }
 
 /// A game with seat specs.
@@ -329,6 +349,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
             r.stats = a.stats;
             r.error_samples = std::mem::take(&mut a.error_samples);
             r.greedy = a.greedy.as_ref().map(|g| g.stats);
+            r.leaf = a.gleaf.as_ref().map(|g| g.greedy.stats);
         }
         if let Some(rec) = a.recorder.take() {
             recorders.push((seat, rec));
