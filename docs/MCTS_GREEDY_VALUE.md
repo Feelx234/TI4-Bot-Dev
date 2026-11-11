@@ -78,3 +78,35 @@ afterstate (one more forward pass). Default weight 0 = off; it is a hook only (u
 afterstate encoding, weighted by the round (the end-of-round gain is the dense signal early, the win head the long-term one), possibly learned.
 
 ## 2. Data
+
+Generator `mcts_greedy_data` (4 rule bots v7, epsilon 0, 0.08, 0.2 by seed, one pass, no replay): the existing shards hold only net-seat full-search records, not the played answers, so round-end labels would need full-search replays (24+ core-h). New labels cost 1.6 s per game.
+
+* Train: 2,400 games (seeds 8,000,000+), 1,747,996 positions (about 730 per game), knob `no_support_trade` on. Held: 200 games (9,000,000+), 147,821 positions. Class counts of the train set per round bucket (round 1, 2, 3+; classes 0, 1, 2, 3, 4, 5+): r1 [706326, 112554, 5074, 233, 81, 0]; r2 [506541, 344373, 98489, 16449, 2355, 321]; r3+ [1762735, 2084302, 1088375, 233313, 27946, 2517]. Held share of seat-positions: 42.6 / 36.5 / 17.2 / 3.2 / 0.43 / 0.07 %. Top class 0.07 %, so its value (5.5) hardly matters.
+* Support exchange (2.3): 200 games with trades allowed: 899 trade questions naming a Support, all moved; 2,284 seat-rounds (about a third) had Support points in the window. Round 3+ classes raw [120361, 144663, 84849, 23585, 3393, 577] vs after subtracting [125619, 154945, 79753, 15341, 1560, 210]; r2 raw [31955, 30269, 13430, 3498, 1128, 100] vs [40424, 30168, 7491, 2146, 133, 18]; r1 raw [52817, 14624, 1661, 70, 0, 0] vs [59369, 9348, 455, 0, 0, 0]. Not rare: the knob (0 exchanges in 2,400 games) and the subtraction both apply.
+
+## 3. Net g1 (held-out, 147,821 positions of 200 unseen games)
+
+Trunk of scratch-v3 + gain head, 2 epochs, 4 threads (about 12 min per epoch). Log loss 0.840 (class prior 1.173), Brier 0.474, accuracy 64.2 %, corr(expected, actual) 0.665; mean predicted 0.828 vs actual 0.827, decile calibration within about 0.03. By round (log loss, prior): r1 0.389 (0.887), r2 0.791 (1.044), r3+ 0.921 (1.242). Rust vs PyTorch parity 6.7e-6 (smoke net, same code; test `parity.rs` compares `out_gain`). Not done: the scalar-regression target ablation; the afterstate-only training variant (afterstates are decision positions, see 1.3).
+
+## 4. Benches (240 seeds 1,000,000-1,000,239, tested seat against 3 rule bots v7, knob off so they compare with the older rows)
+
+| row | win share (Wilson) | VP | s/game |
+|---|---|---:|---:|
+| rule bot | 32.9 % (27.3-39.1) | 7.55 | 1.2 |
+| rule bot, knob on | 26.2 % (21.1-32.2) | 7.40 | 1.3 |
+| 1-ply greedy from round 2 (crit mean) | 14.2 % (10.3-19.1) | 6.74 | 2.4 |
+| 1-ply from round 2, crit max / own | 13.8 % / 13.3 % | 6.82 / 6.85 | 2.6 / 2.7 |
+| 1-ply greedy from round 3 | 24.6 % (19.6-30.4) | 7.28 | 2.1 |
+| stage 2 (leaf=greedy, scratch-v3 priors, 64/16) from round 3 | 58.8 % (52.4-64.8) | 8.89 | 8.3 |
+| net-d1 64/16 (960 games) | 67.2 % | 9.14 | 3.0 |
+| scratch-v3 64/16 (960 games) | 71.8 % | 9.30 | 7.7 |
+
+Paired on the same 240 seeds: stage 2 (round 3) against scratch-v3 -11.7 +- 4.4 points, VP -0.35 +- 0.13, P(improve) 43.8 % [39.2, 48.3]; against net-d1 -8.3 +- 4.3, VP -0.20 +- 0.14, P(improve) 47.5 %; against 1-ply greedy round 3 +34.2 +- 4.2, VP +1.61, P(improve) 71.5 %. VP difference without Support points can only be computed for rows that carry `support_vp` (the new rows); for the stage 2 row against 1-ply it is +1.24 +- 0.16.
+
+Diag (1-ply from round 3, 24 games, 2,663 decisions): picks agree with the rule bot 36.2 % and with the 64/16 search 41.1 % (rule and search agree 40.8 % with each other).
+
+## 5. What did not work, open points
+
+* The 1-ply greedy bot loses to the rule bot at every start round (earlier start = worse), whatever the criterion. Hypotheses (untested): the one-round horizon undervalues investments; single-playout labels trained on rule-bot play only; counterfactual afterstates are off the training distribution.
+* Stage 2 (greedy net as leaf of the round-deep search) is far better than 1-ply but below scratch-v3 and net-d1 at 64/16 (not significant against net-d1). No 960-game bench was run: no candidate is competitive. The from-round-2 stage 2 row (`l2-240`) was still running at the time of writing.
+* Next steps: forkeval-style counterfactual labels (K forks of all afterstates of one decision), a second data round from the greedy/stage 2 bot's own games, the hybrid with the win net (hook only), `combat=markov`.
