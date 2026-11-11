@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ti4_engine_core::choice::Choice;
-use ti4_mcts_features::encode::{self, Encoded, Encoder, FA, FG, FO, FP, FS, MAX_OBJ, MAX_SYS};
+use ti4_mcts_features::encode::{self, Encoded, Encoder, Layout, MAX_OBJ, MAX_SYS};
 use ti4_mcts_features::npy;
 use ti4_mcts_net::{Net, Scratch};
 use ti4_engine_search::agent::{RuleBotAgent, SeatAgent};
@@ -233,7 +233,8 @@ pub struct NetEvaluator {
 impl NetEvaluator {
     #[must_use]
     pub fn new(net: Arc<Net>) -> Self {
-        Self { net, enc: Encoder::default(), buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
+        let enc = Encoder::with_version(net.dims.feature_version);
+        Self { net, enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
     }
 
     /// Load a `.t4w` file and check that it fits this build's features.
@@ -242,7 +243,7 @@ impl NetEvaluator {
     /// Weights that do not load, or feature widths that are not this build's.
     pub fn load(path: &Path) -> Result<Net, String> {
         let net = Net::load(path)?;
-        if !net.fits(FS, FP, FO, FG, FA, MAX_SYS, MAX_OBJ, SEATS) {
+        if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
             return Err(format!("{}: the net's feature widths {:?} are not this build's", path.display(), net.dims));
         }
         Ok(net)

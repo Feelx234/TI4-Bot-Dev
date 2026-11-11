@@ -84,7 +84,14 @@ def read_weights(path: str | Path) -> tuple[dict, dict[str, np.ndarray]]:
 def load_net(path: str | Path, schema: Schema) -> Net:
     header, weights = read_weights(path)
     net = Net(schema, Config.from_dict(header["config"]))
-    net.load_state_dict({k: torch.from_numpy(np.array(v)) for k, v in weights.items()})
+    state = {k: torch.from_numpy(np.array(v)) for k, v in weights.items()}
+    old = header.get("dims", {})
+    if old.get("fs") is not None and int(old["fs"]) != schema.fs:
+        # A net of another feature version on a newer schema (version 2 -> 3): zero input columns for the new features.
+        from . import v3
+
+        state = v3.expand_state(state, Schema.from_dict({**schema.to_dict(), **{k: old[k] for k in ("feature_version", "fs", "fp", "fo", "fg", "fa")}}), schema)
+    net.load_state_dict(state)
     return net.eval()
 
 

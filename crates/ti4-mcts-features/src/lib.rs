@@ -14,3 +14,4 @@ pub mod kind;
 pub mod npy;
 pub mod schema;
 pub mod shard;
+pub mod v3;

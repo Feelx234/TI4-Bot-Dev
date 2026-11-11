@@ -29,6 +29,7 @@ def main() -> None:
     ap.add_argument("--nets", nargs="+", required=True)
     ap.add_argument("--selfplay", nargs="+", required=True, help="self-play shard directories (each one shard)")
     ap.add_argument("--imitation", nargs="*", default=[])
+    ap.add_argument("--held-imitation", nargs="*", default=None, help="explicit held-out imitation shards (instead of the every-20th split of --imitation)")
     ap.add_argument("--im-held-shards", type=int, default=2)
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--out", required=True)
@@ -36,8 +37,8 @@ def main() -> None:
     torch.set_num_threads(a.threads)
     sp = [load_sp(Path(p), 40.0) for p in a.selfplay]
     im = []
-    if a.imitation:
-        _, held = split_shards(find_shards(a.imitation))
+    if a.imitation or a.held_imitation:
+        held = find_shards(a.held_imitation) if a.held_imitation else split_shards(find_shards(a.imitation))[1]
         for p in held[: a.im_held_shards]:
             s = Shard(p)
             im.append((s, np.arange(len(s))))

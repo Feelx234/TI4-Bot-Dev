@@ -132,7 +132,8 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
                      imit_frac: float = 0.25, lr: float = 3e-4, batch: int = 256, pool: int = 8, value_per_game: float = 40.0,
                      imit_value_per_game: float = 10.0, weight_decay: float = 1e-4, seed: int = 0, max_minutes: float | None = None,
                      im_held_records: int = 3000, log=print, imit_search_frac: float | None = None, imit_keep_frac: float | None = None,
-                     keep_kinds: tuple[str, ...] = KEEP_KINDS, im_held_shards: int = 1) -> dict:
+                     keep_kinds: tuple[str, ...] = KEEP_KINDS, im_held_shards: int = 1, held_selfplay: list[str] | None = None,
+                     held_imitation: list[str] | None = None) -> dict:
     """`imit_search_frac` / `imit_keep_frac` (both `None`: the single `imit_frac` over all kinds): the imitation shares of the samples by kind,
     see the module doc. `im_held_shards` imitation held-out shards are scored whole when `im_held_records` is 0 (else that many records of
     the first)."""
@@ -149,10 +150,15 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
     if not newest:
         raise FileNotFoundError(f"no self-play shard in the newest generation {gen_dirs[-1] if gen_dirs else None}")
     held_sp_paths = [newest[-1]] if len(newest) > 1 else []
+    if held_selfplay:
+        # Explicit held-out self-play shards (not among the training shards): the games the distilled net was scored on.
+        held_sp_paths = find_shards(held_selfplay)
     train_sp = [p for g in gens for p in g if p not in held_sp_paths]
     im_train, im_held = ([], [])
     if imitation:
         im_train, im_held = split_shards(find_shards(imitation))
+        if held_imitation:
+            im_train, im_held = find_shards(imitation), find_shards(held_imitation)
         if not any_imit:
             im_train = []
     held_sp = [load_sp(p, value_per_game) for p in held_sp_paths]
@@ -257,6 +263,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--imit-search-frac", type=float, default=None, help="imitation share of the search-decided kinds (with --imit-keep-frac: replaces --imit-frac)")
     ap.add_argument("--imit-keep-frac", type=float, default=None, help="imitation share of the --keep-kinds")
     ap.add_argument("--keep-kinds", default=",".join(KEEP_KINDS))
+    ap.add_argument("--held-selfplay", nargs="*", default=None, help="explicit held-out self-play shards (directories of shards)")
+    ap.add_argument("--held-imitation", nargs="*", default=None, help="explicit held-out imitation shards; --imitation is then all training")
     ap.add_argument("--im-held-records", type=int, default=3000, help="0: score the first --im-held-shards imitation held-out shards whole")
     ap.add_argument("--im-held-shards", type=int, default=1)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -271,7 +279,7 @@ def main(argv: list[str] | None = None) -> None:
     train_generation(args.init, args.selfplay, args.imitation, Path(args.out), samples=args.samples, ratio=args.ratio, imit_frac=args.imit_frac, lr=args.lr,
                      batch=args.batch, pool=args.pool, value_per_game=args.value_per_game, seed=args.seed, max_minutes=args.max_minutes,
                      imit_search_frac=args.imit_search_frac, imit_keep_frac=args.imit_keep_frac, keep_kinds=tuple(k for k in args.keep_kinds.split(",") if k),
-                     im_held_records=args.im_held_records, im_held_shards=args.im_held_shards)
+                     im_held_records=args.im_held_records, im_held_shards=args.im_held_shards, held_selfplay=args.held_selfplay, held_imitation=args.held_imitation)
 
 
 if __name__ == "__main__":

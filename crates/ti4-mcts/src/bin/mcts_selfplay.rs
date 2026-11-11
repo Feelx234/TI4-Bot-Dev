@@ -3,6 +3,7 @@
 //! ```text
 //! mcts_selfplay --net W.t4w --gen K --games N --first SEED --out DIR [--workers 4] [--sims 32/8] [--full 0.25] [--gumbel 1]
 //!               [--mix 0.2] [--lambda 0.95] [--per-shard 20] [--max-rounds 12] [--max-secs S] [--seed X]
+//!               [--m 8] [--mode round] [--rule3 0.5]  (--rule3: share of tables with one net seat against three rule bots)
 //!               [--league A.t4w,B.t4w,...] [--league-frac 0.3] [--bot-version N]
 //! ```
 //!
@@ -70,6 +71,15 @@ fn some_seats(seed: u64, salt: u64) -> Vec<u8> {
     out
 }
 
+/// Rule3 tables (lane distill-1): a share `share` of the tables has ONE net seat (drawn by the seed, recorded) against three rule bots.
+fn rule3_seats(seed: u64, share: f64) -> Vec<u8> {
+    if share <= 0.0 || unit(seed ^ 0x7233_7233) >= share {
+        return Vec::new();
+    }
+    let learner = (mix(seed ^ 0x6c72) % 4) as u8;
+    (0..4u8).filter(|s| *s != learner).collect()
+}
+
 /// The league seats of the table of `seed` (seat, index into the league) when it has no rule bot: a share `frac` of all tables.
 fn league_seats(seed: u64, mix_share: f64, frac: f64, league: usize) -> Vec<(u8, usize)> {
     if league == 0 || frac <= 0.0 || unit(seed ^ 0x6c65_6167) * (1.0 - mix_share).max(1e-9) >= frac {
@@ -113,6 +123,7 @@ struct Opts {
     league_frac: f64,
     generation: u32,
     mix: f64,
+    rule3: f64,
     lambda: f32,
     per_shard: u64,
     limits: Limits,
@@ -143,7 +154,10 @@ fn worker(id: usize, o: &Opts, next: &AtomicU64, end: u64, out: &Path, tot: &Mut
         if seed >= end {
             break;
         }
-        let rules = rule_seats(seed, o.mix);
+        let mut rules = rule3_seats(seed, o.rule3);
+        if rules.is_empty() {
+            rules = rule_seats(seed, o.mix);
+        }
         let league = if rules.is_empty() { league_seats(seed, o.mix, o.league_frac, o.league.len()) } else { Vec::new() };
         let specs: Vec<SeatSpec> = (0..4u8)
             .map(|s| {
@@ -267,6 +281,8 @@ fn main() {
         sims_full: sf.parse().unwrap_or(32),
         sims_fast: ss.parse().unwrap_or(8),
         full_fraction: num("--full", 0.25),
+        max_considered: num("--m", 8.0) as usize,
+        round: if get("--mode").as_deref() == Some("round") { Some(ti4_mcts::round::RoundCfg::default()) } else { None },
         gumbel_scale: num("--gumbel", 1.0) as f32,
         seed: num("--seed", f64::from(0x6d63_7473u32)) as u64,
         ..Config::default()
@@ -283,6 +299,7 @@ fn main() {
         league_frac: num("--league-frac", 0.0),
         generation: num("--gen", 0.0) as u32,
         mix: num("--mix", 0.2),
+        rule3: num("--rule3", 0.0),
         lambda: num("--lambda", 0.95) as f32,
         per_shard: num("--per-shard", 20.0).max(1.0) as u64,
         limits: Limits { max_steps: 20_000, max_rounds: num("--max-rounds", 12.0) as u32 },

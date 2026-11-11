@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: The feature version this trainer understands (`encode::FEATURE_VERSION` on the Rust side).
-FEATURE_VERSION = 2
+FEATURE_VERSION = 3
 #: Older versions it still loads (the widths come from the schema; version 1 lacks the Xxcha kinds and the planet / agent option columns).
-READABLE_VERSIONS = (1, 2)
+READABLE_VERSIONS = (1, 2, 3)
 
 
 @dataclass(frozen=True)

@@ -17,6 +17,12 @@ use ti4_mcts_features::shard::{Meta, Record, ShardWriter};
 use crate::search::SearchResult;
 use crate::value::{SEATS, Value};
 
+/// The feature version the recorders write: `MCTS_RECORD_FEATURES` (2 or 3), default the latest ([`encode::FEATURE_VERSION`]).
+#[must_use]
+pub fn features_version_from_env() -> u32 {
+    std::env::var("MCTS_RECORD_FEATURES").ok().and_then(|v| v.parse().ok()).filter(|v| encode::Layout::of(*v).is_some()).unwrap_or(encode::FEATURE_VERSION)
+}
+
 /// One search of the seat.
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -41,12 +47,19 @@ pub struct Recorder {
     /// Column names (taken once, for `schema.json`).
     pub names: Option<[Vec<String>; 5]>,
     enc: Encoder,
+    version: u32,
 }
 
 impl Recorder {
     #[must_use]
     pub fn new(game: u64, seed: u64, net: u32) -> Self {
-        Self { game, seed, net, samples: Vec::new(), record_fast: false, names: None, enc: Encoder::default() }
+        Self::with_version(game, seed, net, features_version_from_env())
+    }
+
+    /// A recorder that writes the records of a feature version (2 or 3).
+    #[must_use]
+    pub fn with_version(game: u64, seed: u64, net: u32, version: u32) -> Self {
+        Self { game, seed, net, samples: Vec::new(), record_fast: false, names: None, enc: Encoder::with_version(version), version }
     }
 
     /// Note a search of the question `choice` at the real position `pos`.
@@ -59,7 +72,7 @@ impl Recorder {
         {
             let mut enc = self.enc.encode(&seen, choice);
             if self.names.is_none() {
-                self.names = Some(encode::column_names(&seen, choice));
+                self.names = Some(encode::column_names_v(&seen, choice, self.version));
             }
             let mut pi = vec![0.0; enc.k()];
             for (c, p) in r.cands.iter().zip(&r.policy) {

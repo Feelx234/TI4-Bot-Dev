@@ -52,7 +52,7 @@ fn the_tiny_fixture_matches() {
 #[test]
 fn the_pool_fixtures_match() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for (name, pool) in [("tiny-attn", Pool::Attn), ("tiny-mean-edge", Pool::Mean), ("tiny-v2-attn", Pool::Attn), ("tiny-v2-mean", Pool::Mean)] {
+    for (name, pool) in [("tiny-attn", Pool::Attn), ("tiny-mean-edge", Pool::Mean), ("tiny-v2-attn", Pool::Attn), ("tiny-v2-mean", Pool::Mean), ("tiny-v3-attn", Pool::Attn), ("tiny-v3-mean", Pool::Mean)] {
         let dir = root.join(name);
         assert_eq!(Net::load(&dir.join("weights.t4w")).expect("loads").cfg.pool, pool, "{name}");
         let (n, worst) = check(&dir);
