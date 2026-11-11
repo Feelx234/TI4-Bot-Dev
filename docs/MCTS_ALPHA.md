@@ -81,3 +81,14 @@ no Thunder's Edge, RULES_VERSION 36 (the only version the server plays).
 * Whether to raise strong above 256 sims (it costs 75 ms; 1024/256 was a further +0.4 points of win share in the scaling data).
 * Making a restarted server keep MCTS seats (needs the table's start stored or rebuilt from the lobby record).
 * Offering MCTS in default lobbies (the host must pick map, cards and four factions now).
+
+## Deploy status (2026-11-11)
+
+`deploy/public/deploy.sh --ref core-mcts-alpha-1` built cleanly (web + wasm, production graph check, output probes pass) and then
+**stopped at its recovery pre-flight; nothing was installed or restarted**. Pre-flight: 10 recovered, 17 refused cleanly (old saves),
+1 failed: `game_1eb08ff518f952d97e885aeba2361a09` (`script wanted "tactic_tokens"`). The currently live release fails the same game at
+its own last start (journal 2026-11-07 12:03: "recovered 10; 1 failed; 17 refused"), so it is not caused by this change; its files are
+kept. Finishing the deploy needs `--allow-failed game_1eb08ff518f952d97e885aeba2361a09` (the script's own mechanism), which the
+sandbox did not allow without the user's explicit word:
+`deploy/public/deploy.sh --ref core-mcts-alpha-1 --allow-failed game_1eb08ff518f952d97e885aeba2361a09`.
+Rollback after a deploy: `deploy/public/deploy.sh rollback` (previous = `20261106T055127Z-be97102e`).
