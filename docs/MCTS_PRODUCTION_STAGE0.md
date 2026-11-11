@@ -154,5 +154,81 @@ cores) and the oracle data has to exist first to calibrate it.
 
 ## 7. Results
 
-PENDING: the pipeline (`/root/deploytmp/production-stage0/pipeline.sh`, log `pipeline.log`) is running. A and B (stage A), C and D
-(stage 2) and the training windows (stage T) are filled in when it finishes.
+Pipeline finished 2026-11-10 17:44 (Berlin, T stage end 2026-11-11); A took 23:18-02:06, benches 02:06-02:43.
+
+### A. Headroom oracle (48 windows, 48 games, K=16, 8.1 bundles per window, cross-fit odd/even salts)
+
+| measure | value |
+|---|---|
+| mean paired VP gain of the oracle's pick over the rule bundle (cross-fit) | **-0.116 VP** (SE 0.071, 95 % boot [-0.258, +0.022]) |
+| better / tie / worse (+-0.05 VP) | 16.7 % / 37.5 % / 45.8 % |
+| P(improve) | **35.4 %** [25.0, 45.8] |
+| win-share gain (cross-fit, tie +-0.01) | -0.031 (SE 0.019); better/tie/worse 14.6 / 45.8 / 39.6 %; P(improve) 37.5 % |
+| in-sample best minus rule (winner's curse included) | +0.267 VP |
+| pre-registered verdict (>= 0.15 VP and P >= 0.55 and lower bound > 0) | **none seen** |
+
+The in-sample +0.27 VP is selection noise: on held-out salts the picked bundle is worse than the rule bot's own build. With K=16 and 8
+bundles, the differences between bundles (typically 0.1-0.3 VP) are inside the playout noise. Every alternative bundle type is on
+average WORSE than the rule bundle (all salts, VP minus rule): capital -0.08 (41 % better / 39 % worse), max-units -0.14, more -0.14,
+max-spend -0.15, cheaper -0.28, save -0.29, mid-ships -0.31, all-ground -0.32, fighters -0.33. So the rule bot's production is already
+a good local optimum against these alternatives; the only type with no real loss is "more capital".
+
+By faction (cross-fit gain, P(improve), 12 windows each): Sol -0.05 / 45.8 %, Letnev -0.09 / 41.7 %, Xxcha -0.15 / 33.3 %, Jol-Nar -0.17 / 20.8 %.
+By round (8 windows each): R1 -0.41, R2 -0.41, R3 -0.20, R4 +0.22, R5 -0.07, R6 +0.17 (n too small to read; the late rounds are the
+only ones with a positive sign).
+Training windows (149 games, 296 windows, 2,351 bundles, K=8, exploration on): cross-fit gain -0.068 VP, P(improve) 40.9 %, the same picture.
+
+### B. Value probe (48 windows, same bundles)
+
+| value head | mean Spearman vs playout VP | top pick = oracle best (or tie) | chance | rule bundle | regret | pick minus rule bundle (all salts) |
+|---|---|---|---|---|---|---|
+| net-d1 | +0.078 | 29.2 % | 26.7 % | 41.7 % | 0.453 VP | -0.186 VP [-0.335, -0.044], P(improve) 41.7 % [32.3, 51.0] |
+| start net (loop3-mean) | +0.007 | 27.1 % | 26.7 % | 41.7 % | 0.471 VP | -0.204 VP [-0.336, -0.083], P(improve) 40.6 % [30.2, 51.0] |
+
+The existing value heads do not rank production bundles: correlation about 0, top pick at chance level, and picking by the value head is
+significantly worse than the rule bot's own bundle. (The value heads were never trained on afterstates that differ only in the purchase;
+this is the case the production fine-tune of section 6 is for.) The yardstick "usable as is" (+0.10 VP, P >= 0.52) is not met.
+
+### C. Rule-bot knobs (384 paired games, net-d1 64/16 seat 0 vs three rule bots v7, same seeds; base win 22.9 % [19.0, 27.4])
+
+| variant | win | d win share (SE, MDE80) | paired dVP (SE) | 90 % lower | better/tie/worse | P(improve) |
+|---|---|---|---|---|---|---|
+| `prod_tg_pay` | 24.0 % | +1.0 (2.0, 5.7) | -0.005 (0.098) | -0.167 | 31.8/37.5/30.7 | 50.5 [46.6, 54.4] |
+| `prod_ground_cap=8` | 23.4 % | +0.5 (1.4, 4.0) | +0.104 (0.070) | -0.011 | 14.8/72.9/12.2 | 51.3 [48.8, 53.9] |
+| `prod_slot_fill` | 23.2 % | +0.3 (0.7, 1.9) | +0.042 (0.028) | -0.004 | 3.1/94.8/2.1 | 50.5 [49.3, 51.7] |
+| all three | 23.2 % | +0.3 (2.0, 5.6) | +0.029 (0.102) | -0.140 | 34.4/34.6/31.0 | 51.7 [47.8, 55.7] |
+
+By the pre-registered rule (dVP > 0 and win-share change >= 0): `prod_ground_cap` and `prod_slot_fill` are adoption candidates (small,
+not strong: lower 90 % bounds just below 0); `prod_tg_pay` is neutral (dVP -0.005); the combination adds nothing. All are far below the
+MDE, so they are "positive-estimate, cheap" changes only, not proven ones. They are consistent with section A: production tweaks move
+the result very little.
+
+### D. Dock-activation leak (same bench)
+
+`prod_dock_activation`: win 28.1 % [23.9, 32.8] vs 22.9 %, **d win share +5.2 +- 2.5 (MDE80 6.9)**, paired dVP **+0.271 +- 0.131**
+(90 % lower bound +0.056), better/tie/worse 37.0/29.4/33.6 %, P(improve) 51.7 % [47.7, 55.9]. This is the only knob with a lower bound
+above 0 (strong by the pre-registered definition) and the largest effect of the stage: +5 points of win share, about 2 SE. The windows
+per net-seat game rise from 4.5 to 8.1 (12 tables). The leak the production report named, "too few windows per seat-round", is real and
+is worth more than any bundle choice inside a window. (One bench, 384 games: confirm with a second seed block before shipping.)
+
+### E. Exploration tags and window counts
+
+* Flags off: identical `vp`/`z` to the recorded results (12 of 12 tables); `--prod-log` alone also 12 of 12; `--prod-explore 0.5 --prod-k 6`
+  changes play (1 of 12 identical), 54 windows logged, 20 explored. Windows per net-seat game: 4.5 (12 tables), 3.9 (100 scanned games).
+* Stage T used `--prod-explore 0.3 --prod-k 8`: 149 games, 296 windows, 2,351 bundles with 8 outcomes each, 197 afterstate shards in
+  `oracle/{eval,train}/shards`, state references (seed, decision index, bundle) in every line.
+
+### Decision
+
+The user decided that the afterstate value-head chooser is built regardless, so this is a yardstick, not a gate:
+
+* **Headroom inside a window is not visible with this oracle**: the cross-fit gain is -0.12 VP (P(improve) 35 %), and every alternative
+  bundle type is worse on average than the rule bundle. Where the chooser can win is at the margin (capital in late rounds, +0.2 VP in R4
+  and R6, n = 8 each) and in faction cases the rule bot plays badly, which this 48-window sample is too small to show. Expect the chooser's
+  gain per window to be small (<= 0.1 VP), and judge it only on the held-out windows with all 16 salts, never the in-sample best.
+* **The off-the-shelf value head must not choose** (Spearman ~0, regret 0.45 VP, significantly below the rule bundle). The production
+  fine-tune (section 6, 296 training windows now available, more can be generated) is the only route; the chooser should default to the
+  rule bundle and deviate only when the fine-tuned value gap exceeds a margin.
+* **Do first (cheap, positive)**: dock activation (+0.27 VP, +5.2 points), then `prod_ground_cap` and `prod_slot_fill`. These are bigger
+  than anything seen inside windows. The chooser would then also see the new windows (8 per game instead of 4.5), which raises its value.
+* The chooser build has not been started (per instruction).
