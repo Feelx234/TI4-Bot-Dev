@@ -51,6 +51,11 @@ pub struct GreedySpec {
     pub seed: u64,
     /// Diagnostics: at every greedy decision also ask the rule bot and the seat's own search (slow; counts the agreements).
     pub diag: bool,
+    /// `leaf=greedy`: the major questions are searched with the greedy net as the leaf value (the round-deep search), see [`GreedyLeaf`]; the
+    /// 1-ply chooser answers only the rest (the single steps of a movement).
+    pub leaf_search: bool,
+    /// Value added to the winner of a game that ends inside the search's round (the realised gain does not see the win).
+    pub end_bonus: f32,
 }
 
 impl std::fmt::Debug for GreedySpec {
@@ -107,7 +112,7 @@ impl Greedy {
 
     /// The net's expected further gain per absolute seat at the tree question `choice` of `pos` (and the win probability of the net if a
     /// win hook is set).
-    fn evaluate(&mut self, pos: &Position, choice: &Choice) -> Option<([f32; SEATS], Option<[f32; SEATS]>)> {
+    pub(crate) fn evaluate(&mut self, pos: &Position, choice: &Choice) -> Option<([f32; SEATS], Option<[f32; SEATS]>)> {
         let seen = pos.seen()?;
         self.enc.encode_into(&seen, choice, &mut self.buf);
         let e = &mut self.buf;
@@ -243,5 +248,90 @@ impl Greedy {
         self.stats.decisions += 1;
         self.stats.secs += started.elapsed().as_secs_f64();
         best.map(|(c, _)| c)
+    }
+}
+
+impl Greedy {
+    /// The per-seat score vector (absolute seats) of a gain vector: each seat's own gain minus the mean (or max) of the other three; `own`: the gain.
+    #[must_use]
+    pub fn differential(&self, gains: &[f32; SEATS]) -> [f32; SEATS] {
+        let mut v = [0.0; SEATS];
+        for (s, x) in v.iter_mut().enumerate() {
+            *x = self.score(gains, s);
+        }
+        v
+    }
+}
+
+/// The greedy net as the leaf value of the Gumbel search (stage 2, `leaf=greedy`; use with `mode=round`, whose horizon is the end of the round).
+///
+/// Value of a position, absolute per seat: the gain differential (`Greedy::differential`) of `realised + remaining`, `realised = vp_now - vp_root`
+/// (the points the line already scored) and `remaining` the greedy net's expected gain from the position to the end of the root's round. At a
+/// position past the root's round (the horizon) and at a game end only `realised` counts (plus `end_bonus` to a winner). Priors: the policy
+/// head of the seat's own `net=` evaluator when it has one, else uniform logits (the greedy net's own policy head is a stale copy of the
+/// trunk's and is never used).
+pub struct GreedyLeaf {
+    pub greedy: Greedy,
+    pub policy: Option<Box<dyn crate::eval::Evaluator>>,
+    root_vp: Vec<i16>,
+    root_round: u32,
+}
+
+impl GreedyLeaf {
+    #[must_use]
+    pub fn new(spec: GreedySpec, policy: Option<Box<dyn crate::eval::Evaluator>>) -> Self {
+        Self { greedy: Greedy::new(spec), policy, root_vp: Vec::new(), root_round: 0 }
+    }
+
+    fn realised(&self, pos: &Position) -> [f32; SEATS] {
+        let vp = pos.vp();
+        let mut g = [0.0f32; SEATS];
+        for (s, x) in g.iter_mut().enumerate() {
+            *x = f32::from(vp.get(s).copied().unwrap_or(0) - self.root_vp.get(s).copied().unwrap_or(0));
+        }
+        g
+    }
+}
+
+impl crate::eval::Evaluator for GreedyLeaf {
+    fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<crate::eval::Evaluation, String> {
+        let logits = match self.policy.as_mut() {
+            Some(p) => p.policy(pos, choice, candidates, key)?,
+            None => vec![0.0; candidates.len()],
+        };
+        let mut gains = self.realised(pos);
+        if pos.round() <= self.root_round
+            && let Some((rest, _)) = self.greedy.evaluate(pos, choice)
+        {
+            for s in 0..SEATS {
+                gains[s] += rest[s];
+            }
+        }
+        let abs = self.greedy.differential(&gains);
+        Ok(crate::eval::Evaluation { logits, value: crate::value::to_relative(&abs, usize::from(choice.actor.0) % SEATS) })
+    }
+
+    fn begin_search(&mut self, root: &Position) {
+        self.root_vp = root.vp();
+        self.root_round = root.round();
+    }
+
+    fn terminal_value(&mut self, pos: &Position) -> Option<crate::value::Value> {
+        let mut gains = self.realised(pos);
+        if let Some(w) = pos.outcome().winner.filter(|w| *w < SEATS) {
+            gains[w] += self.greedy.spec.end_bonus;
+        }
+        Some(self.greedy.differential(&gains))
+    }
+
+    fn policy(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<Vec<f32>, String> {
+        match self.policy.as_mut() {
+            Some(p) => p.policy(pos, choice, candidates, key),
+            None => Ok(vec![0.0; candidates.len()]),
+        }
+    }
+
+    fn name(&self) -> String {
+        "greedy-leaf".to_owned()
     }
 }

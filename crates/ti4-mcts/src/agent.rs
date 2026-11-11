@@ -91,6 +91,8 @@ pub struct MctsAgent {
     pub recorder: Option<crate::selfplay::Recorder>,
     /// The greedy chooser (`greedy=PATH` of the seat spec, docs/MCTS_GREEDY_VALUE.md): from its round on it answers the tree questions.
     pub greedy: Option<crate::greedy::Greedy>,
+    /// `leaf=greedy`: the greedy net as the search's leaf value from round `from` on (the round-deep search of the major questions).
+    pub gleaf: Option<crate::greedy::GreedyLeaf>,
     /// The last search's result.
     pub last: Option<SearchResult>,
     /// The first failed expansions' messages (at most 4; diagnostics).
@@ -114,6 +116,7 @@ impl MctsAgent {
             records: Vec::new(),
             recorder: None,
             greedy: None,
+            gleaf: None,
             last: None,
             error_samples: Vec::new(),
             tree: None,
@@ -194,6 +197,14 @@ impl MctsAgent {
             self.clear_tree();
             None
         };
+        let use_g = round.is_some() && self.greedy.as_ref().is_some_and(|g| pos.round() >= g.spec.from_round);
+        if use_g && let Some(g) = self.gleaf.as_mut() {
+            g.begin_search(&root_pos);
+        }
+        let ev: &mut dyn Evaluator = match self.gleaf.as_mut() {
+            Some(g) if use_g => g,
+            _ => self.eval.as_mut(),
+        };
         let tree = match reused {
             Some(mut t) => {
                 stats.reused += 1;
@@ -204,10 +215,10 @@ impl MctsAgent {
             }
             None => {
                 let key = child_key(self.cfg.seed ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
-                new_root(root_pos, cands, lm, key, self.eval.as_mut(), &mut stats)?
+                new_root(root_pos, cands, lm, key, ev, &mut stats)?
             }
         };
-        let mut s = Searcher::new(&cfg, self.eval.as_mut(), tree);
+        let mut s = Searcher::new(&cfg, ev, tree);
         s.stats = stats;
         let result = s.run(budget, &mut rng, full)?;
         if let Some(e) = s.first_error.take()
@@ -245,7 +256,9 @@ impl SeatAgent for MctsAgent {
         }
         let actor = choice.actor.0;
         let lm = self.last_move.filter(|(s, _)| is_move(choice) && *s == actor);
-        if let Some(g) = self.greedy.as_mut() {
+        let leaf_search = self.gleaf.is_some() && tree_kind_of(choice).is_some_and(crate::round::is_major);
+        let skip_greedy = leaf_search && self.greedy.as_ref().is_some_and(|g| pos.round() >= g.spec.from_round);
+        if let Some(g) = self.greedy.as_mut().filter(|_| !skip_greedy) {
             if pos.round() >= g.spec.from_round {
                 if let Some(option) = g.choose(pos, choice, lm) {
                     self.counts.greedy += 1;

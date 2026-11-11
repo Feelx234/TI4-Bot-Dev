@@ -568,14 +568,14 @@ impl<'a> Searcher<'a> {
 
     fn policy_logits(&mut self, p: &Position, choice: &ti4_engine_core::choice::Choice, cands: &[usize], key: u64) -> Result<Vec<f32>, SearchError> {
         let t = Instant::now();
-        let e = self.eval.evaluate(p, choice, cands, key).map_err(SearchError::Failed);
+        let e = self.eval.policy(p, choice, cands, key).map_err(SearchError::Failed);
         self.stats.eval_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.stats.minor_evals += 1;
         let e = e?;
-        if e.logits.len() != cands.len() {
-            return Err(SearchError::Failed(format!("the evaluator gave {} logits for {} candidates", e.logits.len(), cands.len())));
+        if e.len() != cands.len() {
+            return Err(SearchError::Failed(format!("the evaluator gave {} logits for {} candidates", e.len(), cands.len())));
         }
-        Ok(e.logits)
+        Ok(e)
     }
 
     /// The evaluator's value (absolute) at a horizon position (a tree question).
@@ -615,7 +615,7 @@ impl<'a> Searcher<'a> {
                 Halted::End => {
                     line.terminal = true;
                     line.steps = u64::from(steps);
-                    return Ok((outcome_value(&p.outcome()), line));
+                    return Ok((self.eval.terminal_value(&p).unwrap_or_else(|| outcome_value(&p.outcome())), line));
                 }
                 Halted::Horizon { cands } => {
                     line.horizon = true;
@@ -648,7 +648,7 @@ impl<'a> Searcher<'a> {
         let decisions = pos.decisions();
         match halted {
             Halted::End => {
-                let v = outcome_value(&pos.outcome());
+                let v = self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome()));
                 self.stats.terminals += 1;
                 Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v) }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
             }

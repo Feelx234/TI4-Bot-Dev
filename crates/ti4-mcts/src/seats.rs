@@ -24,6 +24,8 @@
 //! | `maxc` | candidates evaluated at most (0: all) | `0` |
 //! | `dice` | samples of the dice before an afterstate | `1` |
 //! | `winnet`, `winw` | hook of the later hybrid: a win net and its weight in gain points | off |
+//! | `leaf` | `greedy` (stage 2): the major questions are searched round-deep (`mode=round`) with the greedy net as the leaf value (gain differential), from round `from`; needs `greedy=`; priors from `net=` or uniform | off |
+//! | `endbonus` | gain points added to the winner of a game that ends inside the searched round | `2` |
 //! | `diag` | `1`: at every greedy decision also ask the rule bot and this seat's search; count the agreements (slow) | `0` |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
@@ -149,7 +151,7 @@ impl SeatSpec {
         let mut cfg = Config { gumbel_scale: 0.0, ..Config::default() };
         let mut eval = None;
         let mut peek = false;
-        let mut diag = false;
+        let (mut diag, mut gleaf, mut endb) = (false, false, 2.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
             let (k, v) = part.split_once('=').ok_or_else(|| format!("seat {text}: {part} is not KEY=VALUE"))?;
@@ -200,6 +202,7 @@ impl SeatSpec {
                 "dice" => dice = v.parse().map_err(|e| bad(&e))?,
                 "winnet" => winnet = Some(nets.get(v)?),
                 "diag" => diag = v == "1",
+                "endbonus" => endb = v.parse().map_err(|e| bad(&e))?,
                 "winw" => winw = v.parse().map_err(|e| bad(&e))?,
                 "reuse" => cfg.reuse = v == "1",
                 "mode" => match v {
@@ -207,6 +210,10 @@ impl SeatSpec {
                     "default" => cfg.round = None,
                     _ => return Err(format!("seat {text}: mode={v}: want round or default")),
                 },
+                "leaf" if v == "greedy" => {
+                    gleaf = true;
+                    cfg.round = Some(cfg.round.unwrap_or_default());
+                }
                 _ => {
                     let mut r = cfg.round.unwrap_or_default();
                     if !r.set(k, v).map_err(|e| format!("seat {text}: {e}"))? {
@@ -219,7 +226,7 @@ impl SeatSpec {
                 }
             }
         }
-        let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag });
+        let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb });
         Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, greedy })))
     }
 
@@ -293,6 +300,10 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
                 if let Some(g) = &m.greedy {
                     let mut g = g.clone();
                     g.seed = cfg_seed_of(&g, seed, seat);
+                    if g.leaf_search {
+                        let policy = matches!(m.eval, EvalSpec::Net(_)).then(|| m.eval.build());
+                        agent.gleaf = Some(crate::greedy::GreedyLeaf::new(g.clone(), policy));
+                    }
                     agent.greedy = Some(crate::greedy::Greedy::new(g));
                 }
                 if let Some(net) = record.filter(|_| recorded.is_none_or(|r| r.contains(&seat))) {
