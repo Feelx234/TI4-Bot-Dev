@@ -108,5 +108,5 @@ Diag (1-ply from round 3, 24 games, 2,663 decisions): picks agree with the rule 
 ## 5. What did not work, open points
 
 * The 1-ply greedy bot loses to the rule bot at every start round (earlier start = worse), whatever the criterion. Hypotheses (untested): the one-round horizon undervalues investments; single-playout labels trained on rule-bot play only; counterfactual afterstates are off the training distribution.
-* Stage 2 (greedy net as leaf of the round-deep search) is far better than 1-ply but below scratch-v3 and net-d1 at 64/16 (not significant against net-d1). No 960-game bench was run: no candidate is competitive. The from-round-2 stage 2 row (`l2-240`) was still running at the time of writing.
+* Stage 2 (greedy net as leaf of the round-deep search) is far better than 1-ply but below scratch-v3 and net-d1 at 64/16 (not significant against net-d1). No 960-game bench was run: no candidate is competitive. Stage 2 from round 2 (`l2-240`): 47.5 % (41.3-53.8), 8.42 VP, 7.5 s per game; against scratch-v3 on the same seeds -22.9 points, VP -0.83, P(improve) 36.7 %: starting earlier is worse here too.
 * Next steps: forkeval-style counterfactual labels (K forks of all afterstates of one decision), a second data round from the greedy/stage 2 bot's own games, the hybrid with the win net (hook only), `combat=markov`.
