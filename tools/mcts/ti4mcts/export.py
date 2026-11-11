@@ -115,6 +115,8 @@ def write_fixtures(net: Net, shard: Shard, out_dir: str | Path, n: int = 200, se
     np.save(out_dir / "out_win.npy", win)
     np.save(out_dir / "out_vp.npy", vp)
     np.save(out_dir / "out_logits.npy", logits)
+    if "gain2" in out:
+        np.save(out_dir / "out_gain2.npy", out["gain2"].numpy().astype("<f4"))
     if "gain" in out:
         np.save(out_dir / "out_gain.npy", out["gain"].numpy().astype("<f4"))
     write_weights(net, out_dir / "weights.t4w")

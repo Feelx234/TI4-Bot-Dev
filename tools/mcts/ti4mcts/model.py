@@ -57,6 +57,8 @@ class Config:
     #: The greedy head (docs/MCTS_GREEDY_VALUE.md): per seat, 6 class logits of the victory points gained until the end of the round
     #: (0, 1, 2, 3, 4, 5 or more) from `[readout h, seat token]`, the same weights for every seat. Extra tensors `g1`, `g2` (the weights format is unchanged).
     gain: bool = False
+    #: The next-round head (triple head): 6 class logits per seat of the points gained over the round after the current one (tensors `n1`, `n2`).
+    gain2: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -67,6 +69,7 @@ class Config:
         d = dict(d)
         d.setdefault("pool", "mean")
         d.setdefault("gain", False)
+        d.setdefault("gain2", False)
         return cls(**d)
 
     def __post_init__(self):
@@ -142,6 +145,9 @@ class Net(nn.Module):
         if cfg.gain:
             self.g1 = nn.Linear(3 * d, cfg.head_hidden)
             self.g2 = nn.Linear(cfg.head_hidden, GAIN_CLASSES)
+        if cfg.gain2:
+            self.n1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.n2 = nn.Linear(cfg.head_hidden, GAIN_CLASSES)
         self.kind_emb = nn.Embedding(schema.kind_buckets, cfg.kind_dim)
         self.p1 = nn.Linear(2 * d + d + d + cfg.kind_dim + schema.fa, cfg.head_hidden)
         self.p2 = nn.Linear(cfg.head_hidden, 1)
@@ -201,6 +207,8 @@ class Net(nn.Module):
             res = {"win": win, "vp": vp, "logits": torch.zeros(n, 1)}
             if cfg.gain:
                 res["gain"] = self._gain(h, tokens)
+            if cfg.gain2:
+                res["gain2"] = self._gain(h, tokens, second=True)
             return res
         # Policy.
         k = b["opt"].shape[1]
@@ -215,13 +223,17 @@ class Net(nn.Module):
         res = {"win": win, "vp": vp, "logits": logits}
         if cfg.gain:
             res["gain"] = self._gain(h, tokens)
+        if cfg.gain2:
+            res["gain2"] = self._gain(h, tokens, second=True)
         return res
 
-    def _gain(self, h: torch.Tensor, tokens: torch.Tensor) -> torch.Tensor:
+    def _gain(self, h: torch.Tensor, tokens: torch.Tensor, second: bool = False) -> torch.Tensor:
         """[n, seats, 6] class logits of the gain of each (actor-relative) seat."""
         s, n = self.schema, h.shape[0]
         seat_tok = tokens[:, s.max_sys : s.max_sys + s.seats]
         hg = torch.cat([h[:, None].expand(n, s.seats, h.shape[-1]), seat_tok], dim=-1)
+        if second:
+            return self.n2(F.relu(self.n1(hg)))
         return self.g2(F.relu(self.g1(hg)))
 
 

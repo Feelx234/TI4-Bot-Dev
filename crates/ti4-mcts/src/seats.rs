@@ -27,6 +27,7 @@
 //! | `leaf` | `greedy` (stage 2): the major questions are searched round-deep (`mode=round`) with the greedy net as the leaf value (gain differential), from round `from`; needs `greedy=`; priors from `net=` or uniform | off |
 //! | `endbonus` | gain points added to the winner of a game that ends inside the searched round | `2` |
 //! | `crit` extra values `sum` (mine - sum of rivals) and `soft` (softmax share, temperature `ctemp`); `winw` > 0 with `leaf=greedy` mixes the seat's own net's win head into the leaf: `winw*(p-1/4)/wscale + (1-winw)*score/gscale` (defaults wscale 0.26, gscale by criterion: mean 0.61, max 0.79, sum 1.8, soft 0.11, totmax 2.75) | off |
+//! | `jointwin` | `1`: the hybrid reads the win head of the greedy net itself (one forward pass); `hrounds=N`: the horizon in rounds (leaf and round search; head 2 of a triple net counts the next round) | `0`, `1` |
 //! | `diag` | `1`: at every greedy decision also ask the rule bot and this seat's search; count the agreements (slow) | `0` |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
@@ -152,6 +153,7 @@ impl SeatSpec {
         let mut cfg = Config { gumbel_scale: 0.0, ..Config::default() };
         let mut eval = None;
         let mut peek = false;
+        let (mut jointwin, mut hr) = (false, 1u32);
         let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
@@ -206,6 +208,13 @@ impl SeatSpec {
                 "dice" => dice = v.parse().map_err(|e| bad(&e))?,
                 "winnet" => winnet = Some(nets.get(v)?),
                 "diag" => diag = v == "1",
+                "jointwin" => jointwin = v == "1",
+                "hrounds" => {
+                    hr = v.parse::<u32>().map_err(|e| bad(&e))?.max(1);
+                    let mut r = cfg.round.unwrap_or_default();
+                    r.rounds = hr;
+                    cfg.round = Some(r);
+                }
                 "ctemp" => ctemp = v.parse().map_err(|e| bad(&e))?,
                 "wscale" => wscale = v.parse().map_err(|e| bad(&e))?,
                 "gscale" => gscale = v.parse().map_err(|e| bad(&e))?,
@@ -244,7 +253,7 @@ impl SeatSpec {
                 crate::greedy::Criterion::TotMax => 2.75,
             };
         }
-        let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale });
+        let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale, joint_win: jointwin, hrounds: hr });
         Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, greedy })))
     }
 

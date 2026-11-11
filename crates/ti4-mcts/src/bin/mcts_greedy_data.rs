@@ -33,6 +33,7 @@ struct Tot {
     records: u64,
     hist_raw: [[u64; 6]; 3],
     hist_net: [[u64; 6]; 3],
+    hist2: [[u64; 6]; 3],
     support_q: u64,
     support_moved: u64,
     support_seat_rounds: u64,
@@ -67,12 +68,19 @@ fn main() {
             let (next, tot, out) = (&next, &tot, &out);
             sc.spawn(move || {
                 let mut w = ShardWriter::new();
+                let mut extras: Vec<f32> = Vec::new();
                 let (mut in_shard, mut shard_first) = (0u64, None::<u64>);
-                let flush = |w: &mut ShardWriter, f: u64| {
+                let flush = |w: &mut ShardWriter, f: u64, extras: &mut Vec<f32>| {
                     let dir = out.join(format!("s{f:08}-w{id:02}"));
                     if let Err(e) = w.write(&dir) {
                         eprintln!("write {}: {e}", dir.display());
                     }
+                    // extra.npy: [n, 9] per record in the shard's order, actor-relative: gain over the next round (4), that round took place (1), final points / 10 (4).
+                    let n = extras.len() / 9;
+                    if let Err(e) = ti4_mcts_features::npy::write_gz(&dir.join("extra.npy.gz"), ti4_mcts_features::npy::Dtype::F32, &[n, 9], &ti4_mcts_features::npy::f32_bytes(extras)) {
+                        eprintln!("write extra {}: {e}", dir.display());
+                    }
+                    extras.clear();
                 };
                 loop {
                     let seed = next.fetch_add(1, Ordering::Relaxed);
@@ -118,6 +126,7 @@ fn main() {
                         for k in 0..6 {
                             t_lock.hist_raw[b][k] += col.hist_raw[b][k];
                             t_lock.hist_net[b][k] += col.hist_net[b][k];
+                            t_lock.hist2[b][k] += col.hist2[b][k];
                         }
                     }
                     t_lock.records += col.done.len() as u64;
@@ -125,18 +134,25 @@ fn main() {
                     if w.names.is_none() {
                         w.names.clone_from(&col.names);
                     }
-                    for (r, gain) in col.done.drain(..) {
+                    for (r, gain, g2, m2) in col.done.drain(..) {
+                        for k in 0..4 {
+                            extras.push(g2[usize::from(r.meta.rel[k]) % 4]);
+                        }
+                        extras.push(f32::from(u8::from(m2)));
+                        for k in 0..4 {
+                            extras.push(f32::from(ended.outcome.vp.get(usize::from(r.meta.rel[k]) % 4).copied().unwrap_or(0)) / 10.0);
+                        }
                         w.push_finished(r, &z, &gain, None);
                     }
                     shard_first.get_or_insert(seed);
                     in_shard += 1;
                     if in_shard >= per_shard {
-                        flush(&mut w, shard_first.take().unwrap_or(seed));
+                        flush(&mut w, shard_first.take().unwrap_or(seed), &mut extras);
                         in_shard = 0;
                     }
                 }
                 if in_shard > 0 {
-                    flush(&mut w, shard_first.unwrap_or(first));
+                    flush(&mut w, shard_first.unwrap_or(first), &mut extras);
                 }
             });
         }
@@ -144,7 +160,7 @@ fn main() {
     let t = tot.lock().unwrap();
     let summary = json!({
         "games": t.games, "finished": t.finished, "errors": t.errors.iter().take(10).collect::<Vec<_>>(), "error_count": t.errors.len(),
-        "records": t.records, "hist_raw_by_round_1_2_3plus": t.hist_raw, "hist_net_by_round_1_2_3plus": t.hist_net,
+        "records": t.records, "hist2_net_by_round_2_3_4plus": t.hist2, "hist_raw_by_round_1_2_3plus": t.hist_raw, "hist_net_by_round_1_2_3plus": t.hist_net,
         "support_trade_questions": t.support_q, "support_trades_moved": t.support_moved,
         "support_seat_rounds_with_points": t.support_seat_rounds, "support_points_net": t.support_points,
         "game_secs_mean": if t.games > 0 { t.secs / t.games as f64 } else { 0.0 }, "wall_secs": started.elapsed().as_secs_f64(),

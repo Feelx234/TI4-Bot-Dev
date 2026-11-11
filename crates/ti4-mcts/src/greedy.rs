@@ -67,6 +67,10 @@ pub struct GreedySpec {
     /// Hybrid leaf (stage 2, `winw > 0`): both terms are divided by their typical spread before they are mixed.
     pub wscale: f32,
     pub gscale: f32,
+    /// Use this net's own win head for the hybrid (one forward pass gives gain and win), instead of the seat's `net=` evaluator's.
+    pub joint_win: bool,
+    /// The horizon in rounds of the leaf (`hrounds=`): head 2 (next round) is added where the next round is still inside it.
+    pub hrounds: u32,
 }
 
 impl std::fmt::Debug for GreedySpec {
@@ -102,6 +106,9 @@ pub struct Greedy {
     scratch: Scratch,
     scratch_win: Scratch,
     pub stats: GreedyStats,
+    /// The last forward pass's win probabilities and next-round expected gains (absolute seats), when the net has those heads.
+    pub last_win: Option<[f32; SEATS]>,
+    pub last_gain2: Option<[f32; SEATS]>,
     /// The last decision's scores (diagnostics: candidate option, score).
     pub last_scores: Vec<(usize, f32)>,
 }
@@ -110,7 +117,7 @@ impl Greedy {
     #[must_use]
     pub fn new(spec: GreedySpec) -> Self {
         let enc = Encoder::with_version(spec.net.dims.feature_version);
-        Self { spec, enc, buf: Encoded::default(), scratch: Scratch::default(), scratch_win: Scratch::default(), stats: GreedyStats::default(), last_scores: Vec::new() }
+        Self { spec, enc, buf: Encoded::default(), scratch: Scratch::default(), scratch_win: Scratch::default(), stats: GreedyStats::default(), last_win: None, last_gain2: None, last_scores: Vec::new() }
     }
 
     /// Expected gain per class distribution.
@@ -142,6 +149,23 @@ impl Greedy {
         let mut abs = [0.0f32; SEATS];
         for (k, seat) in rel.iter().take(SEATS).enumerate() {
             abs[usize::from(seat.0) % SEATS] = self.expectation(&out.gain[k * GAIN_CLASSES..(k + 1) * GAIN_CLASSES]);
+        }
+        self.last_win = None;
+        self.last_gain2 = None;
+        if self.spec.joint_win && out.win.len() >= SEATS {
+            let p = out.win_probs();
+            let mut a = [0.0f32; SEATS];
+            for (k, seat) in rel.iter().take(SEATS).enumerate() {
+                a[usize::from(seat.0) % SEATS] = p.get(k).copied().unwrap_or(0.0);
+            }
+            self.last_win = Some(a);
+        }
+        if out.gain2.len() >= SEATS * GAIN_CLASSES {
+            let mut a = [0.0f32; SEATS];
+            for (k, seat) in rel.iter().take(SEATS).enumerate() {
+                a[usize::from(seat.0) % SEATS] = self.expectation(&out.gain2[k * GAIN_CLASSES..(k + 1) * GAIN_CLASSES]);
+            }
+            self.last_gain2 = Some(a);
         }
         let win = self.spec.win_net.as_ref().filter(|_| self.spec.win_weight != 0.0).map(|w| {
             let o = w.forward_value(&self.buf, &mut self.scratch_win);
@@ -347,9 +371,10 @@ impl GreedyLeaf {
 impl crate::eval::Evaluator for GreedyLeaf {
     fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<crate::eval::Evaluation, String> {
         let hybrid = self.greedy.spec.win_weight > 0.0;
+        let joint = self.greedy.spec.joint_win;
         let actor = usize::from(choice.actor.0) % SEATS;
-        let (logits, win) = match self.policy.as_mut() {
-            Some(p) if hybrid => {
+        let (logits, mut win) = match self.policy.as_mut() {
+            Some(p) if hybrid && !joint => {
                 // One forward pass of the seat's net gives the priors and the win head.
                 let e = p.evaluate(pos, choice, candidates, key)?;
                 (e.logits, Some(crate::value::to_absolute(&e.value, actor)))
@@ -358,11 +383,27 @@ impl crate::eval::Evaluator for GreedyLeaf {
             None => (vec![0.0; candidates.len()], None),
         };
         let mut gains = self.realised(pos);
-        if pos.round() <= self.root_round
+        let left = i64::from(self.greedy.spec.hrounds.max(1)) - i64::from(pos.round()) + i64::from(self.root_round);
+        if left >= 1
             && let Some((rest, _)) = self.greedy.evaluate(pos, choice)
         {
             for s in 0..SEATS {
                 gains[s] += rest[s];
+            }
+            if left >= 2
+                && let Some(g2) = self.greedy.last_gain2
+            {
+                for s in 0..SEATS {
+                    gains[s] += g2[s];
+                }
+            }
+            if hybrid && joint {
+                win = self.greedy.last_win;
+            }
+        } else if hybrid && joint {
+            // Past the horizon: the win head still reads the position (one pass, no gain used).
+            if self.greedy.evaluate(pos, choice).is_some() {
+                win = self.greedy.last_win;
             }
         }
         let abs = self.mix(&gains, win.as_ref());

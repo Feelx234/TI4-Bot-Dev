@@ -28,6 +28,14 @@ struct Pending {
     support_then: Vec<i32>,
 }
 
+/// A record whose own round is over (gain 1 known) and whose next round is running.
+struct Awaiting {
+    record: Record,
+    gain1: [f32; SEATS],
+    end1_vp: Vec<i16>,
+    end1_support: Vec<i32>,
+}
+
 /// Counts of the Support for the Throne trades the seats made (rule bots answer and propose all trades).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SupportTrades {
@@ -44,8 +52,11 @@ pub struct Collector {
     seed: u64,
     round: u32,
     pending: Vec<Pending>,
-    /// Finished records with their absolute gains.
-    pub done: Vec<(Record, [f32; SEATS])>,
+    awaiting: Vec<Awaiting>,
+    /// Finished records: (record, gain until the end of its round, gain over the next round, whether that round took place before the game ended), absolute seats.
+    pub done: Vec<(Record, [f32; SEATS], [f32; SEATS], bool)>,
+    /// Class histograms of the next-round gain (round buckets 1, 2, 3+), counted where the round took place.
+    pub hist2: [[u64; 6]; 3],
     pub support: SupportTrades,
     /// Seat-rounds (seat, round) whose gain contained Support for the Throne points (subtracted from the labels), and the net points.
     pub support_rounds: Vec<(u8, u32, i32)>,
@@ -60,17 +71,31 @@ pub struct Collector {
 impl Collector {
     #[must_use]
     pub fn new(game: u64, seed: u64, version: u32) -> Self {
-        Self { enc: Encoder::with_version(version), game, seed, round: 0, pending: Vec::new(), done: Vec::new(), support: SupportTrades::default(), support_rounds: Vec::new(), hist_raw: [[0; 6]; 3], hist_net: [[0; 6]; 3], names: None, version }
+        Self { enc: Encoder::with_version(version), game, seed, round: 0, pending: Vec::new(), awaiting: Vec::new(), done: Vec::new(), hist2: [[0; 6]; 3], support: SupportTrades::default(), support_rounds: Vec::new(), hist_raw: [[0; 6]; 3], hist_net: [[0; 6]; 3], names: None, version }
     }
 
-    fn finish_round(&mut self, vp_now: &[i16], support_now: &[i32]) {
+    /// The round `self.round` is over (the counter moved on, or `last`: the game ended): records of the round before it get their next-round gain,
+    /// the records of this round their own gain (and, when the game is over, a masked next-round gain of 0).
+    fn finish_round(&mut self, vp_now: &[i16], support_now: &[i32], last: bool) {
         let round = self.round;
+        let diff = |now: &[i16], then: &[i16], sn: &[i32], st: &[i32], s: usize| -> f32 {
+            let sup = sn.get(s).copied().unwrap_or(0) - st.get(s).copied().unwrap_or(0);
+            f32::from(now.get(s).copied().unwrap_or(0) - then.get(s).copied().unwrap_or(0)) - sup as f32
+        };
+        for a in std::mem::take(&mut self.awaiting) {
+            let mut g2 = [0.0f32; SEATS];
+            for (s, g) in g2.iter_mut().enumerate() {
+                *g = diff(vp_now, &a.end1_vp, support_now, &a.end1_support, s);
+                let b = (round.max(2) as usize - 2).min(2);
+                self.hist2[b][(*g as i32).clamp(0, 5) as usize] += 1;
+            }
+            self.done.push((a.record, a.gain1, g2, true));
+        }
         let mut seen_round = [false; SEATS];
-        for p in self.pending.drain(..) {
+        for p in std::mem::take(&mut self.pending) {
             let mut gain = [0.0f32; SEATS];
             for (s, g) in gain.iter_mut().enumerate() {
                 let sup = support_now.get(s).copied().unwrap_or(0) - p.support_then.get(s).copied().unwrap_or(0);
-                // The label is the points from play: the Support for the Throne points of the window are taken out.
                 let raw = vp_now.get(s).copied().unwrap_or(0) - p.vp_then.get(s).copied().unwrap_or(0);
                 *g = f32::from(raw) - sup as f32;
                 let b = (round.max(1) as usize - 1).min(2);
@@ -81,7 +106,11 @@ impl Collector {
                     self.support_rounds.push((s as u8, round, sup));
                 }
             }
-            self.done.push((p.record, gain));
+            if last {
+                self.done.push((p.record, gain, [0.0; SEATS], false));
+            } else {
+                self.awaiting.push(Awaiting { record: p.record, gain1: gain, end1_vp: vp_now.to_vec(), end1_support: support_now.to_vec() });
+            }
         }
     }
 
@@ -90,14 +119,14 @@ impl Collector {
         let r = pos.round();
         if r != self.round {
             let vp = pos.vp();
-            self.finish_round(&vp, &pos.support_vp());
+            self.finish_round(&vp, &pos.support_vp(), false);
             self.round = r;
         }
     }
 
     /// The game is over with these points: close the last round.
     pub fn end(&mut self, vp: &[i16], support: &[i32]) {
-        self.finish_round(vp, support);
+        self.finish_round(vp, support, true);
     }
 
     /// Encode the tree question `choice` at `pos` as a pending record.

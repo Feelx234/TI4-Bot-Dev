@@ -175,6 +175,8 @@ def main(argv=None):
         (out / "log.jsonl").open("a").write(json.dumps(line) + "\n")
         torch.save({"state": net.state_dict(), "config": net.cfg.to_dict(), "dims": schema.dims()}, out / "model.pt")
         write_weights(net, out / "weights.t4w")
+        (out / f"e{ep+1}").mkdir(exist_ok=True)
+        write_weights(net, out / f"e{ep+1}" / "weights.t4w")
         if stop:
             break
     write_fixtures(net, held[0], out / "fixtures", n=200, seed=0)
