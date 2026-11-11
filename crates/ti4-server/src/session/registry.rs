@@ -518,8 +518,40 @@ use crate::storage::{
 pub const RANDOM_BOT_KIND: &str = "random";
 /// The in-process bot that plays the board heuristically and the rest at random.
 pub const SMART_BOT_KIND: &str = "smart";
-/// Bot kinds answered inside the game worker, in the order a lobby offers them.
-pub const IN_PROCESS_BOT_KINDS: [&str; 2] = [RANDOM_BOT_KIND, SMART_BOT_KIND];
+/// The MCTS bot at 64 simulations (`ti4_mcts_bot::Level::Fast`).
+pub const MCTS_FAST_BOT_KIND: &str = "mcts-fast";
+/// The MCTS bot at 256 simulations.
+pub const MCTS_STRONG_BOT_KIND: &str = "mcts-strong";
+/// Bot kinds answered inside the game worker, in the order a lobby offers them. They are in-process, so they stay allowed on the
+/// public server (`TI4_PUBLIC=1` only turns off the external ML bots of `/lobby/add-bot`).
+pub const IN_PROCESS_BOT_KINDS: [&str; 4] = [
+    RANDOM_BOT_KIND,
+    SMART_BOT_KIND,
+    MCTS_FAST_BOT_KIND,
+    MCTS_STRONG_BOT_KIND,
+];
+
+/// The seat controller of a bot kind of a lobby slot.
+fn controller_of_kind(kind: Option<&str>) -> SeatController {
+    match kind {
+        Some(SMART_BOT_KIND) => SeatController::BotSmart,
+        Some(MCTS_FAST_BOT_KIND) => SeatController::BotMctsFast,
+        Some(MCTS_STRONG_BOT_KIND) => SeatController::BotMctsStrong,
+        Some(_) => SeatController::BotRandom,
+        None => SeatController::Human,
+    }
+}
+
+/// Why the table of `lobby` cannot seat an MCTS bot yet (the table, not the faction draw: [`mcts_start_problem`] checks that at Start).
+fn mcts_add_problem(lobby: &PlayerLobbyRecord) -> Option<String> {
+    ti4_mcts_bot::table_problem(
+        lobby.slots.len(),
+        lobby.map_template.as_deref(),
+        crate::storage::stored_card_set(lobby.strategy_card_set.as_deref()),
+        &ti4_mcts_bot::FACTIONS.map(str::to_owned),
+        lobby.thunders_edge,
+    )
+}
 
 /// Public projection; deliberately cannot serialize the private persistence record.
 #[derive(Debug, Clone, Serialize)]
@@ -3256,6 +3288,25 @@ impl GameRegistry {
         // A start preset (a tool of this server) seats its own factions in the order of the join
         // and sets its cases on the opening state; `ti4_host::setup` does both.
         let drawn = ti4_host::setup::draw(&setup, &chosen).map_err(LobbyError::Map)?;
+        // An MCTS seat needs the one table the net was trained on (the factions are drawn only now).
+        if lobby.players.values().any(|m| {
+            matches!(
+                m.bot.as_deref(),
+                Some(MCTS_FAST_BOT_KIND | MCTS_STRONG_BOT_KIND)
+            )
+        }) {
+            let factions: Vec<String> =
+                drawn.factions.iter().map(|f| f.as_str().to_owned()).collect();
+            if let Some(problem) = ti4_mcts_bot::table_problem(
+                lobby.slots.len(),
+                lobby.map_template.as_deref(),
+                crate::storage::stored_card_set(lobby.strategy_card_set.as_deref()),
+                &factions,
+                lobby.thunders_edge,
+            ) {
+                return Err(LobbyError::InvalidSetting(problem));
+            }
+        }
         // A plain table is set up straight into the typed core, which the worker plays without loading a string position; the string
         // state of it is the opening the init record stores. A scenario or a start preset is made on a string position.
         let (initial_state, galaxy, start) =
@@ -3286,16 +3337,20 @@ impl GameRegistry {
         // A table with no value waits as the process says, as before.
         config.random_bot_delay_ms = lobby.bot_delay_ms;
         config.opening = opening;
+        // The shadows of the MCTS seats start from a copy of the table's own start.
+        if lobby.players.values().any(|m| {
+            matches!(
+                m.bot.as_deref(),
+                Some(MCTS_FAST_BOT_KIND | MCTS_STRONG_BOT_KIND)
+            )
+        }) {
+            config.mcts_start = start.clone().map(Arc::new);
+        }
         config.start = start;
         config.seats = players
             .iter()
             .map(|p| {
-                let controller = match lobby.players[p].bot.as_deref() {
-                    Some(SMART_BOT_KIND) => SeatController::BotSmart,
-                    Some(_) => SeatController::BotRandom,
-                    None => SeatController::Human,
-                };
-                (p.clone(), controller)
+                (p.clone(), controller_of_kind(lobby.players[p].bot.as_deref()))
             })
             .collect();
         config.seat_tokens = lobby
@@ -3620,10 +3675,11 @@ impl GameRegistry {
         if !IN_PROCESS_BOT_KINDS.contains(&kind) {
             return Err(LobbyError::InvalidCapability);
         }
-        let name_stem = if kind == SMART_BOT_KIND {
-            "Rule bot"
-        } else {
-            "Random bot"
+        let name_stem = match kind {
+            SMART_BOT_KIND => "Rule bot",
+            MCTS_FAST_BOT_KIND => "MCTS fast",
+            MCTS_STRONG_BOT_KIND => "MCTS strong",
+            _ => "Random bot",
         };
         if let Some(name) = &nickname {
             check_nickname(name)?;
@@ -3646,6 +3702,12 @@ impl GameRegistry {
             .filter(|(_, slot)| slot.occupant.is_none())
             .map(|(index, _)| index)
             .collect();
+        // The MCTS bots only play the table they were trained on; say so when the host asks, not at Start.
+        if matches!(kind, MCTS_FAST_BOT_KIND | MCTS_STRONG_BOT_KIND)
+            && let Some(problem) = mcts_add_problem(lobby)
+        {
+            return Err(LobbyError::InvalidSetting(problem));
+        }
         let wanted = count.unwrap_or(open.len());
         if wanted == 0 || wanted > open.len() {
             return Err(LobbyError::SeatUnavailable);
@@ -4243,6 +4305,7 @@ fn running_lobby_from_session(session: &GameSession) -> LobbyState {
         resume: None,
         opening: None,
         start: None,
+        mcts_start: None,
     })
 }
 
@@ -4364,5 +4427,6 @@ fn legacy_running_lobby(init: &GameInitRecord) -> LobbyState {
         resume: None,
         opening: None,
         start: None,
+        mcts_start: None,
     })
 }

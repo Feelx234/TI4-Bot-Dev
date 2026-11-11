@@ -1,0 +1,14 @@
+{
+  "title": "MCTS bots in the lobby",
+  "description": "The lobby's bot picker lists the two MCTS bots next to the Rule bot when the server offers them (bot_kinds): MCTS fast (64 simulations per full search) and MCTS strong (256). The choice applies to Add bot and Fill empty seats; a hint states the one table they play. Seated bots carry a badge with their kind. A table outside the training (here six players) is refused by the server with a reason, shown in the lobby. All shots are the real Lobby component against a mocked server; the server's refusals have their own tests. Regenerate with npm run screenshots -- HQ.",
+  "tag": "web/e2e/screenshots/HQ-mcts-bot-picker",
+  "shots": [
+    { "heading": "Picker, default", "caption": "A new 'Kind of the next bot' select next to the faction picker, on the Rule bot. It only appears when the server lists an MCTS kind.", "images": [{ "label": "Desktop", "file": "out/1-picker-default-desktop.png" }, { "label": "390x844", "file": "out/1-picker-default-390x844.png" }] },
+    { "heading": "MCTS strong chosen", "caption": "With an MCTS kind selected a hint names the table the bots were trained on: four players, Learn to Play map, Prophecy of Kings strategy cards, Sol, Letnev, Xxcha and Jol-Nar.", "images": [{ "label": "Desktop", "file": "out/2-picker-strong-desktop.png" }, { "label": "390x844", "file": "out/2-picker-strong-390x844.png" }] },
+    { "heading": "Seated bots", "caption": "Rule bot, MCTS strong and MCTS fast seated, each with its badge.", "images": [{ "label": "Desktop", "file": "out/3-seated-desktop.png" }, { "label": "390x844", "file": "out/3-seated-390x844.png" }] },
+    { "heading": "Refused outside the training", "caption": "Adding an MCTS bot to a six-player lobby: the server answers 400 with the reason, the lobby shows it. (The request is asserted to carry kind mcts-fast.)", "file": "out/4-refused-six-players.png" }
+  ],
+  "notes": [
+    { "title": "Where it runs", "text": "Native server only (alpha). The offline browser mode has no MCTS bot and never lists the kinds." }
+  ]
+}

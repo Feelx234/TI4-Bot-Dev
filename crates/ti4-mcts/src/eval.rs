@@ -247,6 +247,18 @@ impl NetEvaluator {
         }
         Ok(net)
     }
+
+    /// [`Self::load`] for weights held in memory (the server's embedded net).
+    ///
+    /// # Errors
+    /// Weights that do not parse, or feature widths that are not this build's.
+    pub fn from_bytes(raw: &[u8]) -> Result<Net, String> {
+        let net = Net::from_bytes(raw)?;
+        if !net.fits(FS, FP, FO, FG, FA, MAX_SYS, MAX_OBJ, SEATS) {
+            return Err(format!("the net's feature widths {:?} are not this build's", net.dims));
+        }
+        Ok(net)
+    }
 }
 
 impl Evaluator for NetEvaluator {

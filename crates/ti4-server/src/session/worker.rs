@@ -218,6 +218,8 @@ impl SessionShared {
                 .map(|(player, nickname)| {
                     let kind = match self.seats.get(player) {
                         Some(SeatController::BotSmart) => bot_kind::RULE,
+                        Some(SeatController::BotMctsFast) => bot_kind::MCTS_FAST,
+                        Some(SeatController::BotMctsStrong) => bot_kind::MCTS_STRONG,
                         Some(controller) if controller.is_in_process_bot() => bot_kind::RANDOM,
                         _ => HUMAN_KIND,
                     };
@@ -1166,6 +1168,19 @@ pub fn spawn_session_worker(
                 .expect("a seat of the session is a seat of the game")
         };
 
+        // The answers of every seat in order, for the shadow positions of the MCTS seats. A game continued from a copy
+        // (`resume`) has no tape of its first part: its MCTS seats play the rule bot.
+        let tape: ti4_mcts_bot::Tape = Arc::new(Mutex::new(Vec::new()));
+        let any_mcts = config
+            .seats
+            .values()
+            .any(|controller| controller.mcts_level().is_some());
+        let mcts_start = if resume.is_some() {
+            None
+        } else {
+            config.mcts_start.as_deref().cloned()
+        };
+
         // Configure table deciders
         for (seat, controller) in config.seats {
             let inner_human = matches!(controller, SeatController::Human);
@@ -1210,6 +1225,27 @@ pub fn spawn_session_worker(
                     )
                     .smart(),
                 ),
+                SeatController::BotMctsFast | SeatController::BotMctsStrong => {
+                    let level = controller.mcts_level().expect("an MCTS controller");
+                    let place = place_of(&seat);
+                    let seed = config.seed.unwrap_or_default();
+                    Box::new(crate::session::random_bot::MctsDecider::new(
+                        crate::session::random_bot::RandomBotDecider::new(
+                            place,
+                            seed,
+                            decision_counter.clone(),
+                            worker_shared.clone(),
+                        ),
+                        ti4_mcts_bot::MctsSeat::new(
+                            level,
+                            seat.as_str(),
+                            seed,
+                            mcts_start.clone(),
+                        ),
+                        tape.clone(),
+                        worker_shared.clone(),
+                    ))
+                }
             };
 
             // A human seat's "never offer" choices are applied here, below the replay layer: a
@@ -1263,14 +1299,27 @@ pub fn spawn_session_worker(
             } else {
                 inner
             };
+            let seat_place = seat.clone();
             // Outside the replay: the undo of a seat is told every answer, a replayed one too.
             table.seat(
                 seat,
                 Box::new(super::undo::Watched {
-                    inner: Box::new(crate::session::random_bot::CountingDecider {
-                        inner: outer,
-                        counter: decision_counter.clone(),
-                    }),
+                    inner: {
+                        let counted: Box<dyn Decider> =
+                            Box::new(crate::session::random_bot::CountingDecider {
+                                inner: outer,
+                                counter: decision_counter.clone(),
+                            });
+                        if any_mcts {
+                            Box::new(crate::session::random_bot::TapeDecider {
+                                inner: counted,
+                                tape: tape.clone(),
+                                seat: seat_place,
+                            })
+                        } else {
+                            counted
+                        }
+                    },
                     shared: worker_shared.clone(),
                     human: inner_human,
                 }),

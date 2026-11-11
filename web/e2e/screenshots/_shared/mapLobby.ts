@@ -31,6 +31,8 @@ export interface MapLobbyOptions {
    * the preview of each alias (missing aliases fall back to the fixture board). The lobby's map
    * description is then taken from the catalog entry, as the server's `describe` does.
    */
+  /** Change the lobby the server reports (bot kinds, bot seats, factions). */
+  patchLobby?: (lobby: LobbyDto) => LobbyDto;
   real?: { templates: MapTemplateSummary[]; previews: Record<string, MapPreview> };
 }
 
@@ -64,13 +66,16 @@ export async function openMapLobby(page: Page, options: MapLobbyOptions = {}) {
   };
   const previewOf = (name: string | null) =>
     (name && options.real?.previews[name]) || fixturePreview(players, name);
-  const lobby = (): LobbyDto => ({
-    ...fixtureLobby(players, alias, revision),
-    ...(realChoice() ? { map: realChoice() } : {}),
-    game_id: GAME_ID,
-    ...(options.strategyCardSet ? { strategy_card_set: options.strategyCardSet } : {}),
-    ...(options.thundersEdge ? { thunders_edge: true } : {}),
-  });
+  const lobby = (): LobbyDto => {
+    const base: LobbyDto = {
+      ...fixtureLobby(players, alias, revision),
+      ...(realChoice() ? { map: realChoice() } : {}),
+      game_id: GAME_ID,
+      ...(options.strategyCardSet ? { strategy_card_set: options.strategyCardSet } : {}),
+      ...(options.thundersEdge ? { thunders_edge: true } : {}),
+    };
+    return options.patchLobby ? options.patchLobby(base) : base;
+  };
   const hang = () => new Promise<void>(() => undefined);
   const fail = (route: Route) => route.fulfill({ status: 503, json: { error: "server unavailable" } });
 

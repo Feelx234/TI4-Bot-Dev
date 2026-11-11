@@ -41,6 +41,8 @@ fn kind_of(controller: Option<&SeatController>) -> String {
         None | Some(SeatController::Human) => "human",
         Some(SeatController::BotSmart) => "smart",
         Some(SeatController::BotRandom) => "random",
+        Some(SeatController::BotMctsFast) => "mcts-fast",
+        Some(SeatController::BotMctsStrong) => "mcts-strong",
         Some(SeatController::BotFirstOption) => "first_option",
         Some(SeatController::BotAlwaysDecline) => "always_decline",
         Some(SeatController::BotScripted(_)) => "scripted",
@@ -116,7 +118,7 @@ pub fn build(inputs: ExportInputs<'_>) -> ReplayExport {
                 seat,
                 player_id: id.clone(),
                 nickname: nicknames.get(id).cloned(),
-                rule_bot_version: (kind == "smart").then_some(ti4_rule_bot::tuning::BOT_VERSION),
+                rule_bot_version: (kind == "smart" || kind.starts_with("mcts")).then_some(ti4_rule_bot::tuning::BOT_VERSION),
                 kind,
                 faction: player.faction.clone(),
             })

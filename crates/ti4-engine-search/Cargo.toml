@@ -9,6 +9,7 @@ description = "The search API (docs/C6_RESUME.md, lanes C6 and C7 of docs/FORK_R
 [[bin]]
 name = "search_bench"
 path = "src/bin/search_bench.rs"
+required-features = ["tools"]
 
 [[bin]]
 name = "search_selfplay"
@@ -16,6 +17,11 @@ path = "src/bin/search_selfplay.rs"
 
 # The core and the resolver; the thin crate only for what the core cannot do alone (the `Env` with its ability ids, the combat texts, the code
 # table, the wire form of a question for the rule bot), with its `search` feature (the warm renderer copy). No legacy crate, no host, no server.
+[features]
+# The bench's counting allocator. The server links this crate without it.
+default = ["tools"]
+tools = ["dep:ti4-perf-alloc"]
+
 [dependencies]
 ti4-engine-core.workspace = true
 ti4-engine-chance.workspace = true
@@ -33,7 +39,7 @@ rand_chacha.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 # The bench's counting allocator (bytes per fork).
-ti4-perf-alloc = { path = "../ti4-perf-alloc" }
+ti4-perf-alloc = { path = "../ti4-perf-alloc", optional = true }
 
 [dev-dependencies]
 # The MCTS lab's blocking loop (the product's native step without the wrapper), the reference of the rule-bot-on-SeenView game.

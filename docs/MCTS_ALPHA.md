@@ -1,36 +1,83 @@
-# MCTS bot on the alpha: blocker report (lane core-mcts-alpha-1)
+# MCTS bots on the alpha (lane core-mcts-alpha-1)
 
-Status: NOT built, NOT deployed. Stopped at the pre-check, as instructed.
+Two selectable bots, **MCTS fast** (`mcts-fast`) and **MCTS strong** (`mcts-strong`), on the native Rust server (alpha and any
+local server). Not in the wasm / offline browser mode (the lobby there never lists them; the wasm size budget is untouched, the
+graph check below keeps it that way). Decided by the user on 2026-11-11: minimal merge, then deploy.
 
-## What alpha runs
-* `/opt/ti4-public/current` = release `20261107T115537Z-9af209f4`; `/health` reports commit `9af209f4`, `public: true`.
-  That is the integration-30 line (RULES_VERSION 36), the same commit this branch starts from. So there is no
-  engine-version mismatch (no 27 vs 36 problem).
-* Deploy procedure: `deploy/public/deploy.sh --ref <ref>` (builds in a temp worktree, recovery check on a copy of the live
-  data, atomic symlink swap, auto-restore on failure); rollback `deploy/public/deploy.sh rollback`
-  (`previous` -> `20261106T055127Z-be97102e`).
+## Base line and what was merged
 
-## What is missing (why it stopped)
-1. The MCTS product stack is not on the alpha line. On this line `ti4-mcts` only has the L6 core (agent, search, tree).
-   Not here: seat specs (`ti4-mcts/src/seats.rs`, `mcts_tables`, `mcts_selfplay`), `NetEvaluator` (`eval.rs` with `net:`),
-   the `.t4w` loader use, the rule-bot delegation for non-tree kinds. They live on unmerged branches, 30 to 40 commits ahead:
-   `core-mcts-selfplay-3` (+30), `core-mcts-distill-1` (+37), `core-mcts-production-stage0` (+40, 217 files). A deploy needs
-   those reconsolidated into one line first (memory rule), which also pulls in other lanes' unfinished work (production
-   stage 0; features v3 is still running). That merge and shipping it to a public server is a user decision.
-2. The server does not link any of it. `ti4-server` depends on `ti4-engine`(legacy facade), `ti4-rule-bot`, `ti4-host`;
-   not `ti4-mcts`, `ti4-engine-search`, `ti4-mcts-net`. Bot kinds are `IN_PROCESS_BOT_KINDS = [random, smart]`
-   (`session/registry.rs:522`). New work: a bot kind pair, a per-seat agent that converts the live legacy `Game` to a core
-   `Position` (`ti4-engine-core-bridge/native_play.rs::from_legacy` exists, unverified for mid-game production use),
-   determinised roots, net cache, time bound, fallback.
-3. Public mode refuses ML bots (`TI4_PUBLIC=1`, `http/games.rs` add-bot) and the lobby endpoint only accepts `random|smart`.
-   MCTS kinds would need an explicit allowance there (it is an in-process bot, not the external ML bot agent).
-4. Net: `net-gb` is 476,636 bytes (`/root/deploytmp/mcts-data/distill/net-gb/weights.t4w`); size is no problem for the
-   server binary or an asset dir. Not copied yet. Not for wasm (out of scope).
-5. Box state: load ~23, train jobs running; per-move timing on this box would be unreliable and was not measured.
+* Alpha ran `9af209f4` (integration 30, RULES_VERSION 36): no engine mismatch.
+* Merged `core-mcts-selfplay-3` (head `2c77bd1b4`, 30 commits) as one merge commit. It is not separable: `net-gb` is a feature-version-2
+  net and needs the Xxcha and strategy-card-secondary tree kinds (`15f1ed8da`, `6b29e90d4`), seat specs and the net evaluator
+  (`7e1b4746d`, `ec6ca1d03`), the attention-pool-capable net crate (`c2dc20c09`, mean-pool nets unchanged) and the faster forward
+  pass (`ca2338c8e`). It also carries the staging rule bot version 7 knobs (`e800e00fd`): **all off by default, `BOT_VERSION` and
+  `MAX_BOT_VERSION` stay 6**, the unit test asserts the knobs are off in v1 to v6; no shipped rule bot behaviour changes.
+* Not taken: `core-mcts-distill-1` (7 commits: self-play `--rule3`/`--record` tooling, docs, scripts; nothing the product needs, the
+  net itself is a 476,636-byte file), production stage 0, features v3, payment, combat-resolve.
 
-## Decisions needed from the user
-* OK to reconsolidate selfplay-3 + distill-1 (+ production-stage0 or not) into a new line and deploy that line to alpha?
-  (Smallest option: merge only what seats.rs/NetEvaluator need, i.e. selfplay-3 and the distill net tooling, excluding stage 0.)
-* Fallback policy outside 4p/Sol-Letnev-Xxcha-JolNar/Learn-to-play/RV36: proposed = lobby refuses MCTS kinds for those
-  setups with a clear message (no silent downgrade), and in-game any search error/timeout answers with the smart bot.
-* Effort levels: proposed fast 64 sims, strong 256 sims (per task default); needs a timing run on an idle core.
+## What was built
+
+* `crates/ti4-mcts-bot` (new): `MctsSeat` = a **shadow position** of the server's game. The server asks its deciders one question
+  at a time and never exposes the typed core, so the shadow starts from a clone of the table's own `GameStart` and is fed every
+  answer of every seat in order (a *tape*, taken outside the replay layer so replayed answers count) through `Position::answer_id`,
+  the way the self-play driver replays a game. At the seat's own question the shadow stands at the same question; `MctsAgent`
+  (the bench agent, `gumbel=0`, `m=8`, tree reuse on, hidden cards determinised) searches it. Seats are matched by player id through
+  the core's owners table. The shadow's option ids must equal the server's question, else the seat is dead.
+  `ti4-engine-search::start_from(GameStart)` and `NetEvaluator::from_bytes` were added for it.
+* The search handles the 13 tree kinds; production, payments, hits, retreats, votes, trade, tokens go to the rule bot with its view
+  inside the agent, exactly as the benches' seat spec (`mcts:net=...,sims=...,m=8,gumbel=0`). Rule bot version: the worker thread's
+  (shipped 6); the benches used the staging 7, which differs only in Xxcha knobs that are off here.
+* Net: `net-gb`, embedded in the binary (`crates/ti4-mcts-bot/assets/net-gb.t4w`, sha256 `38fdf551...ace0c`, 476,636 bytes; the server
+  binary grew from 26.1 MB to 28.9 MB with the search code). No deploy script change.
+* Server: `SeatController::BotMctsFast/BotMctsStrong`, lobby kinds `mcts-fast` / `mcts-strong` (named "MCTS fast N" / "MCTS strong N"),
+  `MctsDecider` (rule bot = the `smart` decider answers every question the search cannot, with the same think-delay and history
+  handshake), `/health` gained an `mcts` counters object (answered, searched, total_ms, max_ms, fallbacks).
+* Public mode: the kinds are in-process, so they stay allowed under `TI4_PUBLIC=1` (only the external ML bots are refused); tested.
+* UI: a "Kind of the next bot" select in the lobby bot picker (only shown when the server lists an MCTS kind), a hint, and badges.
+  Screenshots: `web/e2e/screenshots/HQ-mcts-bot-picker` (`npm run screenshots -- HQ`).
+
+## Effort levels and timing
+
+| level | sims full/fast per search | measured (release server, loopback, real game, load 9-15) |
+|---|---|---|
+| fast | 64 / 16 | 21 ms per searched question, longest 97 ms; 10 ms per answered question |
+| strong | 256 / 64 | 75 ms per searched question, longest 330 ms; 31 ms per answered question |
+
+Seed 3 / seed 5 games through HTTP + websocket, one MCTS seat, two rule bots, a random host; `tools/mcts/alpha_play.mjs`. These are
+release numbers at load ~10 to 15 (other lanes running); the debug test build is about 40 times slower (3.2 s per searched question
+for strong), which is why the integration tests are named `slow_`. Each search is also capped at 8 s wall clock
+(`ti4_mcts_bot::MAX_SEARCH`, the answer is then the best so far). Strong is far under a second, so the 256 level stays; no
+level was lowered. The alpha box has the same CPU as this one; nothing here depends on cores (one thread per MCTS seat).
+
+## Outside what the net was trained on
+
+Trained: 4 players, Sol / Letnev / Xxcha / Jol-Nar, Learn-to-play map (`4pLearnToPlayPoK`), Prophecy of Kings strategy cards (`pok`),
+no Thunder's Edge, RULES_VERSION 36 (the only version the server plays).
+* **Lobby refusal, never a silent downgrade.** Adding an MCTS bot to a table with another player count, map, strategy card set or
+  Thunder's Edge on is a 400 with the reason and "use the Rule bot"; at Start the drawn factions must be exactly the four (the host
+  chooses each faction in the lobby), else the Start is refused with the reason. Default lobbies (card set `te`, random map) are
+  therefore refused until the host picks map and cards.
+* **In-game fallback to the rule bot.** Any shadow desync, net load failure, search error, panic, or an answer that is not an option of
+  the server's question answers with the `smart` bot (never an error; a lost shadow keeps the seat on the rule bot for the game; one
+  warning is logged per seat; `/health.mcts.fallbacks` counts).
+* A game loaded from disk after a server restart has no kept start: its MCTS seats **play the rule bot** from then on (stated limit;
+  undo / redo inside a running server keep the shadow). A deploy restart therefore turns running MCTS games into rule-bot games.
+* Rollback caveat: a game started with an MCTS seat stores `mcts-fast` in its saved seats; the previous release cannot read such a
+  game. Finish or delete those games before a rollback (alpha: only games made after this deploy, i.e. none at first).
+
+## Tests (targeted only; no heavy gate)
+
+* `ti4-server` `mcts_bots` (debug, slow): a full 4-player game per level against rule bots through the session path with seat ids that
+  sort against the seat order (no error, finished, search ran, zero fallbacks); a desynced shadow falls back and the game finishes; a
+  seat with no start plays the rule bot; the table-problem wording.
+* `mcts_lobby`: kinds listed in public mode, refusals (3p, 6p, wrong map, wrong cards), acceptance and the faction check at Start.
+* `random_bot_lobby` (kind list updated), web `Lobby.test.tsx`, screenshots HQ.
+* Staging: release server on loopback 18300, one real game per level over HTTP + websocket with `tools/mcts/alpha_play.mjs`.
+* `tools/engine_core/check_production_graph.sh`: the search crates are allowed in the server's tree only; the wasm normal/build tree
+  still must not have them (0 violations); `ti4-perf-alloc` and `mimalloc` made optional (`tools` feature) so the server does not link them.
+
+## Open decisions
+
+* Whether to raise strong above 256 sims (it costs 75 ms; 1024/256 was a further +0.4 points of win share in the scaling data).
+* Making a restarted server keep MCTS seats (needs the table's start stored or rebuilt from the lobby record).
+* Offering MCTS in default lobbies (the host must pick map, cards and four factions now).

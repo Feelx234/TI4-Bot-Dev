@@ -37,7 +37,9 @@ done
 
 PROD_CRATES="${PROD_CRATES:-ti4-host ti4-server ti4-wasm ti4-rule-bot ti4-model ti4-content ti4-calc ti4-engine ti4-chance ti4-engine-chance}"
 WASM_CRATE="${WASM_CRATE:-ti4-wasm}"
-DEV_TOOLS="${DEV_TOOLS:-ti4-engine-core-bridge ti4-engine-core-tests ti4-perf-alloc ti4-training ti4-sim ti4-policy ti4-mlp ti4-review ti4-replayer ti4-cli ti4-bot-agent ti4-selfplay ti4-bridge ti4-legacy ti4-advisor ti4-rule-bot-typed ti4-tensor ti4-mcts-features ti4-mcts-lab ti4-engine-search ti4-mcts ti4-mcts-net xtask}"
+# ti4-mcts, ti4-mcts-net, ti4-mcts-features and ti4-engine-search are NOT dev tools any more: the native server links them through
+# ti4-mcts-bot (docs/MCTS_ALPHA.md, user decision 2026-11-11). The wasm still must not (check 3).
+DEV_TOOLS="${DEV_TOOLS:-ti4-engine-core-bridge ti4-engine-core-tests ti4-perf-alloc ti4-training ti4-sim ti4-policy ti4-mlp ti4-review ti4-replayer ti4-cli ti4-bot-agent ti4-selfplay ti4-bridge ti4-legacy ti4-advisor ti4-rule-bot-typed ti4-tensor ti4-mcts-lab xtask}"
 ALLOW_LEND="${ALLOW_LEND:-ti4-engine ti4-engine-core-bridge ti4-engine-core-tests ti4-training ti4-review ti4-replayer ti4-sim ti4-selfplay ti4-cli ti4-mlp ti4-bridge ti4-legacy ti4-advisor}"
 DEV_FEATURES='typed-core|native-subject|observed-count|string-[a-z]+|lend-string'
 
@@ -72,7 +74,13 @@ crate_violations() {
   f="$(grep -oE "feature \"($DEV_FEATURES)\"" <<<"$out" | sort -u | tr '\n' ' ')"
   [[ -n "$f" ]] && echo "VIOLATION $label [normal,build]: thin crate ti4-engine carries $f"
   for t in ti4-engine-core-bridge ti4-engine-core-tests ti4-perf-alloc ti4-mcts-features ti4-mcts-lab ti4-engine-search ti4-mcts ti4-mcts-net; do
+    # The native server links the MCTS bot seat (docs/MCTS_ALPHA.md): the search crates are allowed in its tree and in the dev tree of
+    # the wasm host (which dev-depends on the server), never in a normal or build tree of the wasm or of anything else.
+    case "$t" in
+      ti4-mcts-features|ti4-engine-search|ti4-mcts|ti4-mcts-net) [[ "$p" == ti4-server ]] && continue ;;
+    esac
     out="$(tree "$dir" -p "$p" $extra -e normal,build,dev --prefix none)"
+    if [[ "$p" == ti4-wasm ]]; then case "$t" in ti4-mcts-features|ti4-engine-search|ti4-mcts|ti4-mcts-net) out="$(tree "$dir" -p "$p" $extra -e normal,build --prefix none)" ;; esac; fi
     grep -q "^$t " <<<"$out" && echo "VIOLATION $label [normal,build,dev]: tree contains $t"
   done
   return 0

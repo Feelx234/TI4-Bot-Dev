@@ -107,6 +107,11 @@ pub enum SeatController {
     /// win, build when short of units, take favourable trades) and the rest at random. See
     /// [`ti4_rule_bot`].
     BotSmart,
+    /// The MCTS bot at 64 simulations per full search (`docs/MCTS_ALPHA.md`): the 13 tree kinds searched with the net, the rest by
+    /// the rule bot, which also answers when the search cannot.
+    BotMctsFast,
+    /// The MCTS bot at 256 simulations.
+    BotMctsStrong,
 }
 
 impl SeatController {
@@ -114,7 +119,20 @@ impl SeatController {
     /// credential, no connection, never taken over.
     #[must_use]
     pub const fn is_in_process_bot(&self) -> bool {
-        matches!(self, Self::BotRandom | Self::BotSmart)
+        matches!(
+            self,
+            Self::BotRandom | Self::BotSmart | Self::BotMctsFast | Self::BotMctsStrong
+        )
+    }
+
+    /// The search level of an MCTS seat.
+    #[must_use]
+    pub const fn mcts_level(&self) -> Option<ti4_mcts_bot::Level> {
+        match self {
+            Self::BotMctsFast => Some(ti4_mcts_bot::Level::Fast),
+            Self::BotMctsStrong => Some(ti4_mcts_bot::Level::Strong),
+            _ => None,
+        }
     }
 }
 
@@ -180,6 +198,10 @@ pub struct SessionConfig {
     /// The table of a new game as the native setup built it (`ti4_host::setup::create_start`): the worker plays it without loading a
     /// string position. `state` is its opening state (what the init record stores). A restart replays from `state` instead.
     pub start: Option<ti4_engine::core_setup::GameStart>,
+    /// A copy of `start` for the shadow positions of the MCTS seats (`ti4_mcts_bot`). Kept through restarts (an undo replays from the
+    /// opening state, the shadow from this start); `None` for a table with no MCTS seat and for a game loaded from disk, whose MCTS seats
+    /// then play the rule bot.
+    pub mcts_start: Option<std::sync::Arc<ti4_engine::core_setup::GameStart>>,
 }
 
 impl batch::ReplayBasis for SessionConfig {
@@ -244,6 +266,7 @@ impl SessionConfig {
             resume: None,
             opening: None,
             start: None,
+            mcts_start: None,
         }
     }
 
@@ -281,6 +304,13 @@ impl SessionConfig {
     #[must_use]
     pub fn with_start(mut self, start: ti4_engine::core_setup::GameStart) -> Self {
         self.start = Some(start);
+        self
+    }
+
+    /// The start the shadows of the MCTS seats begin from (a copy of [`Self::with_start`]'s).
+    #[must_use]
+    pub fn with_mcts_start(mut self, start: ti4_engine::core_setup::GameStart) -> Self {
+        self.mcts_start = Some(std::sync::Arc::new(start));
         self
     }
 

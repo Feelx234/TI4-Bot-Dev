@@ -1,0 +1,17 @@
+[package]
+name = "ti4-mcts-bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The MCTS bot as a product seat (docs/MCTS_ALPHA.md): a shadow position of the server's game, replayed from the answers of every seat, searched by ti4-mcts with the embedded net-gb weights. Native server only: never in the wasm."
+
+[dependencies]
+ti4-mcts = { path = "../ti4-mcts", default-features = false }
+ti4-mcts-net = { path = "../ti4-mcts-net" }
+ti4-engine-search = { path = "../ti4-engine-search", default-features = false }
+ti4-engine-core.workspace = true
+ti4-engine = { workspace = true, features = ["production"] }
+
+[lints]
+workspace = true
