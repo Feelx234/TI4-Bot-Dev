@@ -68,9 +68,10 @@ pub fn play(pos: &mut Position, agents: &mut [Box<dyn SeatAgent>], limits: Limit
                     }
                 };
                 let answer = decision.answer.clone();
+                let ask = format!("{:?}", choice.ask);
                 let pick = if observe { pos.resolve(&answer) } else { None };
                 if let Err(e) = pos.apply(decision) {
-                    error = Some(format!("seat {seat}: {e}"));
+                    error = Some(format!("seat {seat}: {e} (ask {ask}, answer {answer:?})"));
                     break;
                 }
                 let rec = Record { seat, answer };

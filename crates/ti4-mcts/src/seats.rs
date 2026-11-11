@@ -14,6 +14,7 @@
 //! | `gumbel` | the root's Gumbel scale (0 at evaluation, 1 at self-play) | `0` |
 //! | `m` | root candidates considered | `8` |
 //! | `seed` | the search seed (mixed with the game seed and the seat) | `Config::default` |
+//! | `rule` | tree kinds (`draft+secondary`, names of `TreeKind::name`) whose root question the rule bot answers | none |
 //! | `peek` | `1`: perfect information (tests only); `0`: determinised roots | `0` |
 //! | `reuse` | `0`/`1` tree reuse | `1` |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
@@ -154,6 +155,12 @@ impl SeatSpec {
                 "gumbel" => cfg.gumbel_scale = v.parse().map_err(|e| bad(&e))?,
                 "m" => cfg.max_considered = v.parse().map_err(|e| bad(&e))?,
                 "seed" => cfg.seed = v.parse().map_err(|e| bad(&e))?,
+                "rule" => {
+                    for name in v.split('+').filter(|n| !n.is_empty()) {
+                        let kind = ti4_mcts_features::kind::TreeKind::ALL.iter().find(|k| k.name() == name).ok_or_else(|| bad(&format!("unknown tree kind {name}")))?;
+                        cfg.rule_kinds |= 1 << kind.index();
+                    }
+                }
                 "peek" => peek = v == "1",
                 "reuse" => cfg.reuse = v == "1",
                 "mode" => match v {
