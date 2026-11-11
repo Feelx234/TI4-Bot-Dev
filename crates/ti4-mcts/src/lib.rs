@@ -26,6 +26,8 @@
 pub mod agent;
 pub mod canon;
 pub mod eval;
+pub mod greedy;
+pub mod greedy_data;
 pub mod gumbel;
 pub mod play;
 pub mod round;

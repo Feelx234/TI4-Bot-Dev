@@ -17,6 +17,7 @@ fn check(dir: &Path) -> (usize, f32) {
     let vp = npy::read(&dir.join("out_vp.npy")).expect("out_vp");
     let logits = npy::read(&dir.join("out_logits.npy")).expect("out_logits");
     let seats = net.dims.seats;
+    let gain = npy::read(&dir.join("out_gain.npy")).ok();
     let mut s = Scratch::default();
     let (mut at, mut worst) = (0usize, 0f32);
     for (i, e) in recs.iter().enumerate() {
@@ -27,6 +28,14 @@ fn check(dir: &Path) -> (usize, f32) {
         for k in 0..seats {
             worst = worst.max((out.win[k] - win.f[i * seats + k]).abs());
             worst = worst.max((out.vp[k] - vp.f[i * seats + k]).abs());
+        }
+        if let Some(g) = &gain {
+            // The greedy head: [seats][6] class logits per record (the value-only pass gives them too).
+            assert_eq!(out.gain.len(), seats * ti4_mcts_net::GAIN_CLASSES, "{}: the net has the greedy head", dir.display());
+            assert_eq!(out.gain, value.gain);
+            for (k, v) in out.gain.iter().enumerate() {
+                worst = worst.max((v - g.f[i * out.gain.len() + k]).abs());
+            }
         }
         for (j, l) in out.logits.iter().enumerate() {
             worst = worst.max((l - logits.f[at + j]).abs());

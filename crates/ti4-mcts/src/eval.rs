@@ -255,7 +255,7 @@ impl NetEvaluator {
     /// Weights that do not parse, or feature widths that are not this build's.
     pub fn from_bytes(raw: &[u8]) -> Result<Net, String> {
         let net = Net::from_bytes(raw)?;
-        if !net.fits(FS, FP, FO, FG, FA, MAX_SYS, MAX_OBJ, SEATS) {
+        if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
             return Err(format!("the net's feature widths {:?} are not this build's", net.dims));
         }
         Ok(net)

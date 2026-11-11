@@ -87,7 +87,7 @@ pub fn keep(choice: &Choice, seen: &dyn SeatView, me: &PlayerId) -> Option<Vec<u
 /// Strengthen Bonds: accept an offer that hands the seat a rival's Support for the Throne.
 #[must_use]
 pub fn answer(choice: &Choice, seen: &dyn SeatView, me: &PlayerId) -> Option<usize> {
-    if !tuning::bw_enabled() || !tuning::bw_holdings() {
+    if !tuning::bw_enabled() || !tuning::bw_holdings() || tuning::get().no_support_trade {
         return None;
     }
     let subtype = choice.context.as_ref().map(|c| c.subtype.as_str())?;

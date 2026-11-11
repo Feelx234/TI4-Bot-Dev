@@ -104,7 +104,7 @@ fn self_play_tables_record_full_searches_into_shards() {
     use ti4_mcts_features::npy;
     use ti4_mcts_features::shard::ShardWriter;
 
-    let spec = SeatSpec::Mcts(Box::new(MctsSpec { cfg: Config { sims_full: 4, sims_fast: 2, gumbel_scale: 1.0, ..Config::default() }, eval: EvalSpec::RulePrior, peek: false }));
+    let spec = SeatSpec::Mcts(Box::new(MctsSpec { cfg: Config { sims_full: 4, sims_fast: 2, gumbel_scale: 1.0, ..Config::default() }, eval: EvalSpec::RulePrior, peek: false, greedy: None }));
     let specs = vec![spec.clone(), SeatSpec::Rule, spec.clone(), spec];
     let g = play_table(7, &specs, Limits { max_steps: 2500, max_rounds: 30 }, Some(3)).unwrap();
     assert_eq!(g.error, None);

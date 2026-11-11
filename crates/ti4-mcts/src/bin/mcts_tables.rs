@@ -44,6 +44,7 @@ fn main() {
         std::process::exit(2)
     };
     let bot_version = bot_version_from_args(&args).unwrap_or_else(|e| fail(e));
+    ti4_mcts::seats::set_no_support_trade(args.iter().any(|a| a == "--no-support-trade"));
     let input = PathBuf::from(get("--tables").unwrap_or_else(|| fail("--tables IN.jsonl".to_owned())));
     let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out OUT.jsonl".to_owned())));
     let workers: usize = get("--workers").and_then(|v| v.parse().ok()).unwrap_or(4).max(1);
@@ -105,6 +106,11 @@ fn main() {
                                 m.insert("factions".into(), json!(g.factions));
                                 m.insert("z".into(), json!(z));
                                 m.insert("vp".into(), json!(vp));
+                                m.insert("support_vp".into(), json!(g.support_vp));
+                                let gr: Vec<Value> = g.seats.iter().map(|s| s.greedy.map_or(Value::Null, |x| json!([x.decisions, x.afterstates, x.terminal, x.failed, x.secs, x.diag_n, x.diag_rule, x.diag_search, x.diag_rule_search]))).collect();
+                                if gr.iter().any(|v| !v.is_null()) {
+                                    m.insert("greedy".into(), json!(gr));
+                                }
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
                                 m.insert("error".into(), json!(g.error));

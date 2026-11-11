@@ -70,6 +70,8 @@ pub struct Counts {
     pub full: u64,
     /// Searches whose determinised root asked another question than the game (run on the real position instead).
     pub undetermined: u64,
+    /// Tree questions the greedy chooser answered.
+    pub greedy: u64,
 }
 
 /// The search seat.
@@ -87,6 +89,8 @@ pub struct MctsAgent {
     pub records: Vec<SearchResult>,
     /// The self-play recorder (lane L8): every search's root value, and the features + improved policy of the full searches.
     pub recorder: Option<crate::selfplay::Recorder>,
+    /// The greedy chooser (`greedy=PATH` of the seat spec, docs/MCTS_GREEDY_VALUE.md): from its round on it answers the tree questions.
+    pub greedy: Option<crate::greedy::Greedy>,
     /// The last search's result.
     pub last: Option<SearchResult>,
     /// The first failed expansions' messages (at most 4; diagnostics).
@@ -109,6 +113,7 @@ impl MctsAgent {
             record: false,
             records: Vec::new(),
             recorder: None,
+            greedy: None,
             last: None,
             error_samples: Vec::new(),
             tree: None,
@@ -240,6 +245,38 @@ impl SeatAgent for MctsAgent {
         }
         let actor = choice.actor.0;
         let lm = self.last_move.filter(|(s, _)| is_move(choice) && *s == actor);
+        if let Some(g) = self.greedy.as_mut() {
+            if pos.round() >= g.spec.from_round {
+                if let Some(option) = g.choose(pos, choice, lm) {
+                    self.counts.greedy += 1;
+                    if g.spec.diag {
+                        let cands = candidates(pos, choice, lm);
+                        if cands.len() > 1 {
+                            let rule = self.fallback.pick(pos).ok().map(|(i, _, _, _)| i);
+                            // The search of this seat (a copy of the agent's search; its tree is not kept).
+                            let searched = self.search(pos, choice, cands, lm).ok().map(|r| r.option);
+                            self.tree = None;
+                            self.cursor = None;
+                            if let Some(g) = self.greedy.as_mut() {
+                                g.stats.diag_n += 1;
+                                g.stats.diag_rule += u64::from(rule == Some(option));
+                                g.stats.diag_search += u64::from(searched == Some(option));
+                                g.stats.diag_rule_search += u64::from(searched.is_some() && searched == rule);
+                            }
+                        }
+                    }
+                    self.tree = None;
+                    self.cursor = None;
+                    let pick = choice.pick(option).ok_or("the chosen option has no pick")?;
+                    self.last_move = after_pick(choice, choice.opts.as_slice().get(option));
+                    return Ok(Answer::Pick(pick).into());
+                }
+            } else if g.spec.early_rule {
+                self.counts.delegated += 1;
+                self.last_move = None;
+                return self.fallback.decide(pos, choice);
+            }
+        }
         let cands = candidates(pos, choice, lm);
         let option = if cands.len() == 1 {
             self.counts.forced += 1;

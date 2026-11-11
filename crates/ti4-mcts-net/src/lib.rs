@@ -580,6 +580,21 @@ pub struct Out {
     pub vp: Vec<f32>,
     /// Raw option logits (before the filter mask).
     pub logits: Vec<f32>,
+    /// The greedy head (nets that have one, `docs/MCTS_GREEDY_VALUE.md`): `[seats][GAIN_CLASSES]` logits of the victory points each seat
+    /// gains until the end of the round (classes 0, 1, 2, 3, 4, 5 or more), actor-relative like `win`. Empty without the head.
+    pub gain: Vec<f32>,
+}
+
+/// Classes of the greedy head: the gain 0, 1, 2, 3, 4 and 5 or more.
+pub const GAIN_CLASSES: usize = 6;
+
+/// The greedy head: per seat `g2(relu(g1([h, seat token])))`, the same weights for every seat.
+#[derive(Debug, Clone)]
+struct GainHead {
+    /// `g1` on the pooled `h` (with the bias) and on the seat token.
+    h: Linear,
+    seat: Linear,
+    out: Linear,
 }
 
 impl Out {
@@ -632,6 +647,7 @@ pub struct Net {
     p1_kind: Vec<f32>,
     p2: Vec<f32>,
     p2_b: f32,
+    gain: Option<GainHead>,
 }
 
 fn usize_of(v: &serde_json::Value, key: &str) -> Result<usize, String> {
@@ -771,7 +787,16 @@ impl Net {
                 Some(AttnPool { q, cond: t.linear("pool_cond", d, 2 * d)?, kv: t.linear("pool_kv", 2 * d, d)?, out: t.linear("pool_out", d, (nq + 1) * d)? })
             }
         };
+        let gain = if t.names.iter().any(|(n, _, _)| n == "g1.weight") {
+            let g1 = t.linear("g1", hh, 3 * d)?;
+            let mut h = g1.columns(0, 2 * d);
+            h.b.clone_from(&g1.b);
+            Some(GainHead { h, seat: g1.columns(2 * d, 3 * d), out: t.linear("g2", GAIN_CLASSES, hh)? })
+        } else {
+            None
+        };
         Ok(Self {
+            gain,
             sys_in: t.linear("sys_in", d, dims.fs)?,
             adj_bias: t.get("adj_bias", &[cfg.heads])?.to_vec(),
             self_bias: t.get("self_bias", &[cfg.heads])?.to_vec(),
@@ -969,6 +994,23 @@ impl Net {
         self.v_win.row(&hv, &mut win);
         let mut vp = vec![0.0; dm.seats];
         self.v_vp.row(&hv, &mut vp);
+        let mut gain = Vec::new();
+        if let Some(g) = &self.gain {
+            let mut base = vec![0.0; hh];
+            g.h.row(&h, &mut base);
+            let mut hid = vec![0.0; hh];
+            let mut l = vec![0.0; GAIN_CLASSES];
+            for r in 0..dm.seats {
+                hid.copy_from_slice(&base);
+                let at = ns + r;
+                g.seat.add_row(&tokens[at * d..(at + 1) * d], &mut hid);
+                for v in &mut hid {
+                    *v = v.max(0.0);
+                }
+                g.out.row(&hid, &mut l);
+                gain.extend_from_slice(&l);
+            }
+        }
         // 4. The policy head.
         let k = if policy { e.mask.len() } else { 0 };
         let mut base = vec![0.0; hh];
@@ -1026,7 +1068,7 @@ impl Net {
         s.tokens = tokens;
         s.valid = valid;
         s.row = row;
-        Out { win, vp, logits }
+        Out { win, vp, logits, gain }
     }
 
     /// The index of the best kept option (`mask`), the net's greedy answer; `None` for a record without a kept option.

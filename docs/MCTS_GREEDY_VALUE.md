@@ -1,0 +1,80 @@
+# The greedy value network (lane greedy-1)
+
+Branch `core-mcts-greedy-1` (from `core-mcts-alpha-1` + `core-mcts-features-v3`). Not pushed. Times Berlin. Idea of the user: a value net that predicts, per seat, the victory
+points the seat GAINS until the end of the current round (6 classes: 0, 1, 2, 3, 4, 5 or more), and a bot that is greedy on it: apply each candidate option, evaluate the
+afterstate for all four seats, pick the option where "my expected gain" beats the opponents' the most. Horizon: end of round only.
+
+## 1. Design and decisions
+
+### 1.1 End of the round
+
+The engine's round counter (`Position::round()`, `core.meta().round`) is incremented in `begin_next_round`, which runs at the start of the NEXT strategy phase, i.e. after the
+action phase, the status phase (scoring, readying) and the agenda phase of the round. So "end of round R" = the first question of round R+1 (or the end of the game). The label of a
+position of round R is `vp(first position of round R+1) - vp(position)` per seat; points scored in the status phase of round R (public/secret objectives, Imperial is an action) and
+points from the agenda phase count. The round counter moves before nothing else scores, so no point of round R leaks into R+1.
+
+* **Game ends mid-round** (a seat reaches 10 VP, the engine ends the game at once): the window closes at the end position; the gain is whatever the seat has then.
+* **Final round / round cap** (the harness stops at round 12): the open window closes with the last position's points.
+* **Class clamp**: gains below 0 (a seat can lose a point: Support for the Throne returned, a lost relic effect) count as class 0; 5 or more is the top class.
+* **Support for the Throne**: see 1.5; the points a seat holds from exchanges of the note are subtracted from the label ("points from play").
+
+### 1.2 The score
+
+* Expected gain `E[g] = sum_k p_k v_k` with `v = (0, 1, 2, 3, 4, v_top)`. The top class (5 or more) is very rare (about 0.07 % of seat-positions, section 2), so its value hardly
+  matters; chosen `v_top = 5.5` (the key `top=`; the mean of the 5+ labels is reported in section 2 and is within 0.1 of it).
+* The afterstate's value for a seat is `(vp_after - vp_now) + E[g | afterstate]`: the points the walk to the afterstate already gave (a scored objective, a point from an action)
+  plus the net's expectation of the rest of the round. The net itself only predicts the gain from ITS position on.
+* Criterion (key `crit=`): `mean` (default): `E_me - mean(E_rivals)`; `max`: `E_me - max(E_rivals)`; `own`: `E_me` alone (ablation). Ties: the lowest option index.
+
+### 1.3 Positions, afterstates, what the data is
+
+* An afterstate of an option is "the position after the option and after the engine's walk to the next tree question": the same walk as the search's expansion
+  (`advance_to_tree_decision`: the rule bot with its view answers the small asks, a tree question with a single answer is taken, dice are sampled from a stream seeded by the game
+  and the option). That position is by construction the **pre-decision position of the next tree question**, which is exactly what every record of the existing shards is. So the
+  training positions are ordinary tree-question positions (any actor, any kind) and no separate "afterstate" encoding exists: afterstates ARE decision positions of the next question.
+  What differs is only the selection: the played line visits only the afterstate of the option actually played, so the net sees the unplayed options' afterstates only through
+  other games (the epsilon-exploration of the data generator widens this, section 2).
+* The encoding is the actor's view of the question's asker (an afterstate whose next question is a rival's is encoded from the rival's view). To avoid reading rivals' hidden cards,
+  the root is **determinised** for the deciding seat (as the search's root) before the options are applied.
+* Combat dice: a move into a contested system does not roll at the move option (the fleets are still moving); the dice are rolled when the movement ends. An afterstate that
+  passes a roll samples it once (`dice=N` averages N samples; the sample stream is seeded by the game seed, the decision and the option, so the bot is deterministic). Limitation: with one
+  sample the contested afterstates are noisy; `combat=markov` (branch `core-mcts-combat-resolve-1`) was not tried.
+
+### 1.4 Net
+
+The v3 feature encoder (`FEATURE_VERSION 3`) and the existing trunk (d48, 2 system blocks, 1 joint block, mean readout). A second head `gain` (config flag `gain`, default off): per seat
+`g2(relu(g1([h, seat token])))`, `h` the pooled readout of the policy/value net (2d), the seat token of the actor-relative seat k (d), `g1: 3d -> 64`, `g2: 64 -> 6`, the same weights for
+every seat (the seat position embedding tells them apart). Outputs `[4][6]` logits in the actor-relative seat order of the win head. The weights file format is unchanged (two extra
+tensors `g1.*`, `g2.*`; a net without them loads as before; Rust `Out.gain` is empty). The greedy net is a separate net file: initialised from scratch-v3's trunk, then trained on the gain loss
+only (the policy and win heads of that file are stale and unused). Reasons: a frozen trunk trained for the win has no reason to carry the round-gain information; sharing one file for both
+objectives would need a joint loss and a lot more data. A later hybrid may use the same file with its win head re-trained.
+
+### 1.5 Support for the Throne
+
+User requirement: the notes must not be exchanged in the games we label and bench, so no VP moves by trade (a note received scores a point for the holder immediately; it goes back
+when its holder activates the owner's home system, which loses it again).
+
+* The engine: `Position::support_vp()` (new) sums the ledger's `SupportForTheThrone` rows per seat (a receipt +1, the return -1). Trades: `answer_transaction` / `propose_transaction`
+  asks, answered by the rule bot (also inside every MCTS seat's delegation).
+* Knob `no_support_trade` (rule bot tuning, off in every bot version; set by the harness flag `--no-support-trade` of `mcts_tables` and `mcts_greedy_data`, installed per game on the
+  thread): the seat never proposes, accepts or answers a transaction whose text names a Support (either side), and the backward-planning holdings answer never accepts one.
+  The shipped bot is unchanged (`BOT_VERSION` 6; v7 staging unchanged; test: the knob is off in v1-v7).
+* Labels: the collector subtracts from every seat's window the Support points it gained in that window, so even games with exchanges give "points from play" labels. The data of
+  section 2 was generated with the knob on (zero exchanges) and, for the count, a 200-game set with exchanges allowed (section 2.3).
+
+### 1.6 Noise of the label and how to reduce it
+
+A label is the outcome of ONE playout from the position (the dice, the opponents' choices, the hidden cards drawn later). Its variance is large next to the signal: a seat's gain in the rest
+of a round is mostly 0 or 1 and decided by who gets to score. The net learns the conditional distribution (the class probabilities), so the noise costs calibration data, not bias, but
+distinguishing two options needs a difference of options' expected gains that is far below one playout's spread. Reduction: forkeval-style forks (branch `core-mcts-production-stage0`,
+worktree `agent-abc2bdb5c8c25d588`, tools `forkeval`/`playlog`): from the same position several playouts with different seeds give a distribution per position; K forks cut the variance
+of the label by K. Not done in this lane (the single playout of 1.8 M positions is already a large sample); the natural next step is K = 4 forks at the positions of an option set (all
+afterstates of one decision with the same seeds) to train the CONTRAST between options directly.
+
+### 1.7 Hybrid hook (not built)
+
+`GreedySpec.win_net` / `win_weight` (seat keys `winnet=`, `winw=`): the score becomes `gain score + winw * (P_win,me - mean P_win,rivals)` with the win probability of a win net on the same
+afterstate (one more forward pass). Default weight 0 = off; it is a hook only (untested beyond compiling). The intended design: a net trained on the end-of-game win with the same
+afterstate encoding, weighted by the round (the end-of-round gain is the dense signal early, the win head the long-term one), possibly learned.
+
+## 2. Data

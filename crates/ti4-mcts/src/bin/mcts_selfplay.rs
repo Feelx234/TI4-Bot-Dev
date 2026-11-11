@@ -291,10 +291,10 @@ fn main() {
     let league_paths: Vec<String> = get("--league").map(|t| t.split(',').filter(|x| !x.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
     let league: Vec<MctsSpec> = league_paths
         .iter()
-        .map(|p| MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(nets.get(p).unwrap_or_else(|e| fail(e))), peek })
+        .map(|p| MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(nets.get(p).unwrap_or_else(|e| fail(e))), peek, greedy: None })
         .collect();
     let o = Opts {
-        spec: MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(net), peek },
+        spec: MctsSpec { cfg: cfg.clone(), eval: EvalSpec::Net(net), peek, greedy: None },
         league,
         league_frac: num("--league-frac", 0.0),
         generation: num("--gen", 0.0) as u32,

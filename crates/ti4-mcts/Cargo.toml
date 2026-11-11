@@ -22,6 +22,11 @@ path = "src/bin/mcts_selfplay.rs"
 required-features = ["tools"]
 
 [[bin]]
+name = "mcts_greedy_data"
+path = "src/bin/mcts_greedy_data.rs"
+required-features = ["tools"]
+
+[[bin]]
 name = "mcts_tables"
 path = "src/bin/mcts_tables.rs"
 required-features = ["tools"]
