@@ -92,7 +92,7 @@ def seat(r, kind):
         def wrapper(g, on_rule=False):
             gf, gu = r.choice([2, 3]), r.choice([5, 6, 7])
             gp = g.get("gp_rule", 1.0) if on_rule else g.get("gp", 0.5)
-            return f"goal({g['name']},gp={gp},gfrom={gf},guntil={gu},ghand=8)", "%s:gfrom%d:guntil%d" % (g["name"], gf, gu)
+            return f"goal({g['name']},gp={gp},gfrom={gf},guntil={gu},ghand=8{g.get('extra', '')})", "%s:gfrom%d:guntil%d" % (g["name"], gf, gu)
         g = r.choices(GOALS, [x["weight"] for x in GOALS])[0]
         u = r.random()
         gk = ""

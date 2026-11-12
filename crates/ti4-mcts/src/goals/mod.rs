@@ -28,6 +28,7 @@ pub mod raider;
 pub mod swarm;
 pub mod techrush;
 pub mod warsun;
+pub mod mecatol_camper;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -91,12 +92,13 @@ pub fn head(name: &str) -> Option<Arc<dyn GoalHead>> {
         "techrush" => Some(Arc::new(techrush::TechRush)),
         "warsun" => Some(Arc::new(warsun::WarSun)),
         "home_invasion" => Some(Arc::new(home_invasion::HomeInvasion)),
+        "mecatol_camper" => Some(Arc::new(mecatol_camper::MecatolCamper)),
         _ => None,
     }
 }
 
 /// The registered names.
-pub const NAMES: &[&str] = &["land_grab", "starve", "doom", "explorer", "factory", "frontline_pds", "leech", "raider", "swarm", "techrush", "warsun", "home_invasion"];
+pub const NAMES: &[&str] = &["land_grab", "starve", "doom", "explorer", "factory", "frontline_pds", "leech", "raider", "swarm", "techrush", "warsun", "home_invasion", "mecatol_camper"];
 
 /// A seat's goal settings.
 #[derive(Clone)]
