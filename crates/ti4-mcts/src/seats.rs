@@ -152,12 +152,30 @@ impl NetCache {
     }
 }
 
+/// Option-feature weights of a chooser: a JSON array of numbers in a file.
+fn read_weights(path: &str) -> Result<Vec<f32>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: Vec<f32> = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    Ok(v)
+}
+
+/// The seat's net, when its evaluator is a net.
+fn seat_net(spec: &MctsSpec) -> Option<Arc<Net>> {
+    match &spec.eval {
+        EvalSpec::Net(n) => Some(Arc::clone(n)),
+        EvalSpec::NetValue { net, .. } => Some(Arc::clone(net)),
+        _ => None,
+    }
+}
+
 /// An MCTS seat's settings.
 #[derive(Debug, Clone)]
 pub struct MctsSpec {
     pub cfg: Config,
     pub eval: EvalSpec,
     pub peek: bool,
+    /// The afterstate chooser (`prod=budget`, `lead=pay`; `docs/MCTS_BUDGET_BUILD.md`).
+    pub choose: crate::choose::ChooseSpec,
 }
 
 /// Who plays a seat.
@@ -182,6 +200,7 @@ impl SeatSpec {
         let mut cfg = Config { gumbel_scale: 0.0, ..Config::default() };
         let mut eval = None;
         let mut peek = false;
+        let mut ch = crate::choose::ChooseSpec::default();
         for part in rest.split(',').filter(|p| !p.is_empty()) {
             let (k, v) = part.split_once('=').ok_or_else(|| format!("seat {text}: {part} is not KEY=VALUE"))?;
             let bad = |e: &dyn std::fmt::Display| format!("seat {text}: {k}={v}: {e}");
@@ -215,6 +234,26 @@ impl SeatSpec {
                 "m" => cfg.max_considered = v.parse().map_err(|e| bad(&e))?,
                 "seed" => cfg.seed = v.parse().map_err(|e| bad(&e))?,
                 "peek" => peek = v == "1",
+                "prod" => match v {
+                    "budget" => ch.prod = true,
+                    "off" | "rule" => ch.prod = false,
+                    _ => return Err(format!("seat {text}: prod={v}: want budget or off")),
+                },
+                "lead" => match v {
+                    "pay" => ch.lead = true,
+                    "off" | "rule" => ch.lead = false,
+                    _ => return Err(format!("seat {text}: lead={v}: want pay or off")),
+                },
+                "po" => ch.playout = v.parse().map_err(|e| bad(&e))?,
+                "phor" => ch.horizon = v.parse().map_err(|e| bad(&e))?,
+                "pnet" => ch.prod_net = Some(nets.get(v)?),
+                "lnet" => ch.lead_net = Some(nets.get(v)?),
+                "pmargin" => ch.prod_margin = v.parse().map_err(|e| bad(&e))?,
+                "lmargin" => ch.lead_margin = v.parse().map_err(|e| bad(&e))?,
+                "pvp" => ch.prod_vp_w = v.parse().map_err(|e| bad(&e))?,
+                "lvp" => ch.lead_vp_w = v.parse().map_err(|e| bad(&e))?,
+                "prodw" => ch.prod_w = read_weights(v).map_err(|e| bad(&e))?,
+                "leadw" => ch.lead_w = read_weights(v).map_err(|e| bad(&e))?,
                 "reuse" => cfg.reuse = v == "1",
                 "mode" => match v {
                     "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
@@ -233,7 +272,7 @@ impl SeatSpec {
                 }
             }
         }
-        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek })))
+        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch })))
     }
 
     #[must_use]
@@ -306,7 +345,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                agents.push(if crate::prodplan::wanted() { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared))) } else { Box::new(shared) });
+                agents.push(if crate::prodplan::wanted() || m.choose.prod || m.choose.lead { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m))) } else { Box::new(shared) });
             }
         }
     }
@@ -362,7 +401,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                let inner: Box<dyn SeatAgent> = if crate::prodplan::wanted() { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared))) } else { Box::new(shared) };
+                let inner: Box<dyn SeatAgent> = if crate::prodplan::wanted() || m.choose.prod || m.choose.lead { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m))) } else { Box::new(shared) };
                 agents.push(wrap(seat, inner));
             }
         }

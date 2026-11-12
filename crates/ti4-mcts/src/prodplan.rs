@@ -341,12 +341,33 @@ pub struct ProdAgent {
     /// Window records also go here (the oracle reads the realized bundle).
     pub sink: Option<std::rc::Rc<std::cell::RefCell<Vec<Value>>>>,
     dock_pending: bool,
+    /// The afterstate chooser (`prod=budget`, `lead=pay`).
+    pub chooser: Option<crate::choose::Chooser>,
+    /// A secondary's "yes" was chosen with this many tokens: the purchase question that follows buys them.
+    lead_pending: Option<u8>,
+    last_tg: i64,
+    pub choose_log: bool,
 }
 
 impl ProdAgent {
     #[must_use]
     pub fn new(seat: u8, game: u64, inner: Box<dyn SeatAgent>) -> Self {
-        Self { seat, game, inner, win: Win::default(), force: None, sink: None, dock_pending: false }
+        Self { seat, game, inner, win: Win::default(), force: None, sink: None, dock_pending: false, chooser: None, lead_pending: None, last_tg: 0, choose_log: true }
+    }
+
+    /// Wrap with the chooser (a no-op when neither flag is set).
+    #[must_use]
+    pub fn with_chooser(mut self, spec: crate::choose::ChooseSpec, seat_net: Option<std::sync::Arc<ti4_mcts_net::Net>>) -> Self {
+        if spec.prod || spec.lead {
+            self.chooser = Some(crate::choose::Chooser::new(spec, seat_net));
+        }
+        self
+    }
+
+    fn emit(&self, rec: &Value) {
+        if let Some(f) = LOG.get() {
+            let _ = writeln!(f.lock().expect("log lock"), "{rec}");
+        }
     }
 
     fn seat_facts(pos: &Position, seat: u8) -> Value {
@@ -376,6 +397,21 @@ impl ProdAgent {
 
     fn start(&mut self, pos: &Position, q: &Q) {
         self.win = Win { active: true, ..Win::default() };
+        if self.force.is_none() && explore().is_none()
+            && let Some(ch) = self.chooser.as_mut().filter(|c| c.wants_prod())
+        {
+            let facts = Self::seat_facts(pos, self.seat);
+            let mut rec = json!({"kind": "prod", "game": self.game, "seat": self.seat, "round": pos.round(), "system": q.system(), "decision": pos.decisions(), "slots": q.prompt, "before": facts});
+            if let Some((script, log)) = ch.choose_prod(pos, self.seat) {
+                rec["choose"] = log;
+                if script.is_some() {
+                    self.win.script = script;
+                    self.win.explored = true;
+                }
+            }
+            self.win.log = Some(rec);
+            return;
+        }
         let want = self.force.is_some() || explore().is_some() || LOG.get().is_some() || self.sink.is_some();
         if !want {
             return;
@@ -415,6 +451,46 @@ impl ProdAgent {
 }
 
 impl ProdAgent {
+    /// Leadership purchase points (`lead=pay`): the chooser picks the number of tokens; `None` leaves the answer to the rule bot.
+    fn lead_override(&mut self, pos: &Position, choice: &Choice, q: &Q) -> Option<Decision> {
+        let is_yesno = q.ids.iter().any(|i| i == "yes") && q.ids.iter().any(|i| i == "no");
+        if !is_yesno {
+            if let Some(n) = self.lead_pending.take() {
+                return crate::choose::lead_decision(pos, choice, q, n).ok().map(|(d, _)| d);
+            }
+            if crate::budget::lead_point(pos).is_none() {
+                return None;
+            }
+        }
+        // The rule bot's own answer in tokens.
+        let rd = RuleBotAgent::seeing().decide(pos, choice).ok()?;
+        let rule_tokens: u8 = if is_yesno {
+            let yes = q.ids.iter().position(|i| i == "yes").and_then(|i| choice.pick(i));
+            u8::from(pos.resolve(&rd.answer).is_some() && pos.resolve(&rd.answer) == yes)
+        } else {
+            match pos.resolve(&rd.answer) {
+                Some(ti4_engine_core::choice::Pick::Opt(ti4_engine_core::choice::Opt::Production(ti4_engine_core::choice::production::Opt::Set(s)))) => s.buy,
+                _ => 0,
+            }
+        };
+        let (n, mut log) = self.chooser.as_mut()?.choose_lead(pos, self.seat, rule_tokens)?;
+        log["game"] = json!(self.game);
+        log["seat"] = json!(self.seat);
+        log["round"] = json!(pos.round());
+        log["decision"] = json!(pos.decisions());
+        log["before"] = Self::seat_facts(pos, self.seat);
+        log["kind_"] = json!("lead");
+        self.emit(&log);
+        if n == rule_tokens {
+            return None;
+        }
+        let (d, _) = crate::choose::lead_decision(pos, choice, q, n).ok()?;
+        if is_yesno && n >= 1 {
+            self.lead_pending = Some(n);
+        }
+        Some(d)
+    }
+
     /// Knob D: at the seat's action menu, when the answer is not a tactical action and the seat holds a tactic token, spare resources and
     /// a dock system without its command token, activate that dock system for production instead (once more per round: the system then
     /// holds the seat's token). At the activation question that follows the dock system is taken.
@@ -485,6 +561,15 @@ impl SeatAgent for ProdAgent {
                 return Ok(Decision { answer: Answer::Index(i), memory: None });
             }
         }
+        if choice.actor.0 == self.seat {
+            let seen = pos.seen_for(Seat(self.seat));
+            self.last_tg = seen.seat(Seat(self.seat)).map_or(self.last_tg, |v| i64::from(v.trade_goods));
+        }
+        if choice.actor.0 == self.seat && q.subtype == "buy_token_with_influence" && self.chooser.as_ref().is_some_and(crate::choose::Chooser::wants_lead) {
+            if let Some(d) = self.lead_override(pos, choice, &q) {
+                return Ok(d);
+            }
+        }
         let gated = ti4_rule_bot::tuning::gated();
         if gated {
             ti4_rule_bot::tuning::set_gate(Some(true));
@@ -517,6 +602,11 @@ impl SeatAgent for ProdAgent {
 
 impl Drop for ProdAgent {
     fn drop(&mut self) {
+        if let Some(ch) = &self.chooser {
+            let st = &ch.stats;
+            self.emit(&json!({"kind": "end", "game": self.game, "seat": self.seat, "tg_last": self.last_tg, "prod_windows": st.prod_windows, "prod_deviated": st.prod_deviated,
+                "prod_options": st.prod_options, "lead_points": st.lead_points, "lead_deviated": st.lead_deviated, "lead_options": st.lead_options}));
+        }
         if self.win.active
             && let Some(mut rec) = self.win.log.take()
         {

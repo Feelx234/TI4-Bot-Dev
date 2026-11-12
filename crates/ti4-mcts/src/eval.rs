@@ -250,6 +250,40 @@ impl NetEvaluator {
     }
 }
 
+impl NetEvaluator {
+    /// The win probability and the expected final VP of `seat` at the position's pending question (value head only: the afterstate
+    /// chooser of `docs/MCTS_BUDGET_BUILD.md`).
+    ///
+    /// # Errors
+    /// No pending question, or `seat` not in the actor's relative order.
+    pub fn seat_value(&mut self, pos: &Position, seat: u8) -> Result<(f32, f32), String> {
+        let seen = pos.seen().ok_or("net: the position asks no question")?;
+        let actor = match pos.node() {
+            ti4_engine_search::Node::Decide(c) => c.actor,
+            _ => return Err("net: no decision".into()),
+        };
+        let choice = match pos.node() {
+            ti4_engine_search::Node::Decide(c) => c.clone(),
+            _ => return Err("net: no decision".into()),
+        };
+        self.enc.encode_into(&seen, &choice, &mut self.buf);
+        let e = &mut self.buf;
+        for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
+            *v = npy::f16_round(*v);
+        }
+        let out = self.net.forward_value(&self.buf, &mut self.scratch);
+        self.passes += 1;
+        let win = out.win_probs();
+        let _ = actor;
+        for (k, s) in encode::relative_seats(&seen, choice.actor).iter().enumerate() {
+            if s.0 == seat {
+                return Ok((win.get(k).copied().unwrap_or(0.0), out.vp.get(k).copied().unwrap_or(0.0) * 10.0));
+            }
+        }
+        Err("net: seat not found".into())
+    }
+}
+
 impl Evaluator for NetEvaluator {
     fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], _key: u64) -> Result<Evaluation, String> {
         let seen = pos.seen().ok_or("net: the position asks no question")?;

@@ -58,3 +58,7 @@ path = "src/bin/prodoracle.rs"
 [[bin]]
 name = "budgetoracle"
 path = "src/bin/budgetoracle.rs"
+
+[[bin]]
+name = "chooseoracle"
+path = "src/bin/chooseoracle.rs"

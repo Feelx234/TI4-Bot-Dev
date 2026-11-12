@@ -26,6 +26,7 @@
 pub mod agent;
 pub mod budget;
 pub mod canon;
+pub mod choose;
 pub mod eval;
 pub mod gumbel;
 pub mod play;
