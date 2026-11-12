@@ -87,23 +87,24 @@ def seat(r, kind):
         g = pick(r, W_GREEDY)
         return GREEDY[g], "greedy:" + g, COST[g], ""
     if kind == "goal":
-        # a goal head over ANY base (user 2026-11-12): base drawn rule 25 % / net cell (cheap budgets mostly) 50 % / greedy 15 % / net again 10 %;
-        # a second head is stacked in 8 %. GOALS entries: {"name","key" ("goal=land_grab,gp=0.5"), "weight", "cost" (extra), "rule_spec" (the spec form of a goal over the rule bot)}.
+        # goal(HEAD,gp=..,gfrom=2|3,guntil=5|6|7,ghand=8):INNER (agent A's grammar); INNER = rule | mcts:... (net or greedy base) | another goal(...)
+        # GOALS entries: {"name": head, "gp": 0.5, "weight": w, "cost": extra worker-s}. Base: rule 25 %, cheap net 50 %, greedy 15 %, net 10 %; stacked in 8 %.
+        def wrapper(g):
+            gf, gu = r.choice([2, 3]), r.choice([5, 6, 7])
+            return f"goal({g['name']},gp={g.get('gp', 0.5)},gfrom={gf},guntil={gu},ghand=8)", "%s:gfrom%d:guntil%d" % (g["name"], gf, gu)
         g = r.choices(GOALS, [x["weight"] for x in GOALS])[0]
-        gf = r.choice([2, 3]); gu = r.choice([5, 6, 7])  # goal window: from round gf until round gu or until a seat holds 8 VP (ghand=8), then the normal playout
         u = r.random()
-        if u < 0.25:
-            base, bcell, bcost = g.get("rule_spec", "mcts:rule=all"), "rule", 0.0
-        elif u < 0.90 or True and u < 0.90:
-            base, bcell, bcost, _ = seat(r, "multi") if u < 0.75 else seat(r, "greedy")
-        else:
-            base, bcell, bcost, _ = seat(r, "net")
-        stacked = ""
+        gk = ""
+        if u < 0.25: base, bcell, bcost, gk = "rule", "rule", 0.0, "leadership_multi=true"
+        elif u < 0.75: base, bcell, bcost, _ = seat(r, "multi")
+        elif u < 0.90: base, bcell, bcost, _ = seat(r, "greedy")
+        else: base, bcell, bcost, _ = seat(r, "net")
+        w1, c1 = wrapper(g)
+        spec, cell = f"{w1}:{base}", c1
         if r.random() < 0.08 and len(GOALS) > 1:
-            g2 = r.choice([x for x in GOALS if x is not g])
-            stacked = "," + g2["key"].replace("goal=", "goal2=", 1)  # stacked head key as announced by the framework
-        spec = f"{base},{g['key']},gfrom={gf},guntil={gu},ghand=8{stacked}"
-        return spec, "goal:%s:%s:gfrom%d:guntil%d" % (g["name"], bcell, gf, gu), g["cost"] + bcost, ""
+            g2 = r.choice([x for x in GOALS if x is not g]); w2, c2 = wrapper(g2)
+            spec, cell = f"{w2}:{spec}", c2 + "+" + c1
+        return spec, "goal:%s:base=%s" % (cell, bcell), g["cost"] + bcost, gk
     cell = pick(r, W_SOLO if kind == "net" else W_MULTI)
     return net_spec(*cell), "%s:%s" % cell, COST[cell[1]], ""
 
