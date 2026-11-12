@@ -358,7 +358,7 @@ impl ProdAgent {
     /// Wrap with the chooser (a no-op when neither flag is set).
     #[must_use]
     pub fn with_chooser(mut self, spec: crate::choose::ChooseSpec, seat_net: Option<std::sync::Arc<ti4_mcts_net::Net>>) -> Self {
-        if spec.prod || spec.lead {
+        if spec.prod || spec.lead || spec.lead_product || spec.lead_plain {
             self.chooser = Some(crate::choose::Chooser::new(spec, seat_net));
         }
         self
@@ -454,13 +454,44 @@ impl ProdAgent {
     /// Leadership purchase points (`lead=pay`): the chooser picks the number of tokens; `None` leaves the answer to the rule bot.
     fn lead_override(&mut self, pos: &Position, choice: &Choice, q: &Q) -> Option<Decision> {
         let is_yesno = q.ids.iter().any(|i| i == "yes") && q.ids.iter().any(|i| i == "no");
+        let spec = self.chooser.as_ref()?.spec.clone();
         if !is_yesno {
             if let Some(n) = self.lead_pending.take() {
+                return crate::choose::lead_decision(pos, choice, q, n).ok().map(|(d, _)| d);
+            }
+            if spec.lead_product || spec.lead_plain {
+                let n = if spec.lead_product {
+                    crate::choose::product_tokens(pos)?
+                } else {
+                    let (_, max, avail, _) = crate::choose::lead_max(pos).unwrap_or(("", 0, 0, 0));
+                    let (min, mx) = match choice.ask {
+                        ti4_engine_core::choice::Ask::Production(ti4_engine_core::choice::production::Ask::Purchase(a)) => (i64::from(a.min), i64::from(a.max)),
+                        _ => (0, max),
+                    };
+                    let cap = if spec.plain_n == 0 { mx } else { mx.min(i64::from(spec.plain_n)) };
+                    let affordable = ((avail - spec.plain_keep).max(0) / 3).min(cap);
+                    affordable.max(min) as u8
+                };
+                self.chooser.as_mut()?.stats.lead_points += 1;
+                self.emit(&json!({"kind_": "lead", "game": self.game, "seat": self.seat, "round": pos.round(), "pick": n, "mode": if spec.lead_product { "product" } else { "plain" }}));
                 return crate::choose::lead_decision(pos, choice, q, n).ok().map(|(d, _)| d);
             }
             if crate::budget::lead_point(pos).is_none() {
                 return None;
             }
+        }
+        if spec.lead_product {
+            return None; // the yes/no keeps the rule bot's own answer; the purchase question that follows takes the product's count
+        }
+        if spec.lead_plain {
+            let (_, max, avail, _) = crate::choose::lead_max(pos).unwrap_or(("", 0, 0, 0));
+            let cap = if spec.plain_n == 0 { max } else { max.min(i64::from(spec.plain_n)) };
+            let n = (((avail - spec.plain_keep).max(0) / 3).min(cap)) as u8;
+            if n >= 1 {
+                self.lead_pending = Some(n);
+                return crate::choose::lead_decision(pos, choice, q, 1).ok().map(|(d, _)| d);
+            }
+            return None;
         }
         // The rule bot's own answer in tokens.
         let rd = RuleBotAgent::seeing().decide(pos, choice).ok()?;
@@ -565,7 +596,7 @@ impl SeatAgent for ProdAgent {
             let seen = pos.seen_for(Seat(self.seat));
             self.last_tg = seen.seat(Seat(self.seat)).map_or(self.last_tg, |v| i64::from(v.trade_goods));
         }
-        if choice.actor.0 == self.seat && q.subtype == "buy_token_with_influence" && self.chooser.as_ref().is_some_and(crate::choose::Chooser::wants_lead) {
+        if choice.actor.0 == self.seat && q.subtype == "buy_token_with_influence" && self.chooser.as_ref().is_some_and(crate::choose::Chooser::leads) {
             if let Some(d) = self.lead_override(pos, choice, &q) {
                 return Ok(d);
             }

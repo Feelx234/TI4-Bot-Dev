@@ -90,6 +90,7 @@ tuning! {
     home_guard: bool = false, "v2: no warship leaves home when the rest could not hold it against a fleet a rival can bring";
     plans_v2: bool = true, "v2: reworked plans of the weakest factions (yssaril, l1z1x, nekro, hacan, arborec)";
     rift_caution: bool = false, "v2: outside a fight, no move that exits a gravity rift (a 30% loss per rift)";
+    no_support_trade: bool = false, "greedy-lane staging (off in every bot version, set by the harness flag --no-support-trade; docs/MCTS_GREEDY_VALUE.md): the seat never proposes, accepts or answers a trade that moves a Support for the Throne in either direction, so no victory point changes hands by trade";
     sftt_rule: bool = false, "v2: never give away a Support for the Throne (a victory point) in a trade";
     end_turn_rule: bool = false, "v2: end the turn when nothing else is wanted; always use a legendary planet's end-of-turn ability";
     secondary_rule: bool = false, "v2: from round 3, Diplomacy/Trade/Construction/Politics secondaries only with a spare token and where they pay";
@@ -331,6 +332,7 @@ fn v1() -> Tuning {
         plans_v2: false,
         rift_caution: false,
         sftt_rule: false,
+        no_support_trade: false,
         end_turn_rule: false,
         secondary_rule: false,
         misc_rule: false,
@@ -532,6 +534,9 @@ mod tests {
         assert!(for_version(6).rift_risk && !for_version(5).rift_risk && !for_version(1).rift_risk);
         assert_eq!(for_version(8), for_version(6));
         assert_eq!(for_version(7), v7());
+        for v in 1..=7 {
+            assert!(!for_version(v).no_support_trade, "no_support_trade is off in v{v}");
+        }
         for v in 1..=MAX_BOT_VERSION {
             let t = for_version(v);
             assert!(

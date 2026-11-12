@@ -112,6 +112,13 @@ pub fn install_tuning() {
     ti4_rule_bot::tuning::set_gate(gated.then_some(false));
 }
 
+/// `--no-support-trade`: the rule-bot knob `no_support_trade` for every seat (no Support for the Throne changes hands), as a `--bot-set` override.
+pub fn set_no_support_trade(on: bool) {
+    if on {
+        OVERRIDES.lock().expect("overrides lock").push(("no_support_trade".to_owned(), "true".to_owned()));
+    }
+}
+
 /// Whether staged production knobs are set (the net seat then needs the [`crate::prodplan::ProdAgent`] wrapper that opens their gate).
 #[must_use]
 pub fn knobs_set() -> bool {
@@ -241,11 +248,15 @@ impl SeatSpec {
                 },
                 "lead" => match v {
                     "pay" => ch.lead = true,
+                    "product" => ch.lead_product = true,
+                    "plain" => ch.lead_plain = true,
                     "off" | "rule" => ch.lead = false,
                     _ => return Err(format!("seat {text}: lead={v}: want pay or off")),
                 },
                 "po" => ch.playout = v.parse().map_err(|e| bad(&e))?,
                 "phor" => ch.horizon = v.parse().map_err(|e| bad(&e))?,
+                "ln" => ch.plain_n = v.parse().map_err(|e| bad(&e))?,
+                "lg" => ch.plain_keep = v.parse().map_err(|e| bad(&e))?,
                 "pnet" => ch.prod_net = Some(nets.get(v)?),
                 "lnet" => ch.lead_net = Some(nets.get(v)?),
                 "pmargin" => ch.prod_margin = v.parse().map_err(|e| bad(&e))?,
@@ -298,6 +309,8 @@ pub struct TableGame {
     pub steps: usize,
     pub decisions: usize,
     pub error: Option<String>,
+    /// The Support for the Throne points each seat holds at the end (net of the loans returned).
+    pub support_vp: Vec<i32>,
     pub secs: f64,
     /// Per seat (MCTS seats only have counters).
     pub seats: Vec<SeatReport>,
@@ -345,7 +358,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                agents.push(if crate::prodplan::wanted() || m.choose.prod || m.choose.lead { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m))) } else { Box::new(shared) });
+                agents.push(if crate::prodplan::wanted() || m.choose.prod || m.choose.lead || m.choose.lead_product || m.choose.lead_plain { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m))) } else { Box::new(shared) });
             }
         }
     }
@@ -353,6 +366,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
     let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |_, _| {});
     let secs = t.elapsed().as_secs_f64();
     drop(agents);
+    let support_vp = pos.support_vp();
     let mut seats = vec![SeatReport::default(); specs.len()];
     let mut recorders = Vec::new();
     for (seat, h) in handles {
@@ -366,7 +380,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
             recorders.push((seat, rec));
         }
     }
-    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, secs, seats, recorders })
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders })
 }
 
 /// Throwaway: like play_table with every seat agent wrapped.
@@ -401,7 +415,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                let inner: Box<dyn SeatAgent> = if crate::prodplan::wanted() || m.choose.prod || m.choose.lead { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m))) } else { Box::new(shared) };
+                let inner: Box<dyn SeatAgent> = if crate::prodplan::wanted() || m.choose.prod || m.choose.lead || m.choose.lead_product || m.choose.lead_plain { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m))) } else { Box::new(shared) };
                 agents.push(wrap(seat, inner));
             }
         }
@@ -410,6 +424,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
     let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |_, _| {});
     let secs = t.elapsed().as_secs_f64();
     drop(agents);
+    let support_vp = pos.support_vp();
     let mut seats = vec![SeatReport::default(); specs.len()];
     let mut recorders = Vec::new();
     for (seat, h) in handles {
@@ -423,7 +438,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
             recorders.push((seat, rec));
         }
     }
-    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, secs, seats, recorders })
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders })
 }
 
 /// Fresh agents for every seat of a table (the continuation of a forked position): the search seeds mix `salt`. `wrap` may wrap the

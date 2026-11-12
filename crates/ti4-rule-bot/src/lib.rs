@@ -3803,6 +3803,10 @@ fn pick_answer(choice: &Choice, keeps_fires: bool) -> Option<usize> {
     {
         return refuse;
     }
+    // Greedy-lane knob: no Support for the Throne in either direction.
+    if tuning::get().no_support_trade && choice.prompt.contains(ti4_engine::promissory::SUPPORT_PREFIX) {
+        return refuse;
+    }
     if keeps_fires
         && choice
             .prompt
@@ -3857,6 +3861,7 @@ fn pick_proposal(choice: &Choice, keeps_fires: bool) -> Option<usize> {
         .enumerate()
         .filter(|(_, o)| o.kind == "offer")
         .filter(|(_, o)| !(tuning::sftt_rule() && gives_support(o)))
+        .filter(|(_, o)| !(tuning::get().no_support_trade && o.label.contains(ti4_engine::promissory::SUPPORT_PREFIX)))
         .filter(|(_, o)| !(keeps_fires && gives_fires(o)))
         .filter_map(|(i, o)| {
             let net = payload_f64(o, "net")?;

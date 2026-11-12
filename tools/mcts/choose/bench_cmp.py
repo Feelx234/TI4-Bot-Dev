@@ -47,7 +47,7 @@ def counters(row):
 
 
 def main():
-    ref = "scratch-v3-d64"
+    ref = os.environ.get("REFROW", "scratch-v3-d64")
     for row in sys.argv[1:]:
         R = B.load(row)
         n_done = len(R)

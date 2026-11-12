@@ -35,6 +35,12 @@ pub struct ChooseSpec {
     /// `horizon` rounds from the afterstate, scored with the net at the end (0: the value head on the afterstate).
     pub playout: u32,
     pub horizon: u32,
+    /// Plain Leadership behaviours without a head: `product` (the product bot's `multi_answer` count), `plain` (up to `plain_n` tokens, 0 = all
+    /// affordable, keeping `plain_keep` influence).
+    pub lead_product: bool,
+    pub lead_plain: bool,
+    pub plain_n: u8,
+    pub plain_keep: i64,
 }
 
 impl std::fmt::Debug for ChooseSpec {
@@ -45,7 +51,7 @@ impl std::fmt::Debug for ChooseSpec {
 
 impl Default for ChooseSpec {
     fn default() -> Self {
-        Self { prod: false, lead: false, prod_net: None, lead_net: None, prod_margin: 0.0, lead_margin: 0.0, prod_vp_w: 0.0, lead_vp_w: 0.0, prod_w: Vec::new(), lead_w: Vec::new(), playout: 0, horizon: 1 }
+        Self { prod: false, lead: false, prod_net: None, lead_net: None, prod_margin: 0.0, lead_margin: 0.0, prod_vp_w: 0.0, lead_vp_w: 0.0, prod_w: Vec::new(), lead_w: Vec::new(), playout: 0, horizon: 1, lead_product: false, lead_plain: false, plain_n: 0, plain_keep: 0 }
     }
 }
 
@@ -338,6 +344,12 @@ impl Chooser {
         self.lead_ev.is_some()
     }
 
+    /// Any Leadership override (a head, the product bot's count, or the plain rule).
+    #[must_use]
+    pub fn leads(&self) -> bool {
+        self.lead_ev.is_some() || self.spec.lead_product || self.spec.lead_plain
+    }
+
     /// Choose a production bundle at the window start `pos`: `(bundle to play, log fields)`; `None` for the rule bot's own answers.
     pub fn choose_prod(&mut self, pos: &Position, seat: u8) -> Option<(Option<Vec<String>>, Value)> {
         let (opts, costs, leaves) = prod_options(pos, seat);
@@ -420,4 +432,16 @@ impl Chooser {
             "options": rows.iter().map(|(n, b, s, p, vp, f)| json!({"n": n, "bought": b, "score": s, "p": p, "vp": vp, "f": f})).collect::<Vec<_>>()});
         Some((pick, log))
     }
+}
+
+/// The tokens the product's bot buys at the purchase question of `pos` (`ti4_rule_bot::multi_answer`, the path the product uses; the MCTS stack
+/// answers with one atom instead).
+#[must_use]
+pub fn product_tokens(pos: &Position) -> Option<u8> {
+    let rendered = pos.rendered()?;
+    let t = pos.table();
+    let seen = pos.seen()?;
+    let view = ti4_rule_bot_typed::seen_view::SeenView::new(&seen, &t.owners, t.content, t.sources, Some(&t.galaxy));
+    let id = ti4_rule_bot::multi_answer(&rendered, &view)?;
+    id.split('+').find_map(|p| p.strip_prefix("buy:")?.parse().ok())
 }
