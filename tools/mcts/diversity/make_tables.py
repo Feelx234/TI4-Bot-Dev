@@ -89,9 +89,10 @@ def seat(r, kind):
     if kind == "goal":
         # goal(HEAD,gp=..,gfrom=2|3,guntil=5|6|7,ghand=8):INNER (agent A's grammar); INNER = rule | mcts:... (net or greedy base) | another goal(...)
         # GOALS entries: {"name": head, "gp": 0.5, "weight": w, "cost": extra worker-s}. Base: rule 25 %, cheap net 50 %, greedy 15 %, net 10 %; stacked in 8 %.
-        def wrapper(g):
+        def wrapper(g, on_rule=False):
             gf, gu = r.choice([2, 3]), r.choice([5, 6, 7])
-            return f"goal({g['name']},gp={g.get('gp', 0.5)},gfrom={gf},guntil={gu},ghand=8)", "%s:gfrom%d:guntil%d" % (g["name"], gf, gu)
+            gp = g.get("gp_rule", 1.0) if on_rule else g.get("gp", 0.5)
+            return f"goal({g['name']},gp={gp},gfrom={gf},guntil={gu},ghand=8)", "%s:gfrom%d:guntil%d" % (g["name"], gf, gu)
         g = r.choices(GOALS, [x["weight"] for x in GOALS])[0]
         u = r.random()
         gk = ""
@@ -99,7 +100,7 @@ def seat(r, kind):
         elif u < 0.75: base, bcell, bcost, _ = seat(r, "multi")
         elif u < 0.90: base, bcell, bcost, _ = seat(r, "greedy")
         else: base, bcell, bcost, _ = seat(r, "net")
-        w1, c1 = wrapper(g)
+        w1, c1 = wrapper(g, base == "rule")
         spec, cell = f"{w1}:{base}", c1
         if r.random() < 0.08 and len(GOALS) > 1:
             g2 = r.choice([x for x in GOALS if x is not g]); w2, c2 = wrapper(g2)
