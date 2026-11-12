@@ -149,7 +149,8 @@ pub fn mcts_spec(seed: u64) -> GameSpec {
         map: "4pLearnToPlayPoK".to_owned(),
         factions,
         speaker: "random".to_owned(),
-        card_set: None,
+        // `TI4_MCTS_CARD_SET=te` plays the MCTS table with another strategy card set (docs/MCTS_TE_CARDS.md); unset: the sources' set (`pok`).
+        card_set: std::env::var("TI4_MCTS_CARD_SET").ok().filter(|v| !v.is_empty()),
         rotation: None,
         starting_tech: true,
         thunders_edge: false,

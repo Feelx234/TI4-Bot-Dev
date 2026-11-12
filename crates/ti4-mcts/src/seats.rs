@@ -14,6 +14,7 @@
 //! | `gumbel` | the root's Gumbel scale (0 at evaluation, 1 at self-play) | `0` |
 //! | `m` | root candidates considered | `8` |
 //! | `seed` | the search seed (mixed with the game seed and the seat) | `Config::default` |
+//! | `rule` | tree kinds (`draft+secondary`, names of `TreeKind::name`) whose root question the rule bot answers | none |
 //! | `peek` | `1`: perfect information (tests only); `0`: determinised roots | `0` |
 //! | `reuse` | `0`/`1` tree reuse | `1` |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
@@ -42,6 +43,22 @@ use crate::selfplay::Recorder;
 /// tuning on the calling thread before every game: the rule-bot seats, the agents' delegated questions and the rule bot inside the search
 /// all answer with it.
 static BOT_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The `no_support_trade` knob of the rule bot for every later [`play_table`] (no Support for the Throne changes hands).
+static NO_SUPPORT_TRADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set the harness-wide `no_support_trade` knob (`--no-support-trade` of the binaries).
+pub fn set_no_support_trade(on: bool) {
+    NO_SUPPORT_TRADE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Install the harness's rule-bot tuning (the chosen version, the `no_support_trade` knob) on the calling thread.
+pub fn install_tuning() {
+    let no_support = NO_SUPPORT_TRADE.load(std::sync::atomic::Ordering::SeqCst);
+    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 || no_support {
+        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::Tuning { no_support_trade: no_support, ..ti4_rule_bot::tuning::for_version(bot_version()) });
+    }
+}
 
 /// Choose the rule bot version of every later [`play_table`]: a shipped version (1 to `MAX_BOT_VERSION`) or the staging table 7
 /// (`docs/BOT_XXCHA.md`).
@@ -248,6 +265,12 @@ impl SeatSpec {
                 "gumbel" => cfg.gumbel_scale = v.parse().map_err(|e| bad(&e))?,
                 "m" => cfg.max_considered = v.parse().map_err(|e| bad(&e))?,
                 "seed" => cfg.seed = v.parse().map_err(|e| bad(&e))?,
+                "rule" => {
+                    for name in v.split('+').filter(|n| !n.is_empty()) {
+                        let kind = ti4_mcts_features::kind::TreeKind::ALL.iter().find(|k| k.name() == name).ok_or_else(|| bad(&format!("unknown tree kind {name}")))?;
+                        cfg.rule_kinds |= 1 << kind.index();
+                    }
+                }
                 "peek" => peek = v == "1",
                 "prod" => match v {
                     "budget" => ch.prod = true,

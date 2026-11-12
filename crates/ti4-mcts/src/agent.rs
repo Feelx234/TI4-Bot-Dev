@@ -234,7 +234,7 @@ impl SeatAgent for MctsAgent {
         if pos.table().seats.len() != SEATS {
             return Err(format!("the MCTS agent plays {SEATS}-seat tables, this one has {}", pos.table().seats.len()));
         }
-        if !default_tree(pos, choice) {
+        if !default_tree(pos, choice) || tree_kind_of(choice).is_some_and(|k| self.cfg.rule_kinds & (1 << k.index()) != 0) {
             self.counts.delegated += 1;
             return self.fallback.decide(pos, choice);
         }

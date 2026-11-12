@@ -71,6 +71,9 @@ pub struct Config {
     pub max_segment: usize,
     /// The round-deep search ([`crate::round`]): `None` is the search above, unchanged.
     pub round: Option<crate::round::RoundCfg>,
+    /// Bit `TreeKind::index()` set: the root question of this kind goes to the rule bot, not to the search (seat key `rule=draft+secondary`;
+    /// docs/MCTS_TE_CARDS.md: the strategy-card decisions on a table whose card set the net never saw).
+    pub rule_kinds: u32,
 }
 
 impl Default for Config {
@@ -94,6 +97,7 @@ impl Default for Config {
             max_time: None,
             max_segment: 20_000,
             round: None,
+            rule_kinds: 0,
         }
     }
 }

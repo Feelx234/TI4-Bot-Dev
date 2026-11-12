@@ -84,6 +84,7 @@ def main():
     ap.add_argument("--held", default=None)
     ap.add_argument("--held-from", nargs="*", default=[])
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--held-every", type=int, default=0, help="hold out every N-th game (by seed order), grouped --games-per-shard at a time (te redo)")
     a = ap.parse_args()
     shards = find_shards(a.src)
     by_seed = {}
@@ -97,8 +98,15 @@ def main():
             held_seeds |= set(ss)
             if ss:
                 held_jobs.append((str(Path(a.held) / f"h{i:02d}_{Path(old).name}"), [str(p) for s in ss for p in by_seed[s]]))
+    if a.held and a.held_every:
+        extra = [s for i, s in enumerate(sorted(by_seed)) if i % a.held_every == a.held_every - 1 and s not in held_seeds]
+        held_seeds |= set(extra)
+        for lo in range(0, len(extra), a.games_per_shard):
+            chunk = extra[lo:lo + a.games_per_shard]
+            held_jobs.append((str(Path(a.held) / f"e{chunk[0]:08d}"), [str(p) for s in chunk for p in by_seed[s]]))
+    jobs_held = held_jobs
     train_seeds = [s for s in sorted(by_seed) if s not in held_seeds]
-    jobs = list(held_jobs)
+    jobs = list(jobs_held)
     for lo in range(0, len(train_seeds), a.games_per_shard):
         chunk = train_seeds[lo:lo + a.games_per_shard]
         jobs.append((str(Path(a.train) / f"t{chunk[0]:08d}"), [str(p) for s in chunk for p in by_seed[s]]))

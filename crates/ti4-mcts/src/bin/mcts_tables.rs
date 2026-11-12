@@ -137,6 +137,9 @@ fn main() {
                                         Err(e) => eprintln!("write {}: {e}", d.display()),
                                     }
                                 }
+                                // Per MCTS seat: delegated (rule bot), forced, searched, undetermined and the failed expansions' count.
+                                let counts: Vec<_> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| json!({"delegated": r.counts.delegated, "forced": r.counts.forced, "searched": r.counts.searched, "undetermined": r.counts.undetermined, "errors": r.error_samples.len()})).collect();
+                                m.insert("counts".into(), json!(counts));
                             }
                         }
                         m.insert("seconds".into(), json!(t0.elapsed().as_secs_f64()));
