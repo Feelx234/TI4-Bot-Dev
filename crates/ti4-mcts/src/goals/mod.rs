@@ -16,6 +16,7 @@
 //! value of the plan, search base only.
 
 pub mod land_grab;
+pub mod mecatol_camper;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -68,12 +69,13 @@ pub trait GoalHead: Send + Sync {
 pub fn head(name: &str) -> Option<Arc<dyn GoalHead>> {
     match name {
         "land_grab" => Some(Arc::new(land_grab::LandGrab)),
+        "mecatol_camper" => Some(Arc::new(mecatol_camper::MecatolCamper)),
         _ => None,
     }
 }
 
 /// The registered names.
-pub const NAMES: &[&str] = &["land_grab"];
+pub const NAMES: &[&str] = &["land_grab", "mecatol_camper"];
 
 /// A seat's goal settings.
 #[derive(Clone)]
