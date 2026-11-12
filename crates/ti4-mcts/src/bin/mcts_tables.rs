@@ -46,6 +46,7 @@ fn main() {
         std::process::exit(2)
     };
     let bot_version = bot_version_from_args(&args).unwrap_or_else(|e| fail(e));
+    ti4_mcts::goals::set_monitor(get("--goal-monitor").as_deref()).unwrap_or_else(|e| fail(e));
     ti4_mcts::seats::set_no_support_trade(args.iter().any(|a| a == "--no-support-trade"));
     ti4_mcts::seats::set_rule_leadership_multi(args.iter().any(|a| a == "--rule-leadership-multi"));
     // `--rule-leadership-multi-seat N` (repeatable): the rule bot at place N buys by the product count; a table line's "lead_multi": [places] adds to it.
@@ -140,6 +141,12 @@ fn main() {
                                 let xl = ti4_mcts::diversity::take_log();
                                 if !xl.is_empty() {
                                     m.insert("xp_log".into(), json!(xl));
+                                }
+                                if g.seats.iter().any(|r| !r.goals.is_empty()) {
+                                    m.insert("goal".into(), json!(g.seats.iter().map(|r| r.goals.iter().map(ti4_mcts::goals::report_json).collect::<Vec<_>>()).collect::<Vec<_>>()));
+                                }
+                                if let Some(mon) = &g.monitor {
+                                    m.insert("monitor".into(), ti4_mcts::goals::monitor_json(mon));
                                 }
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));

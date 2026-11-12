@@ -213,6 +213,8 @@ pub struct MctsSpec {
 pub enum SeatSpec {
     Rule,
     Mcts(Box<MctsSpec>),
+    /// `goal(HEAD,gp=..):INNER`: the goal wrapper (`crate::goals`) around any other seat spec.
+    Goal(Box<crate::goals::GoalSeat>),
 }
 
 impl SeatSpec {
@@ -223,6 +225,9 @@ impl SeatSpec {
     pub fn parse(text: &str, nets: &mut NetCache) -> Result<Self, String> {
         if text == "rule" {
             return Ok(Self::Rule);
+        }
+        if text.starts_with("goal(") {
+            return crate::goals::GoalSeat::parse(text, |inner| Self::parse(inner, nets)).map(|g| Self::Goal(Box::new(g)));
         }
         let Some(rest) = text.strip_prefix("mcts:").or_else(|| (text == "mcts").then_some("")) else {
             return Err(format!("seat {text}: want rule or mcts:KEY=VALUE,..."));
@@ -366,8 +371,21 @@ impl SeatSpec {
     }
 
     #[must_use]
-    pub const fn is_mcts(&self) -> bool {
-        matches!(self, Self::Mcts(_))
+    pub fn is_mcts(&self) -> bool {
+        match self {
+            Self::Mcts(_) => true,
+            Self::Goal(g) => g.inner.is_mcts(),
+            Self::Rule => false,
+        }
+    }
+
+    /// The seat without its goal wrappers (the paths that do not support goals play the base seat).
+    #[must_use]
+    pub fn base(&self) -> &Self {
+        match self {
+            Self::Goal(g) => g.inner.base(),
+            s => s,
+        }
     }
 }
 
@@ -382,6 +400,8 @@ pub struct SeatReport {
     pub greedy: Option<crate::greedy::GreedyStats>,
     /// The stage 2 leaf's counters (`gleaf`).
     pub leaf: Option<crate::greedy::GreedyStats>,
+    /// The goal wrappers' counters of the seat, outermost first (`crate::goals`).
+    pub goals: Vec<crate::goals::GoalReport>,
 }
 
 /// A game with seat specs.
@@ -399,6 +419,8 @@ pub struct TableGame {
     pub seats: Vec<SeatReport>,
     /// The recorders of the recorded MCTS seats (seat, recorder).
     pub recorders: Vec<(u8, Recorder)>,
+    /// `--goal-monitor`: the head's per-seat numbers at the first decision of each round, and at the end.
+    pub monitor: Option<crate::goals::MonitorLog>,
 }
 
 /// Play the MCTS game of `seed` with `specs[seat]` at each seat. `record`: give each MCTS seat a [`Recorder`] (game `seed`, net
@@ -426,56 +448,36 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
     let factions = pos.table().factions.clone();
     let mut handles: Vec<(u8, Rc<RefCell<MctsAgent>>)> = Vec::new();
     let mut agents: Vec<Box<dyn SeatAgent>> = Vec::new();
+    let mut goal_handles: Vec<(u8, crate::goals::SharedReport)> = Vec::new();
     for (s, spec) in specs.iter().enumerate() {
         let seat = u8::try_from(s).unwrap_or(u8::MAX);
-        match spec {
-            SeatSpec::Rule => agents.push(xp_wrap(seat, seed, Box::new(RuleBotAgent::seeing()), false)),
-            SeatSpec::Mcts(m) => {
-                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
-                let mut agent = MctsAgent::new(cfg, m.eval.build());
-                if m.peek {
-                    agent = agent.with_determinizer(Box::new(PerfectInformation));
-                }
-                if let Some(g) = &m.greedy {
-                    let mut g = g.clone();
-                    g.seed = cfg_seed_of(&g, seed, seat);
-                    if g.leaf_search {
-                        let policy = matches!(m.eval, EvalSpec::Net(_)).then(|| m.eval.build());
-                        agent.gleaf = Some(crate::greedy::GreedyLeaf::new(g.clone(), policy));
-                    }
-                    agent.greedy = Some(crate::greedy::Greedy::new(g));
-                }
-                if let Some(net) = record.filter(|_| recorded.is_none_or(|r| r.contains(&seat)) && m.greedy.is_none()) {
-                    agent.recorder = Some(Recorder::new(seed, seed, net));
-                }
-                let (shared, handle) = Shared::new(agent);
-                handles.push((seat, handle));
-                let prod = crate::diversity::seat_xp(seat).is_some_and(|x| x.prod > 0.0 || x.tally);
-                let inner: Box<dyn SeatAgent> = if prod || crate::prodplan::wanted() || m.choose.prod || m.choose.lead || m.choose.lead_product || m.choose.lead_plain {
-                    let mut p = crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m));
-                    if let Some(x) = crate::diversity::seat_xp(seat) {
-                        if x.prod > 0.0 {
-                            p.xp = Some(crate::prodplan::Explore { eps: x.prod, k: x.prod_k.max(1) });
-                        }
-                        if x.tally {
-                            p.tally = Some(Vec::new());
-                        }
-                    }
-                    Box::new(p)
-                } else {
-                    Box::new(shared)
-                };
-                agents.push(xp_wrap(seat, seed, inner, prod));
-            }
-        }
+        let mut cx = BuildCx { seed, record, recorded, handles: &mut handles, goals: &mut goal_handles };
+        let built = build_seat(spec, seat, None, &mut cx);
+        let prod_wrapped = matches!(spec.base(), SeatSpec::Mcts(m) if mcts_needs_prod(m, seat));
+        agents.push(xp_wrap(seat, seed, built, prod_wrapped));
     }
     let t = Instant::now();
-    let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |_, _| {});
+    let mut mon = crate::goals::monitor().map(|h| (h, crate::goals::Monitor::default()));
+    let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |p, _| {
+        if let Some((h, m)) = mon.as_mut() {
+            m.note(h.as_ref(), p);
+        }
+    });
     let secs = t.elapsed().as_secs_f64();
     drop(agents);
+    let monitor = mon.map(|(h, mut m)| {
+        m.end = crate::goals::sample(h.as_ref(), &pos);
+        m
+    });
     let support_vp = pos.support_vp();
     let mut seats = vec![SeatReport::default(); specs.len()];
     let mut recorders = Vec::new();
+    for (seat, h) in goal_handles {
+        if let Some(r) = seats.get_mut(usize::from(seat)) {
+            crate::goals::finish(&h, &pos);
+            r.goals.push(h.borrow().clone());
+        }
+    }
     for (seat, h) in handles {
         let mut a = h.borrow_mut();
         if let Some(r) = seats.get_mut(usize::from(seat)) {
@@ -489,7 +491,73 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
             recorders.push((seat, rec));
         }
     }
-    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders })
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders, monitor })
+}
+
+/// What building the agents of a table shares.
+struct BuildCx<'a> {
+    seed: u64,
+    record: Option<u32>,
+    recorded: Option<&'a [u8]>,
+    handles: &'a mut Vec<(u8, Rc<RefCell<MctsAgent>>)>,
+    goals: &'a mut Vec<(u8, crate::goals::SharedReport)>,
+}
+
+/// The agent of one seat spec; a goal wrapper builds its inner seat first (`bonus`: the `gw` goal of a wrapper above, added to the value
+/// of the search seat below).
+fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>, cx: &mut BuildCx<'_>) -> Box<dyn SeatAgent> {
+    let seed = cx.seed;
+    match spec {
+        SeatSpec::Rule => Box::new(RuleBotAgent::seeing()),
+        SeatSpec::Goal(g) => {
+            let inner = build_seat(&g.inner, seat, if g.spec.gw > 0.0 { Some(&g.spec) } else { bonus }, cx);
+            let (agent, handle) = crate::goals::wrap(&g.spec, seed, seat, inner);
+            cx.goals.push((seat, handle));
+            agent
+        }
+        SeatSpec::Mcts(m) => {
+            let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
+            let mut agent = MctsAgent::new(cfg, crate::goals::wrap_eval(bonus, seat, m.eval.build()));
+            if m.peek {
+                agent = agent.with_determinizer(Box::new(PerfectInformation));
+            }
+            if let Some(g) = &m.greedy {
+                let mut g = g.clone();
+                g.seed = cfg_seed_of(&g, seed, seat);
+                if g.leaf_search {
+                    let policy = matches!(m.eval, EvalSpec::Net(_)).then(|| m.eval.build());
+                    agent.gleaf = Some(crate::greedy::GreedyLeaf::new(g.clone(), policy));
+                }
+                agent.greedy = Some(crate::greedy::Greedy::new(g));
+            }
+            // Records only for plain search seats: a greedy seat, or a search whose value carries a goal bonus (`gw`), would teach goal play.
+            if let Some(net) = cx.record.filter(|_| cx.recorded.is_none_or(|r| r.contains(&seat)) && m.greedy.is_none() && bonus.is_none()) {
+                agent.recorder = Some(Recorder::new(seed, seed, net));
+            }
+            let (shared, handle) = Shared::new(agent);
+            cx.handles.push((seat, handle));
+            if mcts_needs_prod(m, seat) {
+                let mut p = crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m));
+                if let Some(x) = crate::diversity::seat_xp(seat) {
+                    if x.prod > 0.0 {
+                        p.xp = Some(crate::prodplan::Explore { eps: x.prod, k: x.prod_k.max(1) });
+                    }
+                    if x.tally {
+                        p.tally = Some(Vec::new());
+                    }
+                }
+                Box::new(p)
+            } else {
+                Box::new(shared)
+            }
+        }
+    }
+}
+
+/// Whether an MCTS seat is wrapped by a [`crate::prodplan::ProdAgent`] (chooser flags, process-wide production switches, or the seat's own
+/// exploration / tally).
+fn mcts_needs_prod(m: &MctsSpec, seat: u8) -> bool {
+    crate::diversity::seat_xp(seat).is_some_and(|x| x.prod > 0.0 || x.tally) || crate::prodplan::wanted() || m.choose.prod || m.choose.lead || m.choose.lead_product || m.choose.lead_plain
 }
 
 /// Throwaway: like play_table with every seat agent wrapped.
@@ -511,8 +579,8 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
     let mut agents: Vec<Box<dyn SeatAgent>> = Vec::new();
     for (s, spec) in specs.iter().enumerate() {
         let seat = u8::try_from(s).unwrap_or(u8::MAX);
-        match spec {
-            SeatSpec::Rule => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
+        match spec.base() {
+            SeatSpec::Rule | SeatSpec::Goal(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
             SeatSpec::Mcts(m) => {
                 let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
                 let mut agent = MctsAgent::new(cfg, m.eval.build());
@@ -547,7 +615,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
             recorders.push((seat, rec));
         }
     }
-    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders })
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders, monitor: None })
 }
 
 /// Fresh agents for every seat of a table (the continuation of a forked position): the search seeds mix `salt`. `wrap` may wrap the
@@ -557,8 +625,8 @@ pub fn build_agents(seed: u64, specs: &[SeatSpec], salt: u64, mut wrap: impl FnM
     let mut any = false;
     for (s, spec) in specs.iter().enumerate() {
         let seat = u8::try_from(s).unwrap_or(u8::MAX);
-        match spec {
-            SeatSpec::Rule => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
+        match spec.base() {
+            SeatSpec::Rule | SeatSpec::Goal(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
             SeatSpec::Mcts(m) => {
                 any = true;
                 let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56) ^ salt.wrapping_mul(0xc2b2_ae3d_27d4_eb4f), ..m.cfg.clone() };

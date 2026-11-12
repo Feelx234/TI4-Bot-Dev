@@ -31,6 +31,7 @@ pub mod diversity;
 pub mod eval;
 pub mod greedy;
 pub mod greedy_data;
+pub mod goals;
 pub mod gumbel;
 pub mod play;
 pub mod prodplan;
