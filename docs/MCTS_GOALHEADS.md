@@ -256,9 +256,16 @@ dominates; each search-base check is a many-minute run).
 
 ## 4. Rows (filled in phase 2)
 
+Setup: 240 seeds 1,000,000-1,000,239, tested seat vs 3 rule bots v7, `TI4_MCTS_CARD_SET=te`, `--no-support-trade --rule-leadership-multi`, window `gfrom=2|3,guntil=5|6|7,ghand=8`.
+Counters read at the hand-back round (tested seat / mean of the 3 rule seats, same games). Implementation: heads act through the tree kinds only
+(framework: lookahead + `score_option`); production is not scripted by a head (the framework has no produce hook), so factory/warsun/swarm
+steer builds only through Construct/Research/Draft/Activate. Rows script: `rows.py` (scratch).
+
 | head | base | errors | win share | VP | counter (head vs normal) | decent? |
 |---|---|---|---|---|---|---|
-| (none yet) | | | | | | |
+| starve | rule base, gp 1 | 0 | 21.2 % | 6.92 | my tokens 10.4 vs 7.9 (rule seats); enemy strategic tokens 2.10 vs 2.50 | decent |
+| starve | te-s3 64/16 lead=product, gp 0.5 | 0 | 47.1 % | 8.15 | my tokens 10.9 vs 8.0; enemy strategic tokens 2.11 vs 2.59 | decent |
+| (next) | | | | | | |
 
 ## 5. Risks and open points
 
