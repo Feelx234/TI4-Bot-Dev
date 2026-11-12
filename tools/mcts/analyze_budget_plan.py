@@ -43,3 +43,22 @@ for lab in "PL":
 print(f"payments refused by the pool (violations) per playout: {m('viol'):.2f}")
 for r in rows:
     print(f"  {r['head']['faction']:7} R{r['head']['round']} planets {r['planets']} triples {r['triples']} cf_all {r['cf_all']:+.2f} cf_rep {r['cf_rep']:+.2f} imp {r['imp']:+.2f}")
+
+# Signal check without winner's curse: mean over candidates, and split-half reliability of the candidates' means (odd vs even salts).
+def corr(a, b):
+    ma, mb = statistics.mean(a), statistics.mean(b)
+    num = sum((x - ma) * (y - mb) for x, y in zip(a, b)); den = (sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b)) ** .5
+    return num / den if den else float("nan")
+rel, avg, loss6 = [], [], []
+for head, cands, alias in wins:
+    vp = {n: per_salt(c, "vp") for n, c in cands.items() if n != "rule"}
+    rule = mean(per_salt(cands["rule"], "vp"))
+    odd = [mean(v[0::2]) for v in vp.values()]; even = [mean(v[1::2]) for v in vp.values()]
+    rel.append(corr(odd, even)); avg.append(mean([mean(v) for v in vp.values()]) - rule)
+    reps = [mean(v) for n, v in vp.items() if cands[n]["param"].get("kind") in ("rep", "implicit")]
+    var = [mean(v) for n, v in vp.items() if cands[n]["param"].get("kind") == "var"]
+    if var: loss6.append((max(reps + var) - max(reps), len(var)))
+print(f"mean over all candidates minus rule: {statistics.mean(avg):+.3f} VP (a random earmark costs this much)")
+print(f"split-half correlation of candidate means (odd vs even salts), mean over windows: {statistics.mean(x for x in rel if x == x):+.3f}")
+print(f"packer loss, windows with variants ({len(loss6)}): in-sample best-all minus best-rep {statistics.mean(x for x, _ in loss6):+.3f} VP" if loss6 else "no variants")
+print(f"  per-window mean-over-candidates minus rule: SE {statistics.stdev(avg)/len(avg)**.5:.3f} over {len(avg)} windows; windows positive {sum(a>0 for a in avg)}/{len(avg)}; values {[round(a,2) for a in avg]}")

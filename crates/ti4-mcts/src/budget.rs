@@ -563,7 +563,9 @@ pub fn assignments(ready: &[(Planet, i64, i64)], round: u32, implicit: Option<[V
         out.push(mk(&a, "implicit".into(), "implicit"));
     }
     reps.retain(|k| !taken.contains(k));
-    let room = cap.saturating_sub(out.len());
+    // Ten places stay free for variants (the packer's loss is measured against them) when there are more triples than places.
+    let var_room = if reps.len() + out.len() > cap { 10 } else { 0 };
+    let room = cap.saturating_sub(out.len() + var_room);
     let chosen: Vec<usize> = if reps.len() <= room {
         reps.clone()
     } else {
