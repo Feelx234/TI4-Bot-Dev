@@ -4312,6 +4312,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ti4-mcts-bot"
+version = "0.1.0"
+dependencies = [
+ "ti4-engine",
+ "ti4-engine-core",
+ "ti4-engine-search",
+ "ti4-mcts",
+ "ti4-mcts-net",
+]
+
+[[package]]
 name = "ti4-mcts-features"
 version = "0.1.0"
 dependencies = [
@@ -4513,6 +4524,7 @@ dependencies = [
  "ti4-engine",
  "ti4-engine-legacy",
  "ti4-host",
+ "ti4-mcts-bot",
  "ti4-model",
  "ti4-rule-bot",
  "ti4-wasm",

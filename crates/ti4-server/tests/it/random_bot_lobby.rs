@@ -111,7 +111,7 @@ async fn the_host_adds_one_random_bot_with_its_own_credential_and_no_password() 
     let server = serve(Arc::new(GameRegistry::new())).await;
     let (game, host, _) = server.lobby(4).await;
     let view = server.view(&game).await;
-    assert_eq!(view["bot_kinds"], json!(["random", "smart"]));
+    assert_eq!(view["bot_kinds"], json!(["random", "smart", "mcts-fast", "mcts-strong"]));
     assert_eq!(view["bot_service_enabled"], false);
 
     let (status, body) = server
@@ -293,7 +293,7 @@ async fn mlp_bots_stay_listed_when_the_service_is_configured() {
     let (game, host, _) = server.lobby(3).await;
     assert_eq!(
         server.view(&game).await["bot_kinds"],
-        json!(["random", "smart", "mlp"])
+        json!(["random", "smart", "mcts-fast", "mcts-strong", "mlp"])
     );
     // Random bots do not count against the MLP child-process limit (0 here) and need no password.
     let (status, body) = server

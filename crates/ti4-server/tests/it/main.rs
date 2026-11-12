@@ -61,6 +61,8 @@ mod size_bounds;
 mod slow_subscriber;
 mod smart_bot_objectives_survey;
 mod smart_bot_survey;
+mod mcts_bots;
+mod mcts_lobby;
 mod smart_bots;
 mod splice;
 mod splice_http;

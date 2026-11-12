@@ -31,6 +31,8 @@ import torch.nn.functional as F
 from .schema import Schema
 
 NEG = -1e9
+#: Classes of the greedy head: the gain 0, 1, 2, 3, 4 and 5 or more.
+GAIN_CLASSES = 6
 #: Faction embedding rows: the core's `Faction` index + 1 (row 0 = no seat).
 FACTION_ROWS = 35
 #: Objective id rows: public index (0..40), secret index + 64 (64..104), + 1 (row 0 = empty).
@@ -52,6 +54,11 @@ class Config:
     pool: str = "attn"
     #: Learned (fixed) pooling queries of `pool = "attn"`; one more query is computed from the actor's seat and the global token.
     pool_queries: int = 3
+    #: The greedy head (docs/MCTS_GREEDY_VALUE.md): per seat, 6 class logits of the victory points gained until the end of the round
+    #: (0, 1, 2, 3, 4, 5 or more) from `[readout h, seat token]`, the same weights for every seat. Extra tensors `g1`, `g2` (the weights format is unchanged).
+    gain: bool = False
+    #: The next-round head (triple head): 6 class logits per seat of the points gained over the round after the current one (tensors `n1`, `n2`).
+    gain2: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -61,6 +68,8 @@ class Config:
         """A saved config: one written before the `pool` field existed is a mean-readout net."""
         d = dict(d)
         d.setdefault("pool", "mean")
+        d.setdefault("gain", False)
+        d.setdefault("gain2", False)
         return cls(**d)
 
     def __post_init__(self):
@@ -133,6 +142,12 @@ class Net(nn.Module):
         self.v1 = nn.Linear(2 * d, cfg.head_hidden)
         self.v_win = nn.Linear(cfg.head_hidden, schema.seats)
         self.v_vp = nn.Linear(cfg.head_hidden, schema.seats)
+        if cfg.gain:
+            self.g1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.g2 = nn.Linear(cfg.head_hidden, GAIN_CLASSES)
+        if cfg.gain2:
+            self.n1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.n2 = nn.Linear(cfg.head_hidden, GAIN_CLASSES)
         self.kind_emb = nn.Embedding(schema.kind_buckets, cfg.kind_dim)
         self.p1 = nn.Linear(2 * d + d + d + cfg.kind_dim + schema.fa, cfg.head_hidden)
         self.p2 = nn.Linear(cfg.head_hidden, 1)
@@ -162,7 +177,7 @@ class Net(nn.Module):
         y = (torch.softmax(att, dim=-1) @ v).transpose(1, 2).reshape(n, nq * d)
         return self.pool_out(y)
 
-    def forward(self, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    def forward(self, b: dict[str, torch.Tensor], policy: bool = True) -> dict[str, torch.Tensor]:
         s, cfg = self.schema, self.cfg
         n = b["sys"].shape[0]
         sys_valid = b["sys_mask"]
@@ -188,6 +203,13 @@ class Net(nn.Module):
         hv = F.relu(self.v1(h))
         win = self.v_win(hv)
         vp = self.v_vp(hv)
+        if not policy:
+            res = {"win": win, "vp": vp, "logits": torch.zeros(n, 1)}
+            if cfg.gain:
+                res["gain"] = self._gain(h, tokens)
+            if cfg.gain2:
+                res["gain2"] = self._gain(h, tokens, second=True)
+            return res
         # Policy.
         k = b["opt"].shape[1]
         sys_tok = tokens[:, : s.max_sys]
@@ -198,7 +220,21 @@ class Net(nn.Module):
         g_obj = torch.gather(obj_tok, 1, p1.clamp(min=0)[..., None].expand(n, k, cfg.d)) * (p1 >= 0)[..., None].to(tokens.dtype)
         e = torch.cat([h[:, None].expand(n, k, 2 * cfg.d), g_sys, g_obj, self.kind_emb(b["opt_kind"]), b["opt"]], dim=-1)
         logits = self.p2(F.relu(self.p1(e)))[..., 0]
-        return {"win": win, "vp": vp, "logits": logits}
+        res = {"win": win, "vp": vp, "logits": logits}
+        if cfg.gain:
+            res["gain"] = self._gain(h, tokens)
+        if cfg.gain2:
+            res["gain2"] = self._gain(h, tokens, second=True)
+        return res
+
+    def _gain(self, h: torch.Tensor, tokens: torch.Tensor, second: bool = False) -> torch.Tensor:
+        """[n, seats, 6] class logits of the gain of each (actor-relative) seat."""
+        s, n = self.schema, h.shape[0]
+        seat_tok = tokens[:, s.max_sys : s.max_sys + s.seats]
+        hg = torch.cat([h[:, None].expand(n, s.seats, h.shape[-1]), seat_tok], dim=-1)
+        if second:
+            return self.n2(F.relu(self.n1(hg)))
+        return self.g2(F.relu(self.g1(hg)))
 
 
 def allowed(b: dict[str, torch.Tensor]) -> torch.Tensor:

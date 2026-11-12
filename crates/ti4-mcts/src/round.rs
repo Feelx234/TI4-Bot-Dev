@@ -104,11 +104,13 @@ pub struct RoundCfg {
     pub minor: Minor,
     /// Rolls of at least this many dice are chance nodes (0: none, every roll sampled).
     pub chance_dice: u8,
+    /// The horizon in rounds (1: the end of the root's round; 2: the end of the next one; `hrounds=` key).
+    pub rounds: u32,
 }
 
 impl Default for RoundCfg {
     fn default() -> Self {
-        Self { k: 4, c_puct: 1.0, temp: 1.0, horizon: Horizon::Round, leaf: Leaf::Net, minor: Minor::Policy, chance_dice: 0 }
+        Self { k: 4, c_puct: 1.0, temp: 1.0, horizon: Horizon::Round, leaf: Leaf::Net, minor: Minor::Policy, chance_dice: 0, rounds: 1 }
     }
 }
 
@@ -145,6 +147,7 @@ impl RoundCfg {
                 }
             }
             "chance" => self.chance_dice = v.parse().map_err(|e| bad(&e))?,
+            "hrounds" => self.rounds = v.parse::<u32>().map_err(|e| bad(&e))?.max(1),
             _ => return Ok(false),
         }
         Ok(true)
@@ -162,7 +165,7 @@ impl RoundCfg {
     /// Whether a position of round `round` lies past the horizon of a root of round `root`.
     #[must_use]
     pub const fn past_horizon(&self, round: u32, root: u32) -> bool {
-        matches!(self.horizon, Horizon::Round) && round > root
+        matches!(self.horizon, Horizon::Round) && round >= root + self.rounds
     }
 
     /// The candidates selectable at a node with `visits` (sum of its children's visits) out of `total`: `k`, one more each time the

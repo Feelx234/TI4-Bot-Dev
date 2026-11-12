@@ -35,6 +35,7 @@ struct Table {
     seed: u64,
     specs: Vec<SeatSpec>,
     lead_multi: u8,
+    xp: Vec<Option<ti4_mcts::diversity::SeatXp>>,
 }
 
 fn main() {
@@ -83,7 +84,13 @@ fn main() {
             .map(|s| SeatSpec::parse(s.as_str().unwrap_or_default(), &mut nets).unwrap_or_else(|e| fail(format!("line {}: {e}", n + 1))))
             .collect();
         let lead_multi = line.get("lead_multi").and_then(Value::as_array).map_or(0, |a| a.iter().filter_map(Value::as_u64).fold(0u8, |m, p| m | 1u8.checked_shl(p as u32).unwrap_or(0))) | multi_seats;
-        tables.push(Table { line, seed, specs, lead_multi });
+        // `"xp": [null | {"prod":..,"lead":..,"split":..,"pay":..,"retreat":..,"vote":..,"knobs":"k=v,.."}, ..]` per seat (docs/MCTS_DIVERSITY.md).
+        let xp = line
+            .get("xp")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|v| if v.is_null() { None } else { Some(ti4_mcts::diversity::SeatXp::from_json(v).unwrap_or_else(|e| fail(format!("line {}: {e}", n + 1)))) }).collect())
+            .unwrap_or_default();
+        tables.push(Table { line, seed, specs, lead_multi, xp });
     }
     eprintln!("rule bot version {bot_version}: {} tables to play ({} done before)", tables.len(), done.len());
     let next = AtomicUsize::new(0);
@@ -106,6 +113,8 @@ fn main() {
                         m.insert("rule_bot_version".into(), json!(bot_version));
                         ti4_rule_bot::tuning::set_lead_multi_places(t.lead_multi);
                         ti4_engine_search::agent::set_lead_log(lead_log);
+                        ti4_mcts::diversity::set_table_xp(t.xp.clone());
+                        let _ = ti4_mcts::diversity::take_log();
                         match play_table_recording(t.seed, &t.specs, limits, record.as_ref().map(|_| 0), None) {
                             Err(e) => {
                                 m.insert("error".into(), json!(e));
@@ -118,6 +127,19 @@ fn main() {
                                 m.insert("support_vp".into(), json!(g.support_vp));
                                 if lead_log {
                                     m.insert("lead".into(), json!(ti4_engine_search::agent::take_lead_log()));
+}
+
+                                let gr: Vec<Value> = g.seats.iter().map(|s| s.greedy.map_or(Value::Null, |x| json!([x.decisions, x.afterstates, x.terminal, x.failed, x.secs, x.diag_n, x.diag_rule, x.diag_search, x.diag_rule_search]))).collect();
+                                let lf: Vec<Value> = g.seats.iter().map(|s| s.leaf.map_or(Value::Null, |x| json!([x.leaf_n, x.leaf_w2, x.leaf_g2]))).collect();
+                                if lf.iter().any(|v| !v.is_null()) {
+                                    m.insert("leaf".into(), json!(lf));
+                                }
+                                if gr.iter().any(|v| !v.is_null()) {
+                                    m.insert("greedy".into(), json!(gr));
+                                }
+                                let xl = ti4_mcts::diversity::take_log();
+                                if !xl.is_empty() {
+                                    m.insert("xp_log".into(), json!(xl));
                                 }
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));

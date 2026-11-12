@@ -17,6 +17,19 @@
 //! | `rule` | tree kinds (`draft+secondary`, names of `TreeKind::name`) whose root question the rule bot answers | none |
 //! | `peek` | `1`: perfect information (tests only); `0`: determinised roots | `0` |
 //! | `reuse` | `0`/`1` tree reuse | `1` |
+//! | `greedy` | a `.t4w` with the greedy head: from round `from` the tree questions are answered by the greedy chooser ([`crate::greedy`]); earlier rounds by this seat's search (`early=rule`: the rule bot) | off |
+//! | `from` | the first greedy round | `2` |
+//! | `early` | `search` or `rule` (rounds before `from`) | `search` |
+//! | `crit` | `mean` (mine minus the rivals' mean), `max`, `own` | `mean` |
+//! | `top` | the expected-gain value of the top class (5 or more) | `5.5` |
+//! | `maxc` | candidates evaluated at most (0: all) | `0` |
+//! | `dice` | samples of the dice before an afterstate | `1` |
+//! | `winnet`, `winw` | hook of the later hybrid: a win net and its weight in gain points | off |
+//! | `leaf` | `greedy` (stage 2): the major questions are searched round-deep (`mode=round`) with the greedy net as the leaf value (gain differential), from round `from`; needs `greedy=`; priors from `net=` or uniform | off |
+//! | `endbonus` | gain points added to the winner of a game that ends inside the searched round | `2` |
+//! | `crit` extra values `sum` (mine - sum of rivals) and `soft` (softmax share, temperature `ctemp`); `winw` > 0 with `leaf=greedy` mixes the seat's own net's win head into the leaf: `winw*(p-1/4)/wscale + (1-winw)*score/gscale` (defaults wscale 0.26, gscale by criterion: mean 0.61, max 0.79, sum 1.8, soft 0.11, totmax 2.75) | off |
+//! | `jointwin` | `1`: the hybrid reads the win head of the greedy net itself (one forward pass); `hrounds=N`: the horizon in rounds (leaf and round search; head 2 of a triple net counts the next round) | `0`, `1` |
+//! | `diag` | `1`: at every greedy decision also ask the rule bot and this seat's search; count the agreements (slow) | `0` |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
 //! Nets are loaded once per path ([`NetCache`]) and shared between the seats and the worker threads.
@@ -43,22 +56,6 @@ use crate::selfplay::Recorder;
 /// tuning on the calling thread before every game: the rule-bot seats, the agents' delegated questions and the rule bot inside the search
 /// all answer with it.
 static BOT_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// The `no_support_trade` knob of the rule bot for every later [`play_table`] (no Support for the Throne changes hands).
-static NO_SUPPORT_TRADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Set the harness-wide `no_support_trade` knob (`--no-support-trade` of the binaries).
-pub fn set_no_support_trade(on: bool) {
-    NO_SUPPORT_TRADE.store(on, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Install the harness's rule-bot tuning (the chosen version, the `no_support_trade` knob) on the calling thread.
-pub fn install_tuning() {
-    let no_support = NO_SUPPORT_TRADE.load(std::sync::atomic::Ordering::SeqCst);
-    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 || no_support {
-        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::Tuning { no_support_trade: no_support, ..ti4_rule_bot::tuning::for_version(bot_version()) });
-    }
-}
 
 /// Choose the rule bot version of every later [`play_table`]: a shipped version (1 to `MAX_BOT_VERSION`) or the staging table 7
 /// (`docs/BOT_XXCHA.md`).
@@ -208,6 +205,7 @@ pub struct MctsSpec {
     pub peek: bool,
     /// The afterstate chooser (`prod=budget`, `lead=pay`; `docs/MCTS_BUDGET_BUILD.md`).
     pub choose: crate::choose::ChooseSpec,
+    pub greedy: Option<crate::greedy::GreedySpec>,
 }
 
 /// Who plays a seat.
@@ -233,6 +231,9 @@ impl SeatSpec {
         let mut eval = None;
         let mut peek = false;
         let mut ch = crate::choose::ChooseSpec::default();
+        let (mut jointwin, mut hr) = (false, 1u32);
+        let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
+        let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
             let (k, v) = part.split_once('=').ok_or_else(|| format!("seat {text}: {part} is not KEY=VALUE"))?;
             let bad = |e: &dyn std::fmt::Display| format!("seat {text}: {k}={v}: {e}");
@@ -296,12 +297,47 @@ impl SeatSpec {
                 "lvp" => ch.lead_vp_w = v.parse().map_err(|e| bad(&e))?,
                 "prodw" => ch.prod_w = read_weights(v).map_err(|e| bad(&e))?,
                 "leadw" => ch.lead_w = read_weights(v).map_err(|e| bad(&e))?,
+                "greedy" => greedy_net = Some(nets.get(v)?),
+                "from" => from = v.parse().map_err(|e| bad(&e))?,
+                "early" => early_rule = v == "rule",
+                "crit" => {
+                    crit = match v {
+                        "mean" => crate::greedy::Criterion::Mean,
+                        "max" => crate::greedy::Criterion::Max,
+                        "own" => crate::greedy::Criterion::Own,
+                        "sum" => crate::greedy::Criterion::Sum,
+                        "soft" => crate::greedy::Criterion::Soft,
+                        "totmax" => crate::greedy::Criterion::TotMax,
+                        _ => return Err(format!("seat {text}: crit={v}: want mean, max or own")),
+                    }
+                }
+                "top" => top = v.parse().map_err(|e| bad(&e))?,
+                "maxc" => maxc = v.parse().map_err(|e| bad(&e))?,
+                "dice" => dice = v.parse().map_err(|e| bad(&e))?,
+                "winnet" => winnet = Some(nets.get(v)?),
+                "diag" => diag = v == "1",
+                "jointwin" => jointwin = v == "1",
+                "hrounds" => {
+                    hr = v.parse::<u32>().map_err(|e| bad(&e))?.max(1);
+                    let mut r = cfg.round.unwrap_or_default();
+                    r.rounds = hr;
+                    cfg.round = Some(r);
+                }
+                "ctemp" => ctemp = v.parse().map_err(|e| bad(&e))?,
+                "wscale" => wscale = v.parse().map_err(|e| bad(&e))?,
+                "gscale" => gscale = v.parse().map_err(|e| bad(&e))?,
+                "endbonus" => endb = v.parse().map_err(|e| bad(&e))?,
+                "winw" => winw = v.parse().map_err(|e| bad(&e))?,
                 "reuse" => cfg.reuse = v == "1",
                 "mode" => match v {
                     "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
                     "default" => cfg.round = None,
                     _ => return Err(format!("seat {text}: mode={v}: want round or default")),
                 },
+                "leaf" if v == "greedy" => {
+                    gleaf = true;
+                    cfg.round = Some(cfg.round.unwrap_or_default());
+                }
                 _ => {
                     let mut r = cfg.round.unwrap_or_default();
                     if !r.set(k, v).map_err(|e| format!("seat {text}: {e}"))? {
@@ -314,7 +350,19 @@ impl SeatSpec {
                 }
             }
         }
-        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch })))
+        // The typical spread of the gain score per criterion (measured on the hybrid's leaves, docs/MCTS_GREEDY_VALUE.md), unless `gscale=` is given.
+        if gscale <= 0.0 {
+            gscale = match crit {
+                crate::greedy::Criterion::Mean => 0.61,
+                crate::greedy::Criterion::Max => 0.79,
+                crate::greedy::Criterion::Own => 0.5,
+                crate::greedy::Criterion::Sum => 1.8,
+                crate::greedy::Criterion::Soft => 0.11,
+                crate::greedy::Criterion::TotMax => 2.75,
+            };
+        }
+        let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale, joint_win: jointwin, hrounds: hr });
+        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy })))
     }
 
     #[must_use]
@@ -330,6 +378,10 @@ pub struct SeatReport {
     pub stats: Stats,
     /// The first failed expansions' messages.
     pub error_samples: Vec<String>,
+    /// The greedy chooser's counters (seats with `greedy=`).
+    pub greedy: Option<crate::greedy::GreedyStats>,
+    /// The stage 2 leaf's counters (`gleaf`).
+    pub leaf: Option<crate::greedy::GreedyStats>,
 }
 
 /// A game with seat specs.
@@ -377,19 +429,38 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
     for (s, spec) in specs.iter().enumerate() {
         let seat = u8::try_from(s).unwrap_or(u8::MAX);
         match spec {
-            SeatSpec::Rule => agents.push(Box::new(RuleBotAgent::seeing())),
+            SeatSpec::Rule => agents.push(xp_wrap(seat, seed, Box::new(RuleBotAgent::seeing()), false)),
             SeatSpec::Mcts(m) => {
                 let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
                 let mut agent = MctsAgent::new(cfg, m.eval.build());
                 if m.peek {
                     agent = agent.with_determinizer(Box::new(PerfectInformation));
                 }
+                if let Some(g) = &m.greedy {
+                    let mut g = g.clone();
+                    g.seed = cfg_seed_of(&g, seed, seat);
+                    if g.leaf_search {
+                        let policy = matches!(m.eval, EvalSpec::Net(_)).then(|| m.eval.build());
+                        agent.gleaf = Some(crate::greedy::GreedyLeaf::new(g.clone(), policy));
+                    }
+                    agent.greedy = Some(crate::greedy::Greedy::new(g));
+                }
                 if let Some(net) = record.filter(|_| recorded.is_none_or(|r| r.contains(&seat))) {
                     agent.recorder = Some(Recorder::new(seed, seed, net));
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                agents.push(if crate::prodplan::wanted() || m.choose.prod || m.choose.lead || m.choose.lead_product || m.choose.lead_plain { Box::new(crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m))) } else { Box::new(shared) });
+                let prod = crate::diversity::seat_xp(seat).is_some_and(|x| x.prod > 0.0);
+                let inner: Box<dyn SeatAgent> = if prod || crate::prodplan::wanted() || m.choose.prod || m.choose.lead || m.choose.lead_product || m.choose.lead_plain {
+                    let mut p = crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m));
+                    if let Some(x) = crate::diversity::seat_xp(seat).filter(|x| x.prod > 0.0) {
+                        p.xp = Some(crate::prodplan::Explore { eps: x.prod, k: x.prod_k.max(1) });
+                    }
+                    Box::new(p)
+                } else {
+                    Box::new(shared)
+                };
+                agents.push(xp_wrap(seat, seed, inner, prod));
             }
         }
     }
@@ -406,6 +477,8 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
             r.counts = a.counts;
             r.stats = a.stats;
             r.error_samples = std::mem::take(&mut a.error_samples);
+            r.greedy = a.greedy.as_ref().map(|g| g.stats);
+            r.leaf = a.gleaf.as_ref().map(|g| g.greedy.stats);
         }
         if let Some(rec) = a.recorder.take() {
             recorders.push((seat, rec));
@@ -506,10 +579,30 @@ pub fn play_from(pos: &mut Position, seed: u64, specs: &[SeatSpec], limits: Limi
     (ended.outcome, ended.error)
 }
 
+fn cfg_seed_of(g: &crate::greedy::GreedySpec, seed: u64, seat: u8) -> u64 {
+    g.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56)
+}
+
 /// The outcome as the harness scores it: `z` (1 for the winner; a game stopped unfinished: the seats with the most points share it) and
 /// the points.
 #[must_use]
 pub fn score(o: &Outcome) -> (Vec<f32>, Vec<f32>) {
     let z = crate::value::outcome_value(o).to_vec();
     (z, o.vp.iter().map(|v| f32::from(*v)).collect())
+}
+
+/// The seat's exploration and tuning variant around `base` (`crate::diversity`); `prod_wrapped`: `base` is a [`crate::prodplan::ProdAgent`]
+/// already (an MCTS seat that needs one). A rule seat with production exploration or the dock knob gets its own ProdAgent.
+fn xp_wrap(seat: u8, seed: u64, base: Box<dyn SeatAgent>, prod_wrapped: bool) -> Box<dyn SeatAgent> {
+    let Some(xp) = crate::diversity::seat_xp(seat) else { return base };
+    let tuning = if xp.knobs.is_empty() { None } else { Some(xp.tuning(ti4_rule_bot::tuning::get()).unwrap_or_else(|e| panic!("seat {seat} knobs: {e}"))) };
+    let mut base = base;
+    if !prod_wrapped && (xp.prod > 0.0 || tuning.is_some_and(|t| t.prod_dock_activation)) {
+        let mut p = crate::prodplan::ProdAgent::new(seat, seed, base);
+        if xp.prod > 0.0 {
+            p.xp = Some(crate::prodplan::Explore { eps: xp.prod, k: xp.prod_k.max(1) });
+        }
+        base = Box::new(p);
+    }
+    Box::new(crate::diversity::DiversityAgent::new(seat, seed, base, xp, tuning))
 }

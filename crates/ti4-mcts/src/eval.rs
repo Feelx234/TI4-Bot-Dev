@@ -43,6 +43,22 @@ pub trait Evaluator {
     fn name(&self) -> String {
         "evaluator".to_owned()
     }
+
+    /// Called once per search with the real root position, before anything is evaluated (the greedy leaf measures gains from it).
+    fn begin_search(&mut self, _root: &Position) {}
+
+    /// The absolute value of an ended game, if this evaluator values it itself (default: the win vector of the outcome).
+    fn terminal_value(&mut self, _pos: &Position) -> Option<Value> {
+        None
+    }
+
+    /// Only the option logits (round mode's minor questions: the policy's top candidate); default: those of [`Self::evaluate`].
+    ///
+    /// # Errors
+    /// As [`Self::evaluate`].
+    fn policy(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<Vec<f32>, String> {
+        self.evaluate(pos, choice, candidates, key).map(|e| e.logits)
+    }
 }
 
 /// Flat priors, uniform value.
@@ -245,6 +261,18 @@ impl NetEvaluator {
         let net = Net::load(path)?;
         if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
             return Err(format!("{}: the net's feature widths {:?} are not this build's", path.display(), net.dims));
+        }
+        Ok(net)
+    }
+
+    /// [`Self::load`] for weights held in memory (the server's embedded net).
+    ///
+    /// # Errors
+    /// Weights that do not parse, or feature widths that are not this build's.
+    pub fn from_bytes(raw: &[u8]) -> Result<Net, String> {
+        let net = Net::from_bytes(raw)?;
+        if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
+            return Err(format!("the net's feature widths {:?} are not this build's", net.dims));
         }
         Ok(net)
     }

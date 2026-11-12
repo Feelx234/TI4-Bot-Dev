@@ -64,7 +64,15 @@ export interface LobbySlot {
 }
 
 /** The bots a server plays itself: uniformly random, or random with simple board heuristics. */
-export type InProcessBotKind = "random" | "smart";
+export type InProcessBotKind = "random" | "smart" | "mcts-fast" | "mcts-strong";
+
+/** What a bot kind is called in the lobby. */
+export const BOT_KIND_LABEL: Record<InProcessBotKind, string> = {
+  random: "Random bot",
+  smart: "Rule bot",
+  "mcts-fast": "MCTS fast",
+  "mcts-strong": "MCTS strong",
+};
 
 export interface LobbyDto {
   game_id: string;

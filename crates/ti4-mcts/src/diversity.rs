@@ -1,0 +1,299 @@
+//! The data-diversity lane (`docs/MCTS_DIVERSITY.md`): per-seat exploration of the non-tree answers and rule-bot variants as seats.
+//!
+//! Every seat of a table may carry a [`SeatXp`] (the table line's `"xp"` and `"knobs"` fields, default off): with probability `eps` per
+//! question of a class the seat answers with another legal answer instead of the rule bot's own (Leadership purchases, token splits,
+//! payments, retreat announcements, votes; production bundles through [`crate::prodplan::ProdAgent`]), and a rule seat may play with
+//! other rule-bot knobs than the harness's. The draws are hashes of (game seed, seat, decision, class), so a replay from the seed and the
+//! table line reproduces them. Every explored answer is logged (`xp` of the game's result line) with the rule bot's answer and the chosen
+//! one; the game's result line carries the outcome. Search forks never see the exploration: enemy nodes keep the rule bot's answers.
+
+use std::cell::RefCell;
+
+use serde_json::{Value, json};
+use ti4_engine_core::choice::production::{Ask as PAsk, Opt as POpt};
+use ti4_engine_core::choice::{Ask, Choice, Opt, Pick};
+use ti4_engine_search::agent::{Answer, Applied, Decision, SeatAgent};
+use ti4_engine_search::Position;
+
+use crate::prodplan::{Q, quest};
+
+/// One seat's exploration rates (0 = off) and rule-bot knob overrides.
+#[derive(Debug, Clone, Default)]
+pub struct SeatXp {
+    /// Production windows: the seat plays one of the first `prod_k` candidate bundles with this probability.
+    pub prod: f64,
+    pub prod_k: usize,
+    /// Leadership purchases: 0 tokens / the minimum / the product's count / uniform 0..max, with this probability per purchase point.
+    pub lead: f64,
+    /// Token splits (`gain_command_token`, `redistribute`): a uniform other legal answer.
+    pub split: f64,
+    /// Payments (`pay_*`): a uniform other legal payment.
+    pub pay: f64,
+    /// Retreat announcements and destinations.
+    pub retreat: f64,
+    /// Agenda votes (`cast_vote`).
+    pub vote: f64,
+    /// `key=value` overrides of the rule-bot tuning the seat plays with (a rule seat; the harness's tuning is the base).
+    pub knobs: Vec<(String, String)>,
+}
+
+impl SeatXp {
+    /// Whether anything is switched on.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.prod > 0.0 || self.lead > 0.0 || self.split > 0.0 || self.pay > 0.0 || self.retreat > 0.0 || self.vote > 0.0 || !self.knobs.is_empty()
+    }
+
+    /// Parse a table line's seat object: `{"prod":0.2,"prod_k":8,"lead":0.3,"split":0.2,"pay":0.1,"retreat":0.1,"vote":0.2,"knobs":"k=v,k=v"}`.
+    ///
+    /// # Errors
+    /// A knob that does not parse.
+    pub fn from_json(v: &Value) -> Result<Self, String> {
+        let f = |k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let mut knobs = Vec::new();
+        if let Some(text) = v.get("knobs").and_then(Value::as_str) {
+            for kv in text.split(',').filter(|s| !s.is_empty()) {
+                let (k, val) = kv.split_once('=').ok_or_else(|| format!("knobs {kv}: key=value"))?;
+                knobs.push((k.trim().to_owned(), val.trim().to_owned()));
+            }
+        }
+        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(8, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), knobs })
+    }
+
+    /// The tuning this seat plays with: `base` plus the knobs.
+    ///
+    /// # Errors
+    /// An unknown key.
+    pub fn tuning(&self, base: ti4_rule_bot::tuning::Tuning) -> Result<ti4_rule_bot::tuning::Tuning, String> {
+        let mut t = base;
+        for (k, v) in &self.knobs {
+            t.set_key(k, v)?;
+        }
+        Ok(t)
+    }
+}
+
+thread_local! {
+    static TABLE_XP: RefCell<Vec<Option<SeatXp>>> = const { RefCell::new(Vec::new()) };
+    static XP_LOG: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Install the seats' settings of the next table on this thread (`None` per seat: off).
+pub fn set_table_xp(xp: Vec<Option<SeatXp>>) {
+    TABLE_XP.with(|t| *t.borrow_mut() = xp);
+}
+
+/// The settings of `seat` for the table being built.
+#[must_use]
+pub fn seat_xp(seat: u8) -> Option<SeatXp> {
+    TABLE_XP.with(|t| t.borrow().get(usize::from(seat)).cloned().flatten()).filter(SeatXp::any)
+}
+
+/// Log one explored answer (drained into the result line by [`take_log`]).
+pub fn log(rec: Value) {
+    XP_LOG.with(|l| l.borrow_mut().push(rec));
+}
+
+/// The explored answers logged on this thread since the last call.
+#[must_use]
+pub fn take_log() -> Vec<Value> {
+    XP_LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cls {
+    Lead,
+    Split,
+    Pay,
+    Retreat,
+    Vote,
+}
+
+impl Cls {
+    fn of(subtype: &str) -> Option<Self> {
+        match subtype {
+            "buy_token_with_influence" => Some(Self::Lead),
+            "gain_command_token" | "redistribute" => Some(Self::Split),
+            "announce_retreat" | "retreat_to" => Some(Self::Retreat),
+            "cast_vote" => Some(Self::Vote),
+            s if s.starts_with("pay_") => Some(Self::Pay),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lead => "lead",
+            Self::Split => "split",
+            Self::Pay => "pay",
+            Self::Retreat => "retreat",
+            Self::Vote => "vote",
+        }
+    }
+
+    fn salt(self) -> u64 {
+        self as u64 + 101
+    }
+}
+
+/// The wrapper: the seat's tuning variant around every decision, and the exploration of the classes above.
+pub struct DiversityAgent {
+    pub seat: u8,
+    pub game: u64,
+    inner: Box<dyn SeatAgent>,
+    xp: SeatXp,
+    tuning: Option<ti4_rule_bot::tuning::Tuning>,
+    /// A secondary's flipped "yes": the purchase question that follows buys this many tokens.
+    lead_pending: Option<u8>,
+}
+
+fn unit(h: u64) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let u = (h >> 11) as f64 / (1u64 << 53) as f64;
+    u
+}
+
+fn answer_index(a: &Answer, q: &Q, choice: &Choice, pos: &Position) -> Option<usize> {
+    match a {
+        Answer::Id(id) => q.ids.iter().position(|x| x == id),
+        Answer::Index(i) => Some(*i),
+        Answer::Pick(p) => (0..choice.opts.len()).find(|i| choice.pick(*i).as_ref() == Some(p)).or_else(|| {
+            let _ = pos;
+            None
+        }),
+    }
+}
+
+impl DiversityAgent {
+    #[must_use]
+    pub fn new(seat: u8, game: u64, inner: Box<dyn SeatAgent>, xp: SeatXp, tuning: Option<ti4_rule_bot::tuning::Tuning>) -> Self {
+        Self { seat, game, inner, xp, tuning, lead_pending: None }
+    }
+
+    fn rate(&self, c: Cls) -> f64 {
+        match c {
+            Cls::Lead => self.xp.lead,
+            Cls::Split => self.xp.split,
+            Cls::Pay => self.xp.pay,
+            Cls::Retreat => self.xp.retreat,
+            Cls::Vote => self.xp.vote,
+        }
+    }
+
+    fn h(&self, pos: &Position, salt: u64) -> u64 {
+        crate::prodplan::mix(crate::prodplan::mix(crate::prodplan::mix(self.game, pos.decisions() as u64), u64::from(self.seat)), salt)
+    }
+
+    /// The tokens of the rule bot's answer at a Leadership question (yes/no: 1 for yes).
+    fn rule_tokens(pos: &Position, d: &Decision, q: &Q, choice: &Choice) -> u8 {
+        let yesno = q.ids.iter().any(|i| i == "yes") && q.ids.iter().any(|i| i == "no");
+        if yesno {
+            let yes = q.ids.iter().position(|i| i == "yes").and_then(|i| choice.pick(i));
+            return u8::from(pos.resolve(&d.answer).is_some() && pos.resolve(&d.answer) == yes);
+        }
+        match pos.resolve(&d.answer) {
+            Some(Pick::Opt(Opt::Production(POpt::Set(s)))) => s.buy,
+            _ => 0,
+        }
+    }
+
+    /// The explored Leadership answer, if this question is explored.
+    fn lead_alt(&mut self, pos: &Position, choice: &Choice, q: &Q, d: &Decision) -> Option<(Decision, Value)> {
+        let yesno = q.ids.iter().any(|i| i == "yes") && q.ids.iter().any(|i| i == "no");
+        let rule = Self::rule_tokens(pos, d, q, choice);
+        if !yesno && let Some(n) = self.lead_pending.take() {
+            let (dec, _) = crate::choose::lead_decision(pos, choice, q, n).ok()?;
+            return Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": n, "mode": "flip"})));
+        }
+        if unit(self.h(pos, Cls::Lead.salt())) >= self.xp.lead {
+            return None;
+        }
+        let (_, max, _, _) = crate::choose::lead_max(pos).unwrap_or(("", 0, 0, 0));
+        let max = u8::try_from(max.clamp(0, 7)).unwrap_or(0);
+        let r = self.h(pos, 977);
+        if yesno {
+            // Flip: a rule "yes" becomes "no"; a rule "no" becomes "yes" with a random count at the purchase question that follows.
+            if rule >= 1 {
+                let (dec, _) = crate::choose::lead_decision(pos, choice, q, 0).ok()?;
+                return Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": 0, "mode": "flip"})));
+            }
+            if max == 0 {
+                return None;
+            }
+            self.lead_pending = Some(1 + (r % u64::from(max)) as u8);
+            let (dec, _) = crate::choose::lead_decision(pos, choice, q, 1).ok()?;
+            return Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": self.lead_pending, "mode": "flip_yes"})));
+        }
+        let (amin, amax) = match choice.ask {
+            Ask::Production(PAsk::Purchase(a)) => (a.min, a.max),
+            _ => return None,
+        };
+        let (mode, n) = match r % 4 {
+            0 => ("zero", 0u8),
+            1 => ("min", amin),
+            2 => ("product", crate::choose::product_tokens(pos).unwrap_or(amin)),
+            _ => ("random", (self.h(pos, 4242) % (u64::from(amax) + 1)) as u8),
+        };
+        let n = n.clamp(amin, amax);
+        let (dec, _) = crate::choose::lead_decision(pos, choice, q, n).ok()?;
+        Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": n, "mode": mode})))
+    }
+
+    fn explore(&mut self, pos: &Position, choice: &Choice, q: &Q, c: Cls, d: Decision) -> Decision {
+        let alt = if c == Cls::Lead {
+            self.lead_alt(pos, choice, q, &d)
+        } else {
+            if unit(self.h(pos, c.salt())) >= self.rate(c) || choice.opts.len() < 2 {
+                return d;
+            }
+            let rule = answer_index(&d.answer, q, choice, pos);
+            let n = choice.opts.len();
+            let mut i = (self.h(pos, 31) % (n as u64)) as usize;
+            if Some(i) == rule {
+                i = (i + 1) % n;
+            }
+            let label = |i: Option<usize>| i.and_then(|i| q.labels.get(i).cloned()).unwrap_or_default();
+            Some((Decision { answer: Answer::Index(i), memory: d.memory.clone() }, json!({"rule": label(rule), "alt": label(Some(i)), "options": n})))
+        };
+        match alt {
+            Some((dec, mut rec)) => {
+                rec["kind"] = json!(c.name());
+                rec["seat"] = json!(self.seat);
+                rec["round"] = json!(pos.round());
+                rec["decision"] = json!(pos.decisions());
+                rec["subtype"] = json!(q.subtype);
+                log(rec);
+                dec
+            }
+            None => d,
+        }
+    }
+}
+
+impl SeatAgent for DiversityAgent {
+    fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+        let saved = self.tuning.map(|t| {
+            let s = ti4_rule_bot::tuning::get();
+            ti4_rule_bot::tuning::set(t);
+            s
+        });
+        let out = (|| {
+            let own = choice.actor.0 == self.seat;
+            let cls = if own { quest(pos).and_then(|q| Cls::of(&q.subtype).map(|c| (q, c))) } else { None };
+            let d = self.inner.decide(pos, choice)?;
+            Ok(match cls {
+                Some((q, c)) if self.rate(c) > 0.0 || (c == Cls::Lead && self.lead_pending.is_some()) => self.explore(pos, choice, &q, c, d),
+                _ => d,
+            })
+        })();
+        if let Some(s) = saved {
+            ti4_rule_bot::tuning::set(s);
+        }
+        out
+    }
+
+    fn observe(&mut self, pos: &Position, applied: &Applied) {
+        self.inner.observe(pos, applied);
+    }
+}
+

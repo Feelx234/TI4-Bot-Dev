@@ -645,7 +645,7 @@ pub async fn add_bots_to_lobby(
         return Err((
             StatusCode::BAD_REQUEST,
             format!(
-                "Unknown bot kind '{}': only 'random' or 'smart' can be added here (MLP bots use /lobby/add-bot)",
+                "Unknown bot kind '{}': only 'random', 'smart', 'mcts-fast' or 'mcts-strong' can be added here (MLP bots use /lobby/add-bot)",
                 payload.kind
             ),
         ));

@@ -25,6 +25,8 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 use ti4_engine::choice::{Choice, ChoiceOption, Decider, IllegalChoice, SeatObservation};
 
+use ti4_model::id::PlayerId;
+
 use crate::session::worker::SessionShared;
 
 pub use ti4_rule_bot::random::{decision_rng, pick_index, weight};
@@ -191,6 +193,17 @@ impl RandomBotDecider {
         choice: &Choice,
         seen: Option<&SeatObservation<'_>>,
     ) -> Result<ChoiceOption, IllegalChoice> {
+        self.answer_with(choice, seen, None)
+    }
+
+    /// [`Self::answer`] with the option `forced` (an index into `choice.options`) in place of the pick, for a seat whose answer
+    /// was found elsewhere (the MCTS seat). The wait and the release are the same.
+    fn answer_with(
+        &self,
+        choice: &Choice,
+        seen: Option<&SeatObservation<'_>>,
+        forced: Option<usize>,
+    ) -> Result<ChoiceOption, IllegalChoice> {
         if choice.options.is_empty() {
             return Err(IllegalChoice::NoOptions {
                 player: choice.player.clone(),
@@ -199,8 +212,11 @@ impl RandomBotDecider {
         }
         let index = self.counter.load(Ordering::SeqCst);
         let seen = if self.smart { seen } else { None };
-        let (picked, mut rng) =
+        let (mut picked, mut rng) =
             ti4_rule_bot::choose(choice, seen, self.game_seed, self.place, index);
+        if let Some(forced) = forced.filter(|i| *i < choice.options.len()) {
+            picked = forced;
+        }
         self.shared.lock().expect("shared lock").bot_deciding = true;
         // `release` clears `bot_deciding` under the same lock that checks the pause, so a
         // history change sees either a bot still holding its answer or the answer in the game.
@@ -232,6 +248,131 @@ impl Decider for RandomBotDecider {
         seen: &SeatObservation<'_>,
     ) -> Result<ChoiceOption, IllegalChoice> {
         self.answer(choice, Some(seen))
+    }
+}
+
+/// The decider of a `BotMctsFast` / `BotMctsStrong` seat (docs/MCTS_ALPHA.md): the search answers the questions it was trained for;
+/// the rule bot (the `smart` seat's decider) answers every other question, and every one the search cannot answer. Never an error:
+/// a game does not stop because this seat could not think.
+pub struct MctsDecider {
+    rule: RandomBotDecider,
+    seat: ti4_mcts_bot::MctsSeat,
+    tape: ti4_mcts_bot::Tape,
+    shared: Arc<Mutex<SessionShared>>,
+    warned: bool,
+}
+
+impl MctsDecider {
+    #[must_use]
+    pub fn new(
+        rule: RandomBotDecider,
+        seat: ti4_mcts_bot::MctsSeat,
+        tape: ti4_mcts_bot::Tape,
+        shared: Arc<Mutex<SessionShared>>,
+    ) -> Self {
+        Self {
+            rule: rule.smart(),
+            seat,
+            tape,
+            shared,
+            warned: false,
+        }
+    }
+
+    fn answer(
+        &mut self,
+        choice: &Choice,
+        seen: Option<&SeatObservation<'_>>,
+    ) -> Result<ChoiceOption, IllegalChoice> {
+        let mut forced = None;
+        if self.seat.is_dead().is_none() && choice.options.len() > 1 {
+            // The search runs with the session unlocked but marked as deciding, so an undo waits for the answer.
+            self.shared.lock().expect("shared lock").bot_deciding = true;
+            let ids: Vec<String> = choice.options.iter().map(|o| o.id.clone()).collect();
+            let tape = self.tape.lock().expect("tape lock").clone();
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.seat.decide(&tape, &ids)
+            }));
+            match run {
+                Ok(Ok(index)) => forced = Some(index),
+                Ok(Err(why)) => self.note_fallback(&why),
+                Err(_) => {
+                    self.note_fallback("the search panicked");
+                    self.seat.disable("the search panicked");
+                }
+            }
+        }
+        self.rule.answer_with(choice, seen, forced)
+    }
+
+    fn note_fallback(&mut self, why: &str) {
+        ti4_mcts_bot::COUNTERS
+            .fallbacks
+            .fetch_add(1, Ordering::Relaxed);
+        if !self.warned {
+            self.warned = true;
+            tracing::warn!("MCTS seat falls back to the rule bot: {why}");
+        }
+    }
+}
+
+impl Decider for MctsDecider {
+    fn choose(&mut self, choice: &Choice) -> Result<ChoiceOption, IllegalChoice> {
+        self.answer(choice, None)
+    }
+
+    fn choose_seeing(
+        &mut self,
+        choice: &Choice,
+        seen: &SeatObservation<'_>,
+    ) -> Result<ChoiceOption, IllegalChoice> {
+        self.answer(choice, Some(seen))
+    }
+}
+
+/// Appends every answer of a seat (replayed ones too) to the game's tape, for the shadows of the MCTS seats. Placed outside the
+/// replaying layer, next to [`CountingDecider`].
+pub struct TapeDecider {
+    pub inner: Box<dyn Decider>,
+    pub tape: ti4_mcts_bot::Tape,
+    pub seat: PlayerId,
+}
+
+impl TapeDecider {
+    fn taped(&self, option: &ChoiceOption) {
+        self.tape
+            .lock()
+            .expect("tape lock")
+            .push(ti4_mcts_bot::Taped {
+                player: self.seat.as_str().to_owned(),
+                id: option.id.clone(),
+            });
+    }
+}
+
+impl Decider for TapeDecider {
+    fn choose(&mut self, choice: &Choice) -> Result<ChoiceOption, IllegalChoice> {
+        let option = self.inner.choose(choice)?;
+        self.taped(&option);
+        Ok(option)
+    }
+
+    fn choose_seeing(
+        &mut self,
+        choice: &Choice,
+        seen: &SeatObservation<'_>,
+    ) -> Result<ChoiceOption, IllegalChoice> {
+        let option = self.inner.choose_seeing(choice, seen)?;
+        self.taped(&option);
+        Ok(option)
+    }
+
+    fn stage_scores(&mut self, scores: Vec<(Option<f64>, Option<f64>)>) {
+        self.inner.stage_scores(scores);
+    }
+
+    fn wants_view(&self) -> bool {
+        self.inner.wants_view()
     }
 }
 

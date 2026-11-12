@@ -78,6 +78,10 @@ pub mod bot_kind {
     pub const RULE: &str = "smart";
     /// A seat that decides at random, among what the game allows.
     pub const RANDOM: &str = "random";
+    /// The MCTS bot at 64 simulations (the native server only, `docs/MCTS_ALPHA.md`).
+    pub const MCTS_FAST: &str = "mcts-fast";
+    /// The MCTS bot at 256 simulations.
+    pub const MCTS_STRONG: &str = "mcts-strong";
 }
 
 /// Who sits in each seat of a running game. The update of a game carries it, so it is in

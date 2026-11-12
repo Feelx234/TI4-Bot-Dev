@@ -13,6 +13,8 @@ ti4-content = { workspace = true }
 ti4-engine = { workspace = true, features = ["production"] }
 ti4-rule-bot = { workspace = true }
 ti4-host = { workspace = true }
+# The MCTS bot seats (docs/MCTS_ALPHA.md): native server only, never in the wasm.
+ti4-mcts-bot = { path = "../ti4-mcts-bot" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rand = { workspace = true }

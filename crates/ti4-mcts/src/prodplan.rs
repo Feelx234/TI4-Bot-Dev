@@ -313,7 +313,7 @@ pub fn wanted() -> bool {
     explore().is_some() || LOG.get().is_some() || crate::seats::knobs_set() || ti4_rule_bot::tuning::get().prod_dock_activation
 }
 
-fn mix(a: u64, b: u64) -> u64 {
+pub(crate) fn mix(a: u64, b: u64) -> u64 {
     let mut x = a ^ b.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     x ^= x >> 31;
     x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -347,12 +347,14 @@ pub struct ProdAgent {
     lead_pending: Option<u8>,
     last_tg: i64,
     pub choose_log: bool,
+    /// Per-seat production exploration (the table line's `xp`), instead of the process-wide `--prod-explore`.
+    pub xp: Option<Explore>,
 }
 
 impl ProdAgent {
     #[must_use]
     pub fn new(seat: u8, game: u64, inner: Box<dyn SeatAgent>) -> Self {
-        Self { seat, game, inner, win: Win::default(), force: None, sink: None, dock_pending: false, chooser: None, lead_pending: None, last_tg: 0, choose_log: true }
+        Self { seat, game, inner, win: Win::default(), force: None, sink: None, dock_pending: false, chooser: None, lead_pending: None, last_tg: 0, choose_log: true, xp: None }
     }
 
     /// Wrap with the chooser (a no-op when neither flag is set).
@@ -362,6 +364,11 @@ impl ProdAgent {
             self.chooser = Some(crate::choose::Chooser::new(spec, seat_net));
         }
         self
+    }
+
+    /// The exploration in force: the seat's own, else the process-wide one.
+    fn ex(&self) -> Option<Explore> {
+        self.xp.or_else(explore)
     }
 
     fn emit(&self, rec: &Value) {
@@ -389,6 +396,9 @@ impl ProdAgent {
             if let Some(f) = LOG.get() {
                 let _ = writeln!(f.lock().expect("log lock"), "{rec}");
             }
+            if self.xp.is_some() && self.win.explored {
+                crate::diversity::log(json!({"kind": "prod", "seat": self.seat, "round": rec["round"], "decision": rec["decision"], "rule": rec["rule"], "chosen": rec["chosen"], "spent": rec["spent"], "slots": rec["slots"]}));
+            }
             if let Some(sink) = &self.sink {
                 sink.borrow_mut().push(rec);
             }
@@ -397,7 +407,7 @@ impl ProdAgent {
 
     fn start(&mut self, pos: &Position, q: &Q) {
         self.win = Win { active: true, ..Win::default() };
-        if self.force.is_none() && explore().is_none()
+        if self.force.is_none() && self.ex().is_none()
             && let Some(ch) = self.chooser.as_mut().filter(|c| c.wants_prod())
         {
             let facts = Self::seat_facts(pos, self.seat);
@@ -412,11 +422,18 @@ impl ProdAgent {
             self.win.log = Some(rec);
             return;
         }
-        let want = self.force.is_some() || explore().is_some() || LOG.get().is_some() || self.sink.is_some();
+        // A per-seat exploration enumerates the window only when its draw hits (the global one always does, for its log).
+        let hit = self.ex().map(|e| {
+            let h = mix(mix(self.game, pos.decisions() as u64), u64::from(self.seat));
+            #[allow(clippy::cast_precision_loss)]
+            let u = (h >> 11) as f64 / (1u64 << 53) as f64;
+            u < e.eps
+        });
+        let want = self.force.is_some() || (self.xp.is_none() && explore().is_some()) || hit == Some(true) || LOG.get().is_some() || self.sink.is_some();
         if !want {
             return;
         }
-        if self.force.is_some() && self.sink.is_some() && LOG.get().is_none() && explore().is_none() {
+        if self.force.is_some() && self.sink.is_some() && LOG.get().is_none() && self.ex().is_none() {
             // The oracle's playouts: the script is known, no candidates needed.
             self.win.script = self.force.take();
             self.win.explored = true;
@@ -429,7 +446,7 @@ impl ProdAgent {
         if let Some(f) = self.force.take() {
             self.win.script = Some(f);
             self.win.explored = true;
-        } else if let Some(e) = explore() {
+        } else if let Some(e) = self.ex() {
             let h = mix(mix(self.game, pos.decisions() as u64), u64::from(self.seat));
             #[allow(clippy::cast_precision_loss)]
             let u = (h >> 11) as f64 / (1u64 << 53) as f64;

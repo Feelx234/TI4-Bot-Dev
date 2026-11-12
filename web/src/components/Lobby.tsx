@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   CreateGameResponse,
+  BOT_KIND_LABEL,
   InProcessBotKind,
   LobbyDto,
   LobbySlot,
@@ -322,6 +323,7 @@ export const LobbyStatus: React.FC<LobbyStatusProps> = ({
   const [botError, setBotError] = useState<string | null>(null);
   const [addingBot, setAddingBot] = useState(false);
   const [newBotFaction, setNewBotFaction] = useState<string | null>(null);
+  const [newBotKind, setNewBotKind] = useState<InProcessBotKind>("smart");
   const viewer =
     playerId === null ? undefined : lobby.slots.find((slot) => slot.occupant === playerId);
   const isHost = playerId !== null && playerId === lobby.host_player_id;
@@ -357,6 +359,13 @@ export const LobbyStatus: React.FC<LobbyStatusProps> = ({
       ? newBotFaction
       : null;
   const canAddSmartBots = canAddInProcessBots && !!lobby.bot_kinds?.includes("smart");
+  // The MCTS bots (a net with a tree search; native server only) are offered when the server lists them.
+  const searchBotKinds = (["mcts-fast", "mcts-strong"] as const).filter((kind) =>
+    lobby.bot_kinds?.includes(kind),
+  );
+  const botKind: InProcessBotKind = searchBotKinds.some((kind) => kind === newBotKind)
+    ? newBotKind
+    : "smart";
   // There is no "Ready": the host starts the game when every seat is filled.
   const canStart = lobby.phase === "lobby" && lobby.slots.every((slot) => slot.occupant);
   const handleAddBot = async (event: React.FormEvent) => {
@@ -481,6 +490,27 @@ export const LobbyStatus: React.FC<LobbyStatusProps> = ({
                 />
               </div>
             )}
+            {searchBotKinds.length > 0 && (
+              <div className="lobby-bot-actions__faction">
+                <label htmlFor="new-bot-kind">Kind of the next bot</label>
+                <select
+                  id="new-bot-kind"
+                  className="input"
+                  data-testid="new-bot-kind"
+                  value={botKind}
+                  disabled={!!pendingAction}
+                  onChange={(event) => setNewBotKind(event.target.value as InProcessBotKind)}
+                >
+                  <option value="smart">{BOT_KIND_LABEL.smart}</option>
+                  {searchBotKinds.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {BOT_KIND_LABEL[kind]}
+                      {kind === "mcts-fast" ? " (64 simulations)" : " (256 simulations)"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <button
               type="button"
               className="button button--outline"
@@ -490,7 +520,7 @@ export const LobbyStatus: React.FC<LobbyStatusProps> = ({
                 void (async () => {
                   const done = await onAddRandomBots?.({
                     count: 1,
-                    kind: "smart",
+                    kind: botKind,
                     ...(pendingFaction ? { faction: pendingFaction } : {}),
                   });
                   if (done !== false) setNewBotFaction(null);
@@ -504,10 +534,18 @@ export const LobbyStatus: React.FC<LobbyStatusProps> = ({
               className="button button--outline"
               data-testid="fill-smart-bots-button"
               disabled={!!pendingAction}
-              onClick={() => void onAddRandomBots?.({ fill: true, kind: "smart" })}
+              onClick={() => void onAddRandomBots?.({ fill: true, kind: botKind })}
             >
               Fill empty seats with bots
             </button>
+            {botKind !== "smart" && (
+              <p className="text-faint lobby-bot-actions__hint" data-testid="mcts-bot-hint">
+                The MCTS bots search their moves with a neural net and ask the rule bot for the
+                rest. They only play one table: four players on the Learn to Play map with the
+                Prophecy of Kings strategy cards and the factions Sol, Letnev, Xxcha and Jol-Nar
+                (choose each faction in the lobby). Anywhere else the lobby says no.
+              </p>
+            )}
             <p className="text-faint lobby-bot-actions__hint">
               Bots claim nearby planets, invade Mecatol Rex when they can, only take fights they
               expect to win, build when short of units and accept only trades in their favour; the
@@ -529,12 +567,12 @@ export const LobbyStatus: React.FC<LobbyStatusProps> = ({
                 <SeatBadge position={slot.position} /> Position {slot.position}:{" "}
                 {slot.occupant ? playerLabel(slot) : "Open"}
                 {slot.occupant === lobby.host_player_id ? " (Host)" : ""}
-                {(slot.bot === "random" || slot.bot === "smart") && (
+                {slot.bot && slot.bot in BOT_KIND_LABEL && (
                   <span
                     className={`lobby-bot-badge lobby-bot-badge--${slot.bot}`}
                     data-testid={`bot-badge-${slot.position}`}
                   >
-                    {slot.bot === "smart" ? "Rule bot" : "Random bot"}
+                    {BOT_KIND_LABEL[slot.bot as InProcessBotKind]}
                   </span>
                 )}
               </strong>

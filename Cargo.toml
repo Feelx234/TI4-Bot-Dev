@@ -37,6 +37,7 @@ members = [
     "crates/ti4-mcts-lab",
     "crates/ti4-mcts",
     "crates/ti4-mcts-net",
+    "crates/ti4-mcts-bot",
     "crates/xtask",
 ]
 

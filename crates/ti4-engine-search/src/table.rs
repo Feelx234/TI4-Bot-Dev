@@ -75,6 +75,15 @@ fn objective_pools(content: &ContentStore, sources: SourceSet, galaxy: &Galaxy, 
 /// A spec the native setup does not build.
 pub fn start(spec: &GameSpec) -> Result<Position, String> {
     let Some(start) = spec.start()? else { return Err("not a native table (Thunder's Edge or an old rules version)".to_owned()) };
+    start_from(start)
+}
+
+/// [`start`] for a table the product's own setup built (`ti4_host::setup::create_start`: the server's lobby game): the position of the
+/// game it plays, at its first question. The server keeps a copy of the start for the seats that search.
+///
+/// # Errors
+/// A start the position cannot be built from.
+pub fn start_from(start: ti4_engine::core_setup::GameStart) -> Result<Position, String> {
     let parts = start.into_parts().map_err(|e| e.to_string())?;
     let ti4_engine::core_setup::StartParts { core, cx, state, galaxy, seed } = parts;
     let factions: Vec<String> = cx.owners.ids().iter().map(|id| state.players.iter().find(|p| p.id.as_str() == id).map_or_else(String::new, |p| p.faction.as_str().to_owned())).collect();
