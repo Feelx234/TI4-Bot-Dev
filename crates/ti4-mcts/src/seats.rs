@@ -43,6 +43,22 @@ use crate::selfplay::Recorder;
 /// all answer with it.
 static BOT_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The `no_support_trade` knob of the rule bot for every later [`play_table`] (no Support for the Throne changes hands).
+static NO_SUPPORT_TRADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set the harness-wide `no_support_trade` knob (`--no-support-trade` of the binaries).
+pub fn set_no_support_trade(on: bool) {
+    NO_SUPPORT_TRADE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Install the harness's rule-bot tuning (the chosen version, the `no_support_trade` knob) on the calling thread.
+pub fn install_tuning() {
+    let no_support = NO_SUPPORT_TRADE.load(std::sync::atomic::Ordering::SeqCst);
+    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 || no_support {
+        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::Tuning { no_support_trade: no_support, ..ti4_rule_bot::tuning::for_version(bot_version()) });
+    }
+}
+
 /// Choose the rule bot version of every later [`play_table`]: a shipped version (1 to `MAX_BOT_VERSION`) or the staging table 7
 /// (`docs/BOT_XXCHA.md`).
 ///
@@ -206,6 +222,8 @@ pub struct TableGame {
     pub steps: usize,
     pub decisions: usize,
     pub error: Option<String>,
+    /// The Support for the Throne points each seat holds at the end (net of the loans returned).
+    pub support_vp: Vec<i32>,
     pub secs: f64,
     /// Per seat (MCTS seats only have counters).
     pub seats: Vec<SeatReport>,
@@ -228,9 +246,7 @@ pub fn play_table(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<
 /// # Errors
 /// As [`play_table`].
 pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, record: Option<u32>, recorded: Option<&[u8]>) -> Result<TableGame, String> {
-    if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-        ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(bot_version()));
-    }
+    install_tuning();
     let mut pos = start(&mcts_spec(seed))?;
     if specs.len() != pos.table().seats.len() {
         return Err(format!("{} specs for {} seats", specs.len(), pos.table().seats.len()));
@@ -261,6 +277,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
     let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |_, _| {});
     let secs = t.elapsed().as_secs_f64();
     drop(agents);
+    let support_vp = pos.support_vp();
     let mut seats = vec![SeatReport::default(); specs.len()];
     let mut recorders = Vec::new();
     for (seat, h) in handles {
@@ -274,7 +291,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
             recorders.push((seat, rec));
         }
     }
-    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, secs, seats, recorders })
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders })
 }
 
 /// The outcome as the harness scores it: `z` (1 for the winner; a game stopped unfinished: the seats with the most points share it) and

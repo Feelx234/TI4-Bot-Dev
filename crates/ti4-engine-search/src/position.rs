@@ -480,6 +480,21 @@ impl Position {
         ]
     }
 
+    /// The victory points each seat holds (net) from Support for the Throne exchanges: the sum of the ledger's `SupportForTheThrone` rows
+    /// (a receipt adds one, the return of the loan subtracts it). Real games only (a search position trims the rows).
+    #[must_use]
+    pub fn support_vp(&self) -> Vec<i32> {
+        let mut out = vec![0i32; self.core.players().len()];
+        for r in self.core.ledger.vp.iter() {
+            if r.reason == ti4_engine_core::state::LedgerReason::SupportForTheThrone
+                && let Some(x) = out.get_mut(usize::from(r.player.0))
+            {
+                *x += r.delta;
+            }
+        }
+        out
+    }
+
     /// The records of each ledger (events, dice, victory points, relics).
     #[must_use]
     pub fn ledger_lens(&self) -> [usize; 4] {
