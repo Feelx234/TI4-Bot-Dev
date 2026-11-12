@@ -41,6 +41,13 @@ W_SOLO = {("te", "64/16"): 10, ("te", "256/64"): 12, ("te", "r256/64"): 8, ("te"
 W_MULTI = {("te", "16/4"): 4, ("te", "64/16"): 12, ("te", "256/64"): 9, ("s3", "16/4"): 3, ("s3", "64/16"): 8, ("s3", "256/64"): 6, ("s3", "r64/16"): 3, ("s3", "r256/64"): 2,
            ("gb", "16/4"): 2, ("gb", "64/16"): 6, ("gb", "256/64"): 3, ("d1", "64/16"): 3, ("d1", "256/64"): 2, ("start", "16/4"): 1, ("start", "64/16"): 2}
 # a greedy bot is one of these seats in a share of the seats of the greedy and the mixed tables
+import os
+if os.environ.get("DIV_TEACHERS"):  # [{"name","path","scale"}]: retrained nets as teachers (latest scale 1, older checkpoints 0.5)
+    for t in json.load(open(os.environ["DIV_TEACHERS"])):
+        NET[t["name"]] = t["path"]
+        for b, w in (("16/4", 3), ("64/16", 12), ("256/64", 8)):
+            W_SOLO[(t["name"], b)] = w * t["scale"]
+            W_MULTI[(t["name"], b)] = w * t["scale"]
 W_GREEDY = {"g1ply": 4, "hyb": 4, "s2": 3}
 LM = "leadership_multi=true"
 VARIANTS = {  # rule-bot variants (v7 + no_support_trade is the base; user 2026-11-12: leadership_multi is the DEFAULT, off in about 22 % of the rule seats)
