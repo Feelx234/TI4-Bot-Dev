@@ -24,6 +24,7 @@
 //! A dev tool: not in the production graph or the wasm.
 
 pub mod agent;
+pub mod budget;
 pub mod canon;
 pub mod eval;
 pub mod gumbel;

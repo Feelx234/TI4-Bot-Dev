@@ -157,6 +157,11 @@ fn advance(pos: &mut Position, seat: u8) -> bool {
     false
 }
 
+/// [`advance`] for the budget study.
+pub fn advance_pub(pos: &mut Position, seat: u8) -> bool {
+    advance(pos, seat)
+}
+
 /// All legal bundles of the window that starts at `pos` (a `produce_unit` question of `seat` with nothing bought yet), at most `cap`.
 /// Bundles are multisets (picks in sorted order); the payments and placements are the rule bot's.
 #[must_use]

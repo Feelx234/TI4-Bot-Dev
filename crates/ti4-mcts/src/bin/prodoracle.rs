@@ -165,6 +165,23 @@ fn main() {
                 }
             }
         }
+        "dump" => {
+            let mut pos = start(&mcts_spec(seed)).unwrap_or_else(|e| fail(e));
+            for (n, (s, d)) in tape.iter().enumerate() {
+                if *s == seat && let Some(q) = quest(&pos) && (q.subtype.contains("buy") || q.prompt.starts_with("buy ")) {
+                    println!("AT {} round {} subtype {} prompt {} answer {:?}", n + 1, pos.round(), q.subtype, q.prompt, d.answer);
+                    println!("{}", serde_json::to_string(&pos.rendered()).unwrap_or_default());
+                }
+                let r = match &d.answer {
+                    ti4_engine_search::agent::Answer::Pick(p) => pos.answer(*p),
+                    ti4_engine_search::agent::Answer::Index(k) => pos.answer_index(*k),
+                    ti4_engine_search::agent::Answer::Id(id) => pos.answer_id(id),
+                };
+                if let Err(e) = r {
+                    fail(format!("replay {n}: {e}"));
+                }
+            }
+        }
         "headroom" => headroom(&args, seed, seat, &specs, &tape, &factions, &vp, limits, &mut nets),
         _ => fail("scan | headroom"),
     }
