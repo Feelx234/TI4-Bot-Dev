@@ -38,7 +38,7 @@ fn main() {
     eprintln!("rule bot version {bot_version}");
     let get = |flag: &str, d: u64| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(d);
     let (games, first, reps) = (get("--games", 3), get("--first", 11), get("--reps", 3) as usize);
-    let mut total = [Duration::ZERO; 10];
+    let mut total = [Duration::ZERO; 16];
     let mut cache = encode::MapCache::default();
     let mut n = 0usize;
     let mut differ = 0usize;
@@ -47,7 +47,26 @@ fn main() {
         let mut c = Collect(Vec::new());
         let _ = ti4_mcts_lab::play(&t, &mut pos, &mut c, 6000, 12, |_, _| {});
         let mut enc = Encoder::default();
+        let (mut enc2, mut enc3) = (Encoder::with_version(2), Encoder::with_version(3));
         for (core, choice) in &c.0 {
+            {
+                let seen = Seen::new(core, t.kernel, choice.actor);
+                let t0 = Instant::now();
+                let _ = enc2.encode(&Seen::new(core, t.kernel, choice.actor), choice);
+                total[10] += t0.elapsed();
+                let t0 = Instant::now();
+                let _ = enc3.encode(&Seen::new(core, t.kernel, choice.actor), choice);
+                total[11] += t0.elapsed();
+                let f = encode::Frame::new_v(&seen, choice.actor, 2);
+                let t0 = Instant::now();
+                let _ = ti4_mcts_features::v3::V3Frame::new(&seen, &f);
+                total[12] += t0.elapsed();
+                let t0 = Instant::now();
+                for seat in f.seats.iter().skip(1) {
+                    let _ = seen.movable_counts(*seat, &f.systems);
+                }
+                total[13] += t0.elapsed();
+            }
             for _ in 0..reps {
                 let fresh = || Seen::new(core, t.kernel, choice.actor);
                 let t0 = Instant::now();
@@ -106,6 +125,20 @@ fn main() {
         us(total[8]),
         us(total[9])
     );
+    println!(
+        "feature versions: Encoder v2 {:.1} us, Encoder v3 {:.1} us (+{:.1}); v3 frame {:.1} us of which (for reference, not in the encoder) the 3 rivals' exact movable_counts {:.1} us",
+        us(total[10]),
+        us(total[11]),
+        us(total[11]) - us(total[10]),
+        us(total[12]),
+        us(total[13])
+    );
+    let t0 = Instant::now();
+    let mut sink = 0u32;
+    for i in 0..200_000u32 {
+        sink += ti4_mcts_features::v3::dry_run(2 + i % 7, 3 + i % 13).spent;
+    }
+    println!("production dry run: {:.3} us per window (checksum {sink})", t0.elapsed().as_secs_f64() * 1e6 / 200_000.0);
     if differ > 0 {
         std::process::exit(1);
     }

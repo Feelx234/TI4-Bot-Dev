@@ -11,17 +11,23 @@
 use ti4_engine_core::choice::{leaders, objectives, strategy, tactical, turn, Ask, Choice, Opt};
 use ti4_engine_core::generated::{Faction, Leader, Planet, PlanetTrait, System, Technology, TechType, UnitBaseType};
 use ti4_engine_core::query::objectives::Imagined;
-use ti4_engine_core::seen::Seen;
+use ti4_engine_core::seen::{ProgressRow, RowFamily, Seen};
 use ti4_engine_core::state::{ObjectiveRef, Phase, Piece};
 use ti4_engine_core::Seat;
 
 use crate::filter;
 use crate::kind::{self, TreeKind};
+use crate::v3::{self, Acc, V3Frame};
 
 /// Bump on any change of the layout or the meaning of a column. 2: the Xxcha tree kinds (Peace Accords, Ggrocuto Rinn's planet and
 /// infantry questions; the secondaries, the research and Construction's placement) in the global block and the planet / agent / secondary
-/// / research option columns (lane selfplay-3).
-pub const FEATURE_VERSION: u32 = 2;
+/// / research option columns (lane selfplay-3). 3: the cheap feature block of docs/MCTS_FEATURES_V3.md appended to the system, seat, objective
+/// and global columns (soft-scaled counts, per-system fleet strength, rival reach, hop distances, capacity and supply, production; the
+/// resource block, leader state; the objective deficit; tempo); the option columns are those of version 2. A version-3 record starts with
+/// the version-2 columns of the same state, unchanged.
+pub const FEATURE_VERSION: u32 = 3;
+/// The first version (the columns of every net before the cheap feature block).
+pub const FEATURE_VERSION_2: u32 = 2;
 /// System slots (the map's placed systems in hex order; Learn to Play 4p has 37).
 pub const MAX_SYS: usize = 40;
 /// Seats (the first MCTS setup is 4 players).
@@ -42,16 +48,47 @@ const BASES: [UnitBaseType; 11] = UnitBaseType::ALL;
 const GROUND: [UnitBaseType; 4] = [UnitBaseType::Infantry, UnitBaseType::Mech, UnitBaseType::Pds, UnitBaseType::Spacedock];
 const TECH_TYPES: [TechType; 5] = [TechType::Biotic, TechType::Cybernetic, TechType::Propulsion, TechType::Warfare, TechType::Unitupgrade];
 
-/// Columns per system token.
-pub const FS: usize = 1 + SEATS * 17 + 22 + 12 + SEATS + 1 + 3 + 1;
-/// Columns per seat token.
-pub const FP: usize = 5 + 12 + 16 + 5 + Technology::COUNT + 3 + 11 + 2;
-/// Columns per objective token.
-pub const FO: usize = 6 + SEATS + 2 * SEATS;
-/// Global columns.
-pub const FG: usize = 1 + 4 + 1 + 1 + (TreeKind::ALL.len() + 1) + 1 + 1;
-/// Columns per option.
+/// Columns per system token, version 2.
+pub const FS_V2: usize = 1 + SEATS * 17 + 22 + 12 + SEATS + 1 + 3 + 1;
+/// Columns per seat token, version 2.
+pub const FP_V2: usize = 5 + 12 + 16 + 5 + Technology::COUNT + 3 + 11 + 2;
+/// Columns per objective token, version 2.
+pub const FO_V2: usize = 6 + SEATS + 2 * SEATS;
+/// Global columns, version 2.
+pub const FG_V2: usize = 1 + 4 + 1 + 1 + (TreeKind::ALL.len() + 1) + 1 + 1;
+/// Columns per option (both versions).
 pub const FA: usize = 2 + 4 + 1 + 17 + 12 + 2 + 2 + PLANET_COLS + AGENT_COLS + SECONDARY_COLS + RESEARCH_COLS;
+/// Columns per system token (the latest version).
+pub const FS: usize = FS_V2 + v3::XS;
+/// Columns per seat token (the latest version).
+pub const FP: usize = FP_V2 + v3::XP;
+/// Columns per objective token (the latest version).
+pub const FO: usize = FO_V2 + v3::XO;
+/// Global columns (the latest version).
+pub const FG: usize = FG_V2 + v3::XG;
+
+/// The widths of the five blocks of one feature version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub version: u32,
+    pub fs: usize,
+    pub fp: usize,
+    pub fo: usize,
+    pub fg: usize,
+    pub fa: usize,
+}
+
+impl Layout {
+    /// The layout of a feature version (`None`: not known).
+    #[must_use]
+    pub const fn of(version: u32) -> Option<Self> {
+        match version {
+            2 => Some(Self { version, fs: FS_V2, fp: FP_V2, fo: FO_V2, fg: FG_V2, fa: FA }),
+            3 => Some(Self { version, fs: FS, fp: FP, fo: FO, fg: FG, fa: FA }),
+            _ => None,
+        }
+    }
+}
 /// The option columns of a planet an option names (Peace Accords' annexation, Ggrocuto Rinn's ready question) and of the removal answer.
 const PLANET_COLS: usize = 13;
 /// The option columns of Ggrocuto Rinn's use in the action menu.
@@ -170,6 +207,8 @@ pub struct Frame {
     pub moves: Vec<u16>,
     /// The slot of each system index (-1: not on the map).
     slot_of: Vec<i16>,
+    /// What the version-3 columns need beyond the version-2 frame (`None` for a version-2 encoding).
+    pub v3: Option<V3Frame>,
 }
 
 /// What a [`Frame`] keeps of the map between the decisions of one table: valid while the map's systems and their adjacency
@@ -240,20 +279,35 @@ fn distances(adj: &[Vec<usize>]) -> Vec<Vec<u8>> {
 }
 
 impl Frame {
-    /// The reference frame: everything computed from `seen`, the reach by `movable_into` per system.
+    /// The reference frame of the latest version: everything computed from `seen`, the reach by `movable_into` per system.
     #[must_use]
     pub fn new(seen: &Seen<'_>, actor: Seat) -> Self {
+        Self::new_v(seen, actor, FEATURE_VERSION)
+    }
+
+    /// [`Frame::new`] for a feature version (2 or 3).
+    #[must_use]
+    pub fn new_v(seen: &Seen<'_>, actor: Seat, version: u32) -> Self {
         let systems = seen.map_systems();
         let adjacent = seen.adjacent_of_each(&systems);
         let mut cache = MapCache::build(systems, adjacent);
         let mut f = Self::assemble(seen, actor, &mut cache);
         f.moves = f.systems.iter().map(|s| u16::try_from(seen.movable_into(actor, *s).len()).unwrap_or(u16::MAX)).collect();
+        if version >= 3 {
+            f.v3 = Some(V3Frame::new(seen, &f));
+        }
         f
     }
 
     /// The same frame from a cache of the map, the reach counted for all systems at once (`Seen::movable_counts`).
     #[must_use]
     pub fn cached(seen: &Seen<'_>, actor: Seat, cache: &mut MapCache) -> Self {
+        Self::cached_v(seen, actor, cache, FEATURE_VERSION)
+    }
+
+    /// [`Frame::cached`] for a feature version (2 or 3).
+    #[must_use]
+    pub fn cached_v(seen: &Seen<'_>, actor: Seat, cache: &mut MapCache, version: u32) -> Self {
         let systems = seen.map_systems();
         let adjacent = seen.adjacent_of_each(&systems);
         if cache.systems != systems || cache.adjacent != adjacent {
@@ -261,6 +315,9 @@ impl Frame {
         }
         let mut f = Self::assemble(seen, actor, cache);
         f.moves = seen.movable_counts(actor, &f.systems);
+        if version >= 3 {
+            f.v3 = Some(V3Frame::new(seen, &f));
+        }
         f
     }
 
@@ -270,7 +327,7 @@ impl Frame {
         let mut systems = cache.systems.clone();
         systems.truncate(MAX_SYS);
         let homes = seats.iter().map(|seat| seen.seat(*seat).map(|v| v.faction).and_then(|f| cache.home(f))).collect();
-        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone() }
+        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone(), v3: None }
     }
 
     /// The block of a seat (0 = the actor); `None` for a seat not at the table.
@@ -296,9 +353,9 @@ fn mecatol(system: System) -> bool {
 }
 
 /// Write the system token of `system` (or an empty slot).
-fn system_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, slot: usize, system: Option<System>, onboard: &mut [[u32; 11]; SEATS]) {
+fn system_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, slot: usize, system: Option<System>, onboard: &mut [[u32; 11]; SEATS], acc: &mut Acc) {
     let Some(system) = system else {
-        for _ in 0..FS {
+        for _ in 0..if f.v3.is_some() { FS } else { FS_V2 } {
             s.put(0.0, &|| "empty".into());
         }
         return;
@@ -411,11 +468,14 @@ fn system_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, slot: usize, syst
     s.put(b(why & filter::PRODUCE != 0), &|| "can_produce".into());
     s.put(b(why & filter::SHOOT != 0), &|| "can_shoot".into());
     s.put(b(seen.active_system() == Some(system)), &|| "active".into());
+    if let Some(v) = &f.v3 {
+        v3::system_extras(s, seen, f, v, slot, system, acc);
+    }
 }
 
-fn seat_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, r: usize, onboard: &[u32; 11]) {
+fn seat_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, r: usize, onboard: &[u32; 11], acc: &Acc) {
     let Some(v) = f.seats.get(r).and_then(|seat| seen.seat(*seat)) else {
-        for _ in 0..FP {
+        for _ in 0..if f.v3.is_some() { FP } else { FP_V2 } {
             s.put(0.0, &|| format!("empty_p{r}"));
         }
         return;
@@ -468,12 +528,15 @@ fn seat_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, r: usize, onboard: 
     }
     s.put(v.relics.len() as f32 / 2.0, &|| "relics".into());
     s.put(v.exploration_cards.len() as f32 / 3.0, &|| "exploration_cards".into());
+    if f.v3.is_some() {
+        v3::seat_extras(s, seen, f, r, &v, acc);
+    }
 }
 
 /// One objective slot: `(objective, mine-secret)`.
-fn objective_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, obj: Option<ObjectiveRef>, progress: &[Vec<(ObjectiveRef, f32, bool)>]) {
+fn objective_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, obj: Option<ObjectiveRef>, progress: &[Vec<Progress>]) {
     let Some(o) = obj else {
-        for _ in 0..FO {
+        for _ in 0..if f.v3.is_some() { FO } else { FO_V2 } {
             s.put(0.0, &|| "empty".into());
         }
         return;
@@ -499,13 +562,16 @@ fn objective_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, obj: Option<Ob
         s.put(b(scored), &|| format!("scored_p{r}"));
     }
     for r in 0..SEATS {
-        let row = progress.get(r).and_then(|rows| rows.iter().find(|(x, _, _)| *x == o));
-        s.put(row.map_or(0.0, |x| x.1), &|| format!("progress_p{r}"));
-        s.put(b(row.is_some_and(|x| x.2)), &|| format!("satisfied_p{r}"));
+        let row = progress.get(r).and_then(|rows| rows.iter().find(|x| x.objective == o));
+        s.put(row.map_or(0.0, |x| x.ratio), &|| format!("progress_p{r}"));
+        s.put(b(row.is_some_and(|x| x.satisfied)), &|| format!("satisfied_p{r}"));
+    }
+    if f.v3.is_some() {
+        v3::objective_extras(s, o, progress);
     }
 }
 
-fn global_block(s: &mut impl Sink, seen: &Seen<'_>, choice: &Choice) {
+fn global_block(s: &mut impl Sink, seen: &Seen<'_>, f: Option<&Frame>, choice: &Choice) {
     s.put(seen.round() as f32 / 10.0, &|| "round".into());
     for ph in [Phase::Strategy, Phase::Action, Phase::Status, Phase::Agenda] {
         s.put(b(seen.phase() == ph), &|| format!("phase_{ph:?}"));
@@ -519,6 +585,9 @@ fn global_block(s: &mut impl Sink, seen: &Seen<'_>, choice: &Choice) {
     s.put(b(tk.is_none()), &|| "ask_delegated".into());
     s.put((choice.opts.len() as f32).ln_1p() / 4.0, &|| "log_options".into());
     s.put(b(seen.active() == Some(choice.actor)), &|| "actor_is_active".into());
+    if let Some(f) = f.filter(|f| f.v3.is_some()) {
+        v3::global_extras(s, seen, f);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -743,14 +812,33 @@ fn agent_cols(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt) {
     s.put(rival as f32 / 4.0, &|| "agent_rival_exhausted".into());
 }
 
-pub fn progress_rows(seen: &Seen<'_>, f: &Frame) -> Vec<Vec<(ObjectiveRef, f32, bool)>> {
+/// One objective's progress of one seat: the version-2 ratio and flag, and what version 3 adds (`have`, `threshold`, whether it is bought).
+#[derive(Debug, Clone, Copy)]
+pub struct Progress {
+    pub objective: ObjectiveRef,
+    pub ratio: f32,
+    pub satisfied: bool,
+    pub have: i64,
+    pub threshold: i64,
+    pub bought: bool,
+}
+
+pub fn progress_rows(seen: &Seen<'_>, f: &Frame) -> Vec<Vec<Progress>> {
     let ratio = |have: i64, threshold: i64| if threshold <= 0 { 1.0 } else { (have as f32 / threshold as f32).clamp(0.0, 1.0) };
+    let row = |p: ProgressRow| Progress {
+        objective: p.objective,
+        ratio: ratio(p.have, p.threshold),
+        satisfied: p.satisfied,
+        have: p.have,
+        threshold: p.threshold,
+        bought: matches!(p.family, RowFamily::Cost(_)),
+    };
     (0..SEATS)
         .map(|r| {
             let Some(seat) = f.seats.get(r) else { return Vec::new() };
-            let mut rows: Vec<(ObjectiveRef, f32, bool)> = seen.revealed_objective_progress(*seat, Imagined::NONE).unwrap_or_default().into_iter().map(|p| (p.objective, ratio(p.have, p.threshold), p.satisfied)).collect();
+            let mut rows: Vec<Progress> = seen.revealed_objective_progress(*seat, Imagined::NONE).unwrap_or_default().into_iter().map(row).collect();
             if r == 0 {
-                rows.extend(seen.my_secret_progress(Imagined::NONE).unwrap_or_default().into_iter().map(|p| (p.objective, ratio(p.have, p.threshold), p.satisfied)));
+                rows.extend(seen.my_secret_progress(Imagined::NONE).unwrap_or_default().into_iter().map(row));
             }
             rows
         })
@@ -772,13 +860,32 @@ pub fn objective_slots(seen: &Seen<'_>) -> Vec<ObjectiveRef> {
 }
 
 /// An encoder that keeps what does not change between the decisions of one table (lane L4's encode speed-up). Gives exactly
-/// the output of [`encode`].
-#[derive(Default)]
+/// the output of [`encode`] (of the same feature version).
 pub struct Encoder {
     map: MapCache,
+    version: u32,
+}
+
+impl Default for Encoder {
+    /// An encoder of the latest feature version.
+    fn default() -> Self {
+        Self::with_version(FEATURE_VERSION)
+    }
 }
 
 impl Encoder {
+    /// An encoder of a feature version (2 or 3).
+    #[must_use]
+    pub fn with_version(version: u32) -> Self {
+        Self { map: MapCache::default(), version }
+    }
+
+    /// The feature version this encoder writes.
+    #[must_use]
+    pub const fn version(&self) -> u32 {
+        self.version
+    }
+
     /// [`encode`].
     #[must_use]
     pub fn encode(&mut self, seen: &Seen<'_>, choice: &Choice) -> Encoded {
@@ -789,35 +896,47 @@ impl Encoder {
 
     /// [`encode_into`].
     pub fn encode_into(&mut self, seen: &Seen<'_>, choice: &Choice, e: &mut Encoded) {
-        let f = Frame::cached(seen, choice.actor, &mut self.map);
+        let f = Frame::cached_v(seen, choice.actor, &mut self.map, self.version);
         encode_frame(seen, choice, &f, e);
     }
 }
 
-/// Encode `choice` for its actor. `seen` must be bound to `choice.actor`.
+/// Encode `choice` for its actor, in the latest feature version. `seen` must be bound to `choice.actor`.
 #[must_use]
 pub fn encode(seen: &Seen<'_>, choice: &Choice) -> Encoded {
+    encode_v(seen, choice, FEATURE_VERSION)
+}
+
+/// [`encode`] in a given feature version (2 or 3).
+#[must_use]
+pub fn encode_v(seen: &Seen<'_>, choice: &Choice, version: u32) -> Encoded {
     let mut e = Encoded::default();
-    encode_into(seen, choice, &mut e);
+    encode_into_v(seen, choice, &mut e, version);
     e
 }
 
 /// [`encode`] into reused buffers.
 pub fn encode_into(seen: &Seen<'_>, choice: &Choice, e: &mut Encoded) {
-    let f = Frame::new(seen, choice.actor);
+    encode_into_v(seen, choice, e, FEATURE_VERSION);
+}
+
+/// [`encode_into`] in a given feature version.
+pub fn encode_into_v(seen: &Seen<'_>, choice: &Choice, e: &mut Encoded, version: u32) {
+    let f = Frame::new_v(seen, choice.actor, version);
     encode_frame(seen, choice, &f, e);
 }
 
-/// The encoding on a frame already built.
+/// The encoding on a frame already built (the version is the frame's: version 3 when it has the version-3 frame).
 fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
     debug_assert_eq!(seen.me(), choice.actor, "the view must be the actor's");
     e.sys.clear();
     e.sys_id.clear();
     e.adj.clear();
+    let mut acc = Acc::default();
     let mut onboard = [[0u32; 11]; SEATS];
     for slot in 0..MAX_SYS {
         let system = f.systems.get(slot).copied();
-        system_block(&mut Vals(&mut e.sys), seen, &f, slot, system, &mut onboard);
+        system_block(&mut Vals(&mut e.sys), seen, f, slot, system, &mut onboard, &mut acc);
         e.sys_id.push(system.map_or(-1, |x| x.index() as i16));
         let mut row = [0u8; ADJ_BYTES];
         for &j in f.adj.get(slot).map_or(&[][..], Vec::as_slice) {
@@ -828,23 +947,23 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
     e.seat.clear();
     e.seat_fac.clear();
     for (r, board) in onboard.iter().enumerate() {
-        seat_block(&mut Vals(&mut e.seat), seen, &f, r, board);
+        seat_block(&mut Vals(&mut e.seat), seen, f, r, board, &acc);
         e.seat_fac.push(f.seats.get(r).and_then(|x| seen.seat(*x)).map_or(-1, |v| v.faction as i16));
     }
     let objs = objective_slots(seen);
-    let progress = progress_rows(seen, &f);
+    let progress = progress_rows(seen, f);
     e.obj.clear();
     e.obj_id.clear();
     for slot in 0..MAX_OBJ {
         let o = objs.get(slot).copied();
-        objective_block(&mut Vals(&mut e.obj), seen, &f, o, &progress);
+        objective_block(&mut Vals(&mut e.obj), seen, f, o, &progress);
         e.obj_id.push(o.map_or(-1, |o| match o {
             ObjectiveRef::Public(p) => p.index() as i16,
             ObjectiveRef::Secret(s) => s.index() as i16 + 64,
         }));
     }
     e.glob.clear();
-    global_block(&mut Vals(&mut e.glob), seen, choice);
+    global_block(&mut Vals(&mut e.glob), seen, Some(f), choice);
     e.ask_kind = bucket(&kind::ask_name(&choice.ask));
     let kept = filter::is_activation(&choice.ask).then(|| filter::activate_with(choice, &f.board, |system| f.movable(system)));
     e.opt.clear();
@@ -862,19 +981,25 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
     }
 }
 
-/// The column names of the five blocks, from an encoding of a real decision: `(system, seat, objective, global, option)`.
+/// The column names of the five blocks (latest version), from an encoding of a real decision: `(system, seat, objective, global, option)`.
 #[must_use]
 pub fn column_names(seen: &Seen<'_>, choice: &Choice) -> [Vec<String>; 5] {
-    let f = Frame::new(seen, choice.actor);
+    column_names_v(seen, choice, FEATURE_VERSION)
+}
+
+/// [`column_names`] of a feature version.
+#[must_use]
+pub fn column_names_v(seen: &Seen<'_>, choice: &Choice, version: u32) -> [Vec<String>; 5] {
+    let f = Frame::new_v(seen, choice.actor, version);
     let mut sys = Names::default();
-    system_block(&mut sys, seen, &f, 0, f.systems.first().copied(), &mut [[0; 11]; SEATS]);
+    system_block(&mut sys, seen, &f, 0, f.systems.first().copied(), &mut [[0; 11]; SEATS], &mut Acc::default());
     let mut seat = Names::default();
-    seat_block(&mut seat, seen, &f, 0, &[0; 11]);
+    seat_block(&mut seat, seen, &f, 0, &[0; 11], &Acc::default());
     let mut obj = Names::default();
     // A public objective that is surely present: the names do not depend on the card.
     objective_block(&mut obj, seen, &f, Some(ObjectiveRef::Public(ti4_engine_core::generated::PublicObjective::ALL[0])), &[]);
     let mut glob = Names::default();
-    global_block(&mut glob, seen, choice);
+    global_block(&mut glob, seen, Some(&f), choice);
     let mut opt = Names::default();
     let mut ptr = [-1i16; PTRS];
     option_block(&mut opt, seen, &f, &choice.ask, &Opt::Done, true, 0, &mut ptr, &[]);

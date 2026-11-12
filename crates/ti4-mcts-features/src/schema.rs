@@ -1,6 +1,6 @@
 //! The schema of the features and the shards, as JSON (read by `tools/mcts/ti4mcts/schema.py`, which refuses a mismatch).
 
-use crate::encode::{ADJ_BYTES, FA, FEATURE_VERSION, FG, FO, FP, FS, KIND_BUCKETS, MAX_OBJ, MAX_SYS, PTRS, SEATS};
+use crate::encode::{Layout, ADJ_BYTES, KIND_BUCKETS, MAX_OBJ, MAX_SYS, PTRS, SEATS};
 use crate::shard::META;
 
 fn quote(s: &str) -> String {
@@ -24,12 +24,13 @@ fn list(items: &[String]) -> String {
 
 /// The schema text. `names` are the column names of the five blocks (system, seat, objective, global, option), if known.
 #[must_use]
-pub fn json(names: Option<&[Vec<String>; 5]>) -> String {
+pub fn json(names: Option<&[Vec<String>; 5]>, layout: Layout) -> String {
+    let Layout { version: feature_version, fs, fp, fo, fg, fa } = layout;
     let empty: [Vec<String>; 5] = Default::default();
     let n = names.unwrap_or(&empty);
     let meta: Vec<String> = META.iter().map(|s| (*s).to_owned()).collect();
     format!(
-        "{{\n  \"feature_version\": {FEATURE_VERSION},\n  \"max_sys\": {MAX_SYS},\n  \"seats\": {SEATS},\n  \"max_obj\": {MAX_OBJ},\n  \"ptrs\": {PTRS},\n  \"adj_bytes\": {ADJ_BYTES},\n  \"kind_buckets\": {KIND_BUCKETS},\n  \"fs\": {FS},\n  \"fp\": {FP},\n  \"fo\": {FO},\n  \"fg\": {FG},\n  \"fa\": {FA},\n  \"meta\": {},\n  \"names\": {{\n    \"sys\": {},\n    \"seat\": {},\n    \"obj\": {},\n    \"glob\": {},\n    \"opt\": {}\n  }}\n}}\n",
+        "{{\n  \"feature_version\": {feature_version},\n  \"max_sys\": {MAX_SYS},\n  \"seats\": {SEATS},\n  \"max_obj\": {MAX_OBJ},\n  \"ptrs\": {PTRS},\n  \"adj_bytes\": {ADJ_BYTES},\n  \"kind_buckets\": {KIND_BUCKETS},\n  \"fs\": {fs},\n  \"fp\": {fp},\n  \"fo\": {fo},\n  \"fg\": {fg},\n  \"fa\": {fa},\n  \"meta\": {},\n  \"names\": {{\n    \"sys\": {},\n    \"seat\": {},\n    \"obj\": {},\n    \"glob\": {},\n    \"opt\": {}\n  }}\n}}\n",
         list(&meta),
         list(&n[0]),
         list(&n[1]),
@@ -43,7 +44,7 @@ pub fn json(names: Option<&[Vec<String>; 5]>) -> String {
 mod tests {
     #[test]
     fn the_schema_names_the_dimensions() {
-        let text = super::json(None);
+        let text = super::json(None, crate::encode::Layout::of(3).unwrap());
         for key in ["feature_version", "fs", "fp", "fo", "fg", "fa", "meta", "max_sys"] {
             assert!(text.contains(&format!("\"{key}\"")), "{key}");
         }
