@@ -15,6 +15,7 @@
 //! `gw > 0` instead (or also) adds the goal as a bonus to the seat's own value component in the search ([`GoalEvaluator`]): the mixed
 //! value of the plan, search base only.
 
+pub mod home_invasion;
 pub mod land_grab;
 
 use std::cell::RefCell;
@@ -68,12 +69,13 @@ pub trait GoalHead: Send + Sync {
 pub fn head(name: &str) -> Option<Arc<dyn GoalHead>> {
     match name {
         "land_grab" => Some(Arc::new(land_grab::LandGrab)),
+        "home_invasion" => Some(Arc::new(home_invasion::HomeInvasion)),
         _ => None,
     }
 }
 
 /// The registered names.
-pub const NAMES: &[&str] = &["land_grab"];
+pub const NAMES: &[&str] = &["land_grab", "home_invasion"];
 
 /// A seat's goal settings.
 #[derive(Clone)]
