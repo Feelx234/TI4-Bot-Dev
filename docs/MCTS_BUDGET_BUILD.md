@@ -150,16 +150,14 @@ case the reference differs; not checked here.
 
 ## 7. Not done (and why)
 
-* **Stage 1b (ProdBudget as a real tree decision in `search.rs`, `prod=tree`, round-deep mode, 64-256 simulations at the node)**, **LeadPay as a
-  tree decision**, and **stage 1c (needs vector, need-driven candidates and their oracle labels)** arrived while this stage's data and benches were
-  running; none is started. They need: (1b) a decision-node type in `search.rs` whose children are `prod_afterstate` forks of the collapsed bundles
-  (own seat only; the enemy production nodes stay with the rule bot's code), uniform prior, a per-node simulation budget, and the margin rule;
-  held-window evaluation with `chooseoracle`-style windows (72 production windows, the gate above), then 240 seeds. The gate of section 5 argues
-  that the leaf evaluation, not the choice mechanism, is the limit: at 8 options x K=8 the label noise is 0.6 VP against true differences of 0.1-0.3,
-  so a tree with 64-256 simulations per node on a noisy value is the same noise at higher cost unless the round-deep leaf is better than the 1-ply
-  value (the playout row above, 2 rounds, is not). (1c) a needs vector module (transport, firepower, ground, defence, supply) in `choose.rs`, bundles
-  from the rule bot's optimiser with one weight raised per need (the `candidates` function is the place), extra oracle runs on the 72 held windows (about 6
-  options x K=16 x 72 windows = 7k playouts, 1.5 h on 3 workers) and the same gate.
+* **Stage 1b (ProdBudget, and LeadPay if production shows signal, as a real tree decision in `search.rs`: `prod=tree`, own seat only, round-deep
+  mode, 64-256 simulations at the node, margin rule)** is approved and queued after the Leadership follow-up of section 9; not started. It needs a
+  decision-node type whose children are `prod_afterstate` forks of the collapsed bundles (enemy production nodes stay with the rule bot's code),
+  uniform prior, and held-window evaluation with the 72 production windows of the gate, then 240 seeds. Caveat from section 5: at 8 options x K=8 the
+  label noise (0.6 VP) is above the true differences (0.1-0.3), so a deeper tree helps only if its leaf is a better value than the 1-ply head; the
+  2-round playout row is not.
+* **Stage 1c (needs vector, need-driven candidates, their oracle labels) was CANCELLED by the user on 2026-11-12 ("Lets scratch 1c").** It is not built and
+  not planned.
 * Arm B as two tree kinds of the net's policy head; the 1,500-window data target; `no_support_trade`; the 960-seed benches.
 
 ## 8. Files
