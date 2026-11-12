@@ -1,0 +1,44 @@
+# MCTS data diversity lane (core-mcts-diversity-1)
+
+User 2026-11-12: "explore more data beyond the rule bot", "have the greedy net be part of the diversity", "mix in tables where potentially no rule bot is present", goal bots over ANY base (later batch), "have the improvements to leadership on and refuse the Support for the Throne as well".
+All earlier data came from one behaviour: the rule bot answers every non-tree question (production, payments, Leadership, token split, retreats, votes) for every seat, and (with rule-bot opponents) also the enemy answers inside the search forks. This lane adds variety in the seats, the opponents and the non-tree answers. Nothing here is a bot version change; every knob is off by default.
+
+## What was built
+
+| piece | where | notes |
+|---|---|---|
+| merged branches | core-mcts-te-redo-1 (te redo scripts, `rule=` key, card-set env), core-mcts-greedy-1 (seat keys `greedy= leaf= winw= crit= from= early=`), budget-build (generator V2, `ProdAgent`, `prod=tree`, already in the leadership branch) | conflicts in `seats.rs`, `mcts_tables.rs`, `tuning.rs` resolved by keeping both (the harness tuning of the leadership lane, the greedy seat spec, the chooser spec) |
+| per-seat exploration | `crates/ti4-mcts/src/diversity.rs`, table-line field `"xp": [null or {...}] per seat` | classes: production bundle (ProdAgent exploration, k candidates), Leadership purchase (0 / minimum / product count / uniform 0..max; yes-no flipped), token split (`gain_command_token`, `redistribute`), payments (`pay_*`), retreat (`announce_retreat`, `retreat_to`), vote (`cast_vote`). Rates `prod lead split pay retreat vote` = epsilon per question of that class at an own-seat question. Works for rule, net and greedy seats. |
+| rule-bot variants | `"knobs": "k=v,..."` inside a seat's xp object | rule seats only: the seat's decisions run under another `Tuning` (staged v7 knobs, parameters, `leadership_multi`) swapped in around each decision. Net seats' search forks keep the harness tuning, so the nets do NOT predict these opponents exactly (reduces the perfect-opponent-model edge). |
+| log | result line of every game | `xp_log`: one entry per explored answer (kind, seat, round, decision, rule answer, chosen answer / tokens / bundle), per-seat tallies (`tally`: Leadership tokens bought 0..8, token split labels; `prod_tally`: spend of every production window) of ALL answers explored or not; plus `cells`, `xprof`, `type`, `sub`, `est`. Result line holds `z`, `vp`. |
+| determinism | draws are hashes of (game seed, seat, decision, class) | pilot: 4 games with explored answers re-run from the table line: result, vp and xp_log identical |
+| recording | `--record`, feature version 3, as in the te redo | greedy seats (and goal seats) do not write shard records (their search targets are not the net's policy); their games still feed the other seats' records and outcomes |
+
+Training handling of explored answers: the explored answers are never decisions of the tree (only the 13 tree kinds are recorded), so the shards contain the search's visit targets and the game outcome only; no policy target is built from an explored answer. The value (outcome) target is the actual outcome of the played game, including its explored answers (an honest value of the data distribution, at epsilon 0.1-0.5 per class); the whole games stay in (they are the point of the lane). `xp_log` is kept per game id so a later run can drop or down-weight the games of the `heavy` profile.
+
+All games: te cards (`TI4_MCTS_CARD_SET=te`), `--no-support-trade`, rule bot v7, seeds 4,000,000.. (pilots 4,900,000 / 5,900,000; the goal batch will use 5,000,000+), `--record`, `MCTS_RECORD_FEATURES=3`, net/greedy/goal seats `lead=product` (the Leadership default), rule seats `leadership_multi=true` except about 22 % of rule seats (variant `off`).
+
+## Table mix (4,000 tables, first batch; `tools/mcts/diversity/make_tables.py`)
+
+Order: a seeded shuffle, so a stop at any time leaves every cell at its planned share.
+
+| table type | share of games | seats |
+|---|---|---|
+| allnet / self | 7.5 % | one cell four times (net x budget), no rule seat |
+| allnet / nets | 16.0 % | four cells from the cheap-budget list (16/4, 64/16, some 256/64 and round-deep) |
+| allnet / greedy | 10.9 % | 1-2 greedy bots (1-ply g1, hybrid with the te head + te-s3, stage 2 with s3) + nets |
+| twoplus / 1 rule | 15.2 % | 1 rule seat + 3 search/greedy seats |
+| twoplus / 2 rule | 15.7 % | 2 rule seats + 2 search/greedy seats |
+| solo | 27.1 % | 3 rule seats (variants) + 1 search or greedy seat |
+| all rule | 7.7 % | four rule-bot variants |
+
+34.4 % of the games have no rule-bot seat, 30.9 % one or two, 27.1 % three, 7.7 % four (the user's suggestion 30-40 / 30 / 20-30 / few). Seat shares: te-s3 20 % (64/16 8.9, 256/64 7.1, 16/4 2.8, round 0.5 +), scratch-v3 17 %, net-gb 8.4 %, net-d1 4.1 %, start net 2.5 %, greedy 9.4 % (g1 1-ply 3.4, hybrid 3.4, stage 2 2.6), rule seats 39.9 % of the seats.
+Rule variants (share of rule seats): `leadership_multi` off 22 %, on 30 %, + `prod_ground_cap=2,prod_slot_fill` 12 %, + `prod_tg_pay` 8 %, + `prod_dock_activation` 8 %, bold (`win_margin 0.2, retreat_margin -1.0`) 8 %, careful (1.0 / -0.2) 6 %, tokens (`fleet_tokens_wanted 5, enough_tokens 5`) 6 %.
+Exploration profile per seat (rates prod / lead / split / pay / retreat / vote): off 40 %, light 30 % (.10/.15/.10/.05/.05/.10), med 20 % (.25/.35/.25/.10/.10/.25), heavy 10 % (.5/.6/.5/.2/.2/.5); drawn per seat of every table.
+Cost model (worker-seconds per game, measured in the te redo): 1.3 + per search seat 1.5 (16/4), 5.4 (64/16), 21 (256/64), 6 (round-deep 64/16), 0.8 (1-ply greedy), 6.5 (hybrid). The 4,000 tables cost about 94,800 worker-seconds (mean 23.7), about 6.6 h at 4 workers without contention; the te redo measured 34 per game (heavier 256/64 share), 8.7 games per minute at 6 workers. Payments via `pay_set_rule` (core-mcts-payment-1) were not taken: random legal payments cover the payment axis; the pay knobs of that branch stay a later opponent variant.
+Goal seats (agents A/D, branches core-mcts-goalbots-1 / core-mcts-goalheads-1): a seat kind in `make_tables.py` (`GOALS` json as 4th argument): a goal head over ANY base (rule 25 %, cheap net 50 %, greedy 15 %, net 10 %, 8 % stacked with a second head), `gfrom=2|3` drawn per seat, `lead=product`, 18 % of the non-rule seats when heads exist; second batch with seeds 5,000,000+.
+
+## Retrain plan
+
+Warm start te-s3, the te redo recipe (lr 3e-4, imitation shares 0.10 / 0.05, d48 mean pool, 6 passes, whole-game holdout every 20th game) on: the new games (`tools/mcts/diversity/train.sh`), plus the te redo shards, gen-a, gen-b (old), plus the v7 imitation shards. The new records drive the step count (ratio = 6 x all records / new records). No per-table weights: every record counts once, so the all-net tables (4 searching seats each) contribute about 4 times the records per game of a solo table; their search targets are the nets' own at cheap budgets, the same kind of target as everywhere else. Held-out games are whole games from the new data (div-held), te redo, gen-a, gen-b.
+Bench (`tools/mcts/diversity/bench.sh`): 960 seeds 1,000,000.., Support ON-refused, te cards, net seat with `lead=product` against 3 rule bots with `leadership_multi` ON (main row) and OFF (old row), 64/16 and 256/64, against te-s3 and scratch-v3 under the same conditions.
