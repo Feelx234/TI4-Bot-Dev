@@ -166,3 +166,46 @@ Rust: `crates/ti4-mcts/src/choose.rs` (options, afterstates, features, `Chooser`
 end-of-game counters), `seats.rs` (keys `prod=budget`, `lead=pay`, `pnet`, `lnet`, `pmargin`, `lmargin`, `pvp`, `lvp`, `prodw`, `leadw`, `po`, `phor`),
 `eval.rs` (`NetEvaluator::seat_value`), `bin/chooseoracle.rs`. Python: `tools/mcts/choose/{labels,gate,finetune,scorer,arms,eval_held,margins,run_gate,bench_cmp}.py`.
 Scripts and data: `/root/deploytmp/budget-build/{dump.sh,dump_genr.sh,genr_run.sh,bench.sh,dump2,dump3,dumpr2,genr-out,ft3,results}`.
+
+## 9. Leadership follow-up: knob-on rows, 960 seeds, plain rules, the product bot (2026-11-12)
+
+**Support for the Throne exchanges are now OFF in every new row** (`--no-support-trade` of `mcts_tables`: the `no_support_trade` rule-bot knob of
+`core-mcts-greedy-1` / `te-redo-1`, taken as the three rule-bot hunks + `Position::support_vp` + the flag; BOT_VERSION unchanged; `support_vp` is in
+every result line and is 0 for all seats in these rows). Net seat scratch-v3 64/16, seats 24 seatings x 4 places, three rule bots v7, seeds
+1,000,000-1,000,959 (240-seed rows use the first 240; the reference for a row is the knob-on reference row, paired by seed).
+
+| row (knob ON unless marked) | seeds | win share [Wilson] | paired share d (SE) | VP | paired dVP (SE) | P(improve) [boot] | s/game |
+|---|---|---|---|---|---|---|---|
+| reference (scratch-v3) | 960 | **55.7 %** | | 8.54 | | | 6.7 |
+| `lead=pay`, off-the-shelf head, margin 0 | 960 | 61.4 % [58.2, 64.4] | **+5.6 (1.9)** | 8.69 | +0.15 (0.07) | 52.9 % [50.6, 55.1] | 7.0 |
+| `prod=budget` + `lead=pay`, off-the-shelf, margin 0 | 960 | 58.0 % [54.9, 61.1] | +2.3 (2.0) | 8.58 | +0.04 (0.08) | 51.2 % [48.8, 53.5] | 7.3 |
+| `lead=product` (the product bot's token count) | 240 | 56.2 % [49.9, 62.4] | +0.8 (4.0) | 8.58 | +0.18 (0.16) | 52.7 % [47.5, 57.7] | 7.3 |
+| plain: up to 2 tokens, keep 0 influence | 240 | 52.5 % | -2.9 (4.2) | 8.45 | +0.05 (0.17) | 50.4 % | 7.1 |
+| plain: up to 3, keep 0 | 240 | 53.3 % | -2.1 (3.9) | 8.34 | -0.06 (0.16) | 48.8 % | 6.9 |
+| plain: all affordable, keep 0 | 240 | 50.0 % | -5.4 (4.1) | 8.25 | -0.15 (0.17) | 47.5 % | 6.9 |
+| plain: up to 2, keep 3 | 240 | 52.1 % | -3.3 (4.0) | 8.41 | +0.01 (0.15) | 50.8 % | 6.7 |
+| plain: all affordable, keep 3 | 240 | 54.6 % | -0.8 (3.9) | 8.38 | -0.03 (0.15) | 50.2 % | 6.6 |
+| `prod_tg_pay` (goods before planets from round 3) | 240 | 52.9 % [46.6, 59.1] | -2.5 (3.5) | 8.23 | -0.17 (0.13) | 46.9 % | 6.2 |
+| *labelled comparison, trades ALLOWED:* reference | 960 | 71.7 % | | 9.30 | | | 7.7 |
+| *trades allowed:* `lead=pay` off-the-shelf | 960 | 75.9 % [73.1, 78.5] | +4.2 (1.7) | 9.37 | +0.08 (0.05) | 51.5 % [49.5, 53.3] | 5.6 |
+
+* **The Support trades were worth about 16 points of win share to the net seat** (71.8 % with trades, 55.7 % without; VP 9.30 vs 8.54).
+* `lead=pay` keeps its gain with the knob on: +5.6 +- 1.9 points (about 3 SE), +0.15 VP. Tokens bought per game 16.9 (by round R1..R9: 0.4, 0.9, 3.0,
+  3.2, 3.6, 3.2, 1.9, 0.6, 0.2), the chooser deviates from the rule bot's 0-or-1 buy at 81 % of 5.4 Leadership points per game, trade goods left at game end
+  3.8. By faction (share / VP vs reference): Xxcha +15.4 / +0.59 (58.8 vs 43.3 %), Sol +3.8 / +0.03, Letnev +2.5 / -0.01, Jol-Nar +0.8 / -0.02.
+  With `prod=budget` added the gain shrinks (Xxcha +7.1, others about 0): the off-the-shelf head's production choices cost what the tokens gained
+  (it deviates in 40 % of 5.0 windows per game).
+* **The product's bot buys several tokens** (`ti4_rule_bot::multi_answer` via `answer_text`: tokens while tactic + strategy pools are below
+  `enough_tokens` and nothing is saved; the harness's one-atom answer buys 0 or 1). The row `lead=product` plays the product's count at every
+  purchase question: 13.2 tokens per game, +0.8 +- 4.0 points, +0.18 VP: the same size of VP gain as `lead=pay` (+0.15). So most of `lead=pay`'s gain is
+  the harness reference undercounting what the PRODUCT bot already does; against the product reference the benefit of `lead=pay` is probably
+  small (not measured at 960 seeds: `lead=pay` vs `lead=product` paired is the row to run next).
+* The plain rules ("up to N tokens when affordable, keeping 0 or 3 influence") do NOT reproduce the gain (-5.4 to +0.8 points, -0.15 to +0.05 VP; they
+  buy only 3.6-7.8 tokens per game because the purchase question is reached less often than the chooser's), and `prod_tg_pay` is negative
+  (-0.17 VP). The head's tokens come at points where the rule bot says no, and the product count does the same at more points; a plain rule is not it.
+* Check the claim "tokens, not the head": off-the-shelf and fine-tuned heads gave the same result at 240 seeds (section 6).
+
+Not done in this lane (stay queued after the above): **stage 1b** (ProdBudget as a real tree decision, own seat only, round-deep, 64-256 simulations) with
+**candidate generator V2** (random utility weights around the rule bot's worth table and the faction plan plus the corner bundles, local mutations
+of the rule bundle, farthest-point selection over unit-count vectors for training data; a small set at play time; held-window gain against 8/16/24
+candidates; distance statistics and per-source oracle headroom). **Stage 1c was cancelled** by the user.
