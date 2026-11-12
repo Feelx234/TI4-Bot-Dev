@@ -3,7 +3,7 @@
 training shard. usage: reshard_div.py --src DIR... --train OUT_TRAIN --held OUT_HELD --done STATE.json [--workers N]
 Only seeds not in the STATE are processed; the state is updated. Seeds in --exclude-range LO HI (the fixed evaluation set) are skipped."""
 import argparse, json, sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor  # threads: the forkserver of Python 3.14 reset connections (ck1 reshard failure)
 from pathlib import Path
 sys.path.insert(0, "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts/features_v3")
 sys.path.insert(0, "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts")
@@ -28,7 +28,7 @@ for lo in range(0, len(tr), 20):
 for lo in range(0, len(he), 20):
     c = he[lo:lo + 20]; jobs.append((str(Path(a.held) / f"e{c[0]:08d}"), [str(p) for s in c for p in by[s]]))
 Path(a.train).mkdir(parents=True, exist_ok=True); Path(a.held).mkdir(parents=True, exist_ok=True)
-with ProcessPoolExecutor(a.workers) as ex:
+with ThreadPoolExecutor(a.workers) as ex:
     n = sum(1 for _ in ex.map(R.job, jobs))
 json.dump(sorted(done | set(by)), open(a.done, "w"))
 print(json.dumps({"new_games": len(by), "train": len(tr), "held": len(he), "shards": n}))

@@ -95,13 +95,21 @@ while True:
     if not base_eval_done and st["ck"] == 0 and not os.path.exists(f"{L}/eval-te.done"):
         start_gen(2); r = evaluate("te", st["nets"][0]["path"], st["nets"][0]["path"]); log("baseline eval te-s3", r); base_eval_done = True
         st["curve"].append({"ck": 0, "net": "te-s3", "eval": r}); save(); continue
-    if n < CK: time.sleep(60); continue
-    st["ck"] += 1; k = st["ck"]; log("checkpoint", k, "games in queue", recorded())
-    st["consumed"] = recorded()  # games of this queue consumed by the checkpoint
-    start_gen(2); reshard()
-    init = st["nets"][-1]["path"]; prev = init
-    new = train(k, init)
-    if not os.path.exists(new): log("TRAIN FAILED", k); save(); break
+    pending = st["ck"] > len(st["nets"]) - 1  # a checkpoint whose training did not finish (resume)
+    if n < CK and not pending: time.sleep(60); continue
+    if not pending:
+        st["ck"] += 1; log("checkpoint", st["ck"], "games in queue", recorded())
+        st["consumed"] = recorded()  # games of this queue consumed by the checkpoint
+    k = st["ck"]; log("checkpoint", k, "resume" if pending else "start")
+    start_gen(2)
+    init = st["nets"][-1]["path"]; prev = init; new = f"{D}/nets/ck{k}/weights.t4w"
+    for attempt in (1, 2):
+        reshard()
+        new = train(k, init)
+        if os.path.exists(new): break
+        log("TRAIN FAILED", k, "attempt", attempt); open(f"{L}/ALERT", "a").write(f"train ck{k} attempt {attempt} failed {datetime.datetime.utcnow()}\n")
+    if not os.path.exists(new):
+        log("TRAIN FAILED TWICE", k, "- ALERT file written; generation continues"); st["ck"] -= 1; save(); start_gen(5); continue
     ev = evaluate(f"ck{k}", new, prev)
     evr = evaluate_rot(k, new, prev)
     held = None
