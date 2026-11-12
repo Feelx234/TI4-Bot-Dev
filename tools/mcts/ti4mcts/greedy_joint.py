@@ -26,9 +26,19 @@ from .model import GAIN_CLASSES, Config, Net, parameter_count
 from .stream import find_shards
 
 
+def game_weights(shard: Shard, per_game: float = 10.0) -> np.ndarray:
+    """The outcome is one label per game, so a game's 700 positions would be memorised by the win head: each game counts with at most `per_game` records."""
+    keys = shard.game_keys()
+    _, inverse, counts = np.unique(keys, return_inverse=True, return_counts=True)
+    return np.minimum(1.0, per_game / counts[inverse]).astype(np.float32)
+
+
 def batch_of(shard: Shard, rows: np.ndarray, aux: bool = False) -> dict:
     rows = np.sort(np.asarray(rows, dtype=np.int64))
     b = make_batch(shard, rows)
+    if not hasattr(shard, "w_win"):
+        shard.w_win = game_weights(shard)
+    b["w_win"] = torch.from_numpy(shard.w_win[rows])
     b["round"] = torch.from_numpy(np.asarray(shard.meta("round"))[rows].astype(np.int64))
     if aux:
         b["has_gain"] = False
@@ -57,9 +67,11 @@ def losses(net: Net, b: dict, w: dict) -> tuple[torch.Tensor, dict]:
         parts["gain"] = F.cross_entropy(out["gain"].reshape(-1, GAIN_CLASSES), y.reshape(-1))
         total = total + w["gain"] * parts["gain"]
     if w["win"] > 0:
-        parts["win"] = -(b["z"] * torch.log_softmax(out["win"], -1)).sum(-1).mean()
+        wv = b["w_win"]
+        den = wv.sum().clamp(min=1e-6)
+        parts["win"] = (-(b["z"] * torch.log_softmax(out["win"], -1)).sum(-1) * wv).sum() / den
         target_vp = b["final_vp"] if b["has_gain"] else b["vp"]
-        parts["vp"] = ((out["vp"] - target_vp) ** 2).mean()
+        parts["vp"] = (((out["vp"] - target_vp) ** 2).mean(-1) * wv).sum() / den
         total = total + w["win"] * (parts["win"] + 0.1 * parts["vp"])
     if b["has_gain"] and "gain2" in out and w["gain2"] > 0:
         m = b["g2_mask"][:, None].expand(-1, 4)
