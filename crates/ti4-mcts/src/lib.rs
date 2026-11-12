@@ -28,6 +28,7 @@ pub mod budget;
 pub mod canon;
 pub mod choose;
 pub mod eval;
+pub mod goals;
 pub mod gumbel;
 pub mod play;
 pub mod prodplan;
