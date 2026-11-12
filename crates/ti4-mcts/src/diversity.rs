@@ -33,6 +33,8 @@ pub struct SeatXp {
     pub retreat: f64,
     /// Agenda votes (`cast_vote`).
     pub vote: f64,
+    /// Tally every own answer of the classes (Leadership tokens, token split labels, production spend) into the game's log, explored or not.
+    pub tally: bool,
     /// `key=value` overrides of the rule-bot tuning the seat plays with (a rule seat; the harness's tuning is the base).
     pub knobs: Vec<(String, String)>,
 }
@@ -41,7 +43,7 @@ impl SeatXp {
     /// Whether anything is switched on.
     #[must_use]
     pub fn any(&self) -> bool {
-        self.prod > 0.0 || self.lead > 0.0 || self.split > 0.0 || self.pay > 0.0 || self.retreat > 0.0 || self.vote > 0.0 || !self.knobs.is_empty()
+        self.prod > 0.0 || self.lead > 0.0 || self.split > 0.0 || self.pay > 0.0 || self.retreat > 0.0 || self.vote > 0.0 || self.tally || !self.knobs.is_empty()
     }
 
     /// Parse a table line's seat object: `{"prod":0.2,"prod_k":8,"lead":0.3,"split":0.2,"pay":0.1,"retreat":0.1,"vote":0.2,"knobs":"k=v,k=v"}`.
@@ -57,7 +59,7 @@ impl SeatXp {
                 knobs.push((k.trim().to_owned(), val.trim().to_owned()));
             }
         }
-        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(8, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), knobs })
+        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(8, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), tally: v.get("tally").and_then(Value::as_bool).unwrap_or(false), knobs })
     }
 
     /// The tuning this seat plays with: `base` plus the knobs.
@@ -145,6 +147,8 @@ pub struct DiversityAgent {
     tuning: Option<ti4_rule_bot::tuning::Tuning>,
     /// A secondary's flipped "yes": the purchase question that follows buys this many tokens.
     lead_pending: Option<u8>,
+    lead_tally: [u32; 9],
+    split_tally: std::collections::BTreeMap<String, u32>,
 }
 
 fn unit(h: u64) -> f64 {
@@ -167,7 +171,7 @@ fn answer_index(a: &Answer, q: &Q, choice: &Choice, pos: &Position) -> Option<us
 impl DiversityAgent {
     #[must_use]
     pub fn new(seat: u8, game: u64, inner: Box<dyn SeatAgent>, xp: SeatXp, tuning: Option<ti4_rule_bot::tuning::Tuning>) -> Self {
-        Self { seat, game, inner, xp, tuning, lead_pending: None }
+        Self { seat, game, inner, xp, tuning, lead_pending: None, lead_tally: [0; 9], split_tally: std::collections::BTreeMap::new() }
     }
 
     fn rate(&self, c: Cls) -> f64 {
@@ -281,10 +285,23 @@ impl SeatAgent for DiversityAgent {
             let own = choice.actor.0 == self.seat;
             let cls = if own { quest(pos).and_then(|q| Cls::of(&q.subtype).map(|c| (q, c))) } else { None };
             let d = self.inner.decide(pos, choice)?;
-            Ok(match cls {
-                Some((q, c)) if self.rate(c) > 0.0 || (c == Cls::Lead && self.lead_pending.is_some()) => self.explore(pos, choice, &q, c, d),
+            let d = match &cls {
+                Some((q, c)) if self.rate(*c) > 0.0 || (*c == Cls::Lead && self.lead_pending.is_some()) => self.explore(pos, choice, q, *c, d),
                 _ => d,
-            })
+            };
+            if self.xp.tally && let Some((q, c)) = &cls {
+                let yesno = q.ids.iter().any(|i| i == "yes") && q.ids.iter().any(|i| i == "no");
+                match c {
+                    Cls::Lead if !yesno => self.lead_tally[usize::from(Self::rule_tokens(pos, &d, q, choice)).min(8)] += 1,
+                    Cls::Split => {
+                        if let Some(l) = answer_index(&d.answer, q, choice, pos).and_then(|i| q.labels.get(i)) {
+                            *self.split_tally.entry(l.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(d)
         })();
         if let Some(s) = saved {
             ti4_rule_bot::tuning::set(s);
@@ -297,3 +314,11 @@ impl SeatAgent for DiversityAgent {
     }
 }
 
+
+impl Drop for DiversityAgent {
+    fn drop(&mut self) {
+        if self.xp.tally {
+            log(json!({"kind": "tally", "seat": self.seat, "lead_tokens": self.lead_tally, "split": self.split_tally}));
+        }
+    }
+}

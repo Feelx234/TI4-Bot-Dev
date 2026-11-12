@@ -445,16 +445,21 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
                     }
                     agent.greedy = Some(crate::greedy::Greedy::new(g));
                 }
-                if let Some(net) = record.filter(|_| recorded.is_none_or(|r| r.contains(&seat))) {
+                if let Some(net) = record.filter(|_| recorded.is_none_or(|r| r.contains(&seat)) && m.greedy.is_none()) {
                     agent.recorder = Some(Recorder::new(seed, seed, net));
                 }
                 let (shared, handle) = Shared::new(agent);
                 handles.push((seat, handle));
-                let prod = crate::diversity::seat_xp(seat).is_some_and(|x| x.prod > 0.0);
+                let prod = crate::diversity::seat_xp(seat).is_some_and(|x| x.prod > 0.0 || x.tally);
                 let inner: Box<dyn SeatAgent> = if prod || crate::prodplan::wanted() || m.choose.prod || m.choose.lead || m.choose.lead_product || m.choose.lead_plain {
                     let mut p = crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m));
-                    if let Some(x) = crate::diversity::seat_xp(seat).filter(|x| x.prod > 0.0) {
-                        p.xp = Some(crate::prodplan::Explore { eps: x.prod, k: x.prod_k.max(1) });
+                    if let Some(x) = crate::diversity::seat_xp(seat) {
+                        if x.prod > 0.0 {
+                            p.xp = Some(crate::prodplan::Explore { eps: x.prod, k: x.prod_k.max(1) });
+                        }
+                        if x.tally {
+                            p.tally = Some(Vec::new());
+                        }
                     }
                     Box::new(p)
                 } else {
@@ -597,10 +602,13 @@ fn xp_wrap(seat: u8, seed: u64, base: Box<dyn SeatAgent>, prod_wrapped: bool) ->
     let Some(xp) = crate::diversity::seat_xp(seat) else { return base };
     let tuning = if xp.knobs.is_empty() { None } else { Some(xp.tuning(ti4_rule_bot::tuning::get()).unwrap_or_else(|e| panic!("seat {seat} knobs: {e}"))) };
     let mut base = base;
-    if !prod_wrapped && (xp.prod > 0.0 || tuning.is_some_and(|t| t.prod_dock_activation)) {
+    if !prod_wrapped && (xp.prod > 0.0 || xp.tally || tuning.is_some_and(|t| t.prod_dock_activation)) {
         let mut p = crate::prodplan::ProdAgent::new(seat, seed, base);
         if xp.prod > 0.0 {
             p.xp = Some(crate::prodplan::Explore { eps: xp.prod, k: xp.prod_k.max(1) });
+        }
+        if xp.tally {
+            p.tally = Some(Vec::new());
         }
         base = Box::new(p);
     }

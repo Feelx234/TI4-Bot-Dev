@@ -349,12 +349,16 @@ pub struct ProdAgent {
     pub choose_log: bool,
     /// Per-seat production exploration (the table line's `xp`), instead of the process-wide `--prod-explore`.
     pub xp: Option<Explore>,
+    /// Diversity tally: the spend of every window (cost of the units picked), logged once at drop.
+    pub tally: Option<Vec<(u32, i64)>>,
+    win_cost: i64,
+    round_now: u32,
 }
 
 impl ProdAgent {
     #[must_use]
     pub fn new(seat: u8, game: u64, inner: Box<dyn SeatAgent>) -> Self {
-        Self { seat, game, inner, win: Win::default(), force: None, sink: None, dock_pending: false, chooser: None, lead_pending: None, last_tg: 0, choose_log: true, xp: None }
+        Self { seat, game, inner, win: Win::default(), force: None, sink: None, dock_pending: false, chooser: None, lead_pending: None, last_tg: 0, choose_log: true, xp: None, tally: None, win_cost: 0, round_now: 0 }
     }
 
     /// Wrap with the chooser (a no-op when neither flag is set).
@@ -387,6 +391,9 @@ impl ProdAgent {
             return;
         }
         self.win.active = false;
+        if let Some(t) = &mut self.tally {
+            t.push((self.round_now, self.win_cost));
+        }
         if let Some(mut rec) = self.win.log.take() {
             let spent: i64 = self.win.chosen.iter().filter_map(|k| rec["costs"].get(k).and_then(Value::as_i64)).sum();
             rec["chosen"] = json!(self.win.chosen);
@@ -407,6 +414,8 @@ impl ProdAgent {
 
     fn start(&mut self, pos: &Position, q: &Q) {
         self.win = Win { active: true, ..Win::default() };
+        self.win_cost = 0;
+        self.round_now = pos.round();
         if self.force.is_none() && self.ex().is_none()
             && let Some(ch) = self.chooser.as_mut().filter(|c| c.wants_prod())
         {
@@ -600,6 +609,7 @@ impl SeatAgent for ProdAgent {
                 while !script.is_empty() {
                     let want = script.remove(0);
                     if let Some(i) = q.labels.iter().position(|l| parse_label(l).is_some_and(|(k, _)| k == want)) {
+                        self.win_cost += parse_label(&q.labels[i]).map_or(0, |(_, c)| c);
                         pick = Some(i);
                         self.win.chosen.push(want);
                         break;
@@ -636,7 +646,8 @@ impl SeatAgent for ProdAgent {
                 Answer::Index(i) => Some(*i),
                 Answer::Pick(_) => None,
             };
-            if let Some((key, _)) = idx.and_then(|i| q.labels.get(i)).and_then(|l| parse_label(l)) {
+            if let Some((key, c)) = idx.and_then(|i| q.labels.get(i)).and_then(|l| parse_label(l)) {
+                self.win_cost += c;
                 self.win.chosen.push(key);
             }
         }
@@ -650,6 +661,9 @@ impl SeatAgent for ProdAgent {
 
 impl Drop for ProdAgent {
     fn drop(&mut self) {
+        if let Some(t) = self.tally.take() {
+            crate::diversity::log(json!({"kind": "prod_tally", "seat": self.seat, "windows": t}));
+        }
         {
             let st = self.chooser.as_ref().map(|c| c.stats.clone()).unwrap_or_default();
             self.emit(&json!({"kind": "end", "game": self.game, "seat": self.seat, "tg_last": self.last_tg, "prod_windows": st.prod_windows, "prod_deviated": st.prod_deviated,
