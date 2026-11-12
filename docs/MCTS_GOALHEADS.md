@@ -39,7 +39,7 @@ Effort = lines of Rust for the head file + tests (framework excluded). "Engine g
 | 2 | `swarm` fighter maxing, upgraded carriers | very high (fighter spam, capacity) | easy | decent-ish | 180 lines, 1 d |
 | 3 | `warsun` war sun rush | very high | medium (tech path) | risky, slow start | 220 lines, 1.5 d |
 | 5 | `frontline_pds` PDS II at the frontline (was turtle) | high (structures at the border) | easy | weak-to-ok | 170 lines, 1 d |
-| 5 | `banker` trade-goods hoarder | high (economy shape) | medium | weak risk (hoards, scores late) | 170 lines, 1 d |
+| 4 | `explorer` exploration and relic hunter (was banker) | very high (an unused card layer) | medium | weak-to-ok | 180 lines, 1.5 d |
 | 6 | `starve` Leadership withholder | very high (pass-order play) | hard (timing) | unknown, likely ok | 250 lines, 2 d |
 | 7 | `raider` many cheap ships, weak planets | high | medium | ok | 200 lines, 1.5 d |
 | 8 | `techrush` technology rush | medium-high | easy | ok | 140 lines, 1 d |
@@ -115,18 +115,23 @@ objectives; revisit if a slot frees); Construction/PDS fortress (the old home-si
   same-system defence but its Deep Space part is dead), (c) the PDS limit (6 in supply) and one-PDS-per-planet limit are enforced and visible to the filter.
 * Separable: one file; hop distances come from the existing `query/reach`; no core change.
 
-### 4. `banker` : trade-goods hoarder, Hacan-style banker
-* Playstyle: takes Trade, collects commodities, trades them to a pile of trade goods, keeps a large reserve and converts it only for high-value
-  buys (Leadership tokens, tech, a War Sun/dreadnought), never spending the reserve on a cheap build.
-* Goal value: `trade_goods * 0.5 + commodities * 0.3 + trade_goods_income_per_round + 0.5*planets_with_trade_value + 0.7*VP`; capped at 15 TG
-  so it does not hoard forever.
-* Kinds: Draft (Trade first, then Leadership/Diplomacy), Menu (Trade strategic action timing; component actions that move TG), Secondary (follow
-  Trade, always), Closing (pass when reserve is good).
-* Non-tree: production script: buy only bundles whose cost leaves the reserve above its floor; Leadership token purchase via `lead=plain` with
-  large `ln` (a TG sink that scores later). No rule-bot change.
-* Metric: `tg_peak`, `tg_end`, `reserve_rounds_above_8`, `spend_per_round`.
-* Strength: weak risk (the economy never converts into VP fast enough); the cap and the Leadership sink make it ok. Gap risk: low (TG, commodities
-  exist). Trade-agreement/promissory deals are out of scope (single-atom answers). Separable: one file.
+### 4. `explorer` : exploration and relic hunter (replaces `banker`, user 2026-11-12; position 6 in the order)
+* Playstyle: sends cheap ships and a few ground forces to explore every unexplored planet and frontier system in reach (planet traits give explore
+  cards, relic fragments, attachments), collects relic fragments to craft relics, and plays the attachment/relic lottery rather than fighting for
+  position. Picked over the other candidates because nothing else in the twelve touches the explore/relic layer at all (`state/explore.rs`,
+  `query/explore.rs`, `query/relic.rs`), so its games differ in cards, not just in ship mix.
+* Goal value: `explored planets*1.0 + relic fragments*1.5 (cultural/hazardous/industrial/unknown sets: bonus for matching sets) + relics held*3 +
+  attachments on own planets*0.7 + planets*0.5 + 0.7*VP`; `-` for ships lost.
+* Kinds: Activate (systems with unexplored planets, frontier tokens, or an own landing target: the main lever), Move (the explorer ships and one
+  infantry carrier), Draft (Exploration-friendly cards: Warfare/Politics/Imperial less, Construction/Technology), Research (propulsion: Gravity Drive,
+  Light-Wave Deflector, anything raising move/reach), Secondary (Technology/Construction), Menu (component actions: relic use, crafting).
+* Non-tree: production script cheap movers (cruisers, carriers with a few infantry); relic-use asks and fragment crafting are answered by the
+  rule bot unless the first measure shows they get skipped.
+* Metric: `explores` per game, `fragments_end`, `relics_crafted`, `attachments_placed`, `frontier_explored`.
+* Strength: weak-to-ok (some VP via relic effects like Shard of the Throne, Crown of Emphidia); decent only if the explore lottery gets played well.
+  Engine coverage risk: medium (explore decks, relic effect coverage, the TE-off card set; exploration events with hidden effects. Check which
+  relic effects are implemented in `rules/` before the first run and list the dead ones in the doc).
+* Separable: one file reading `query/explore.rs` and `query/relic.rs`; no core change.
 
 ### 6. `starve` : Leadership withholder
 * Playstyle: picks the Leadership strategy card but delays its strategic action until the opponents have passed, so the enemies' strategy
@@ -200,14 +205,14 @@ Compatibility (G = goes together, C = conflicts in one seat, same-kind levers co
 |---|---|---|
 | `doom` | `warsun`, `swarm` (as fleet-mass heads: pick by ship class), `landgrab` | `raider` (cheap vs heavy), `frontline_pds` |
 | `swarm` | `raider`, `landgrab`, `leech` | `doom`, `factory` bundle script |
-| `warsun` | `techrush`, `banker` (saves TG), `doom` | `raider`, `swarm` |
-| `frontline_pds` | `leech`, `banker`, `techrush`, `factory` | `raider`, `doom` |
-| `banker` | `warsun`, `frontline_pds`, `starve` | `factory` (spend vs hoard) |
-| `starve` | `leech`, `banker`, anything (acts on the Menu timing only) | none, but not with `techrush` for the Menu priority |
-| `raider` | `landgrab`, `swarm` | `frontline_pds`, `warsun` |
+| `warsun` | `techrush`, `doom` | `raider`, `swarm` |
+| `frontline_pds` | `leech`, `techrush`, `factory` | `raider`, `doom` |
+| `explorer` | `raider`, `swarm`, `leech`, `techrush` (propulsion) | `doom`, `frontline_pds` |
+| `starve` | `leech`, anything (acts on the Menu timing only) | none, but not with `techrush` for the Menu priority |
+| `raider` | `landgrab`, `swarm`, `explorer` | `frontline_pds`, `warsun` |
 | `techrush` | `warsun`, `frontline_pds`, `swarm` | none |
-| `leech` | `starve`, `frontline_pds`, `banker` | none |
-| `factory` | `swarm`, `raider`, `frontline_pds` | `banker` |
+| `leech` | `starve`, `frontline_pds`, `explorer` | none |
+| `factory` | `swarm`, `raider`, `frontline_pds` | none |
 
 Seat-level production scripts: only one script per seat; if two heads of a seat both carry one, the head chosen for the Draft of the round owns the
 production script for that round.
@@ -215,7 +220,7 @@ production script for that round.
 Default mixing shares for the diversity lane's training-game tables (shares of the non-net opponent seat-kinds; the three planned heads included in the
 weird share). Weird bots are a minority of the opponent seats, so the nets still see mostly normal play: of the opponent seats, 25 % weird (the three
 planned + these ten), 75 % normal. Within the weird share:
-land grab 12 %, Mecatol camper 10 %, home invasion 10 %, doom 10 %, swarm 9 %, warsun 6 %, frontline_pds 8 %, banker 5 %, starve 6 %, raider 7 %, techrush
+land grab 12 %, Mecatol camper 10 %, home invasion 10 %, doom 10 %, swarm 9 %, warsun 6 %, frontline_pds 8 %, explorer 5 %, starve 6 %, raider 7 %, techrush
 6 %, leech 6 %, factory 5 %. Heads that fail the decency check (below 15 % win share or errors) drop out and their share goes to the others. `gp`
 0.5 by default (the user's number); a second tier gp 1.0 for the strongest-different heads, in a 1:3 ratio to gp 0.5.
 
@@ -226,8 +231,8 @@ land grab 12 %, Mecatol camper 10 %, home invasion 10 %, doom 10 %, swarm 9 %, w
 3. `techrush` (1 d): a Research-only lever, validates that Research bias works.
 4. `leech` (1 d): Secondary/Draft only, no tactical code.
 5. `frontline_pds` (1 d): first Construct lever.
-6. `banker` (1 d): first production script (floor of reserve): the pattern for `warsun` and `factory`.
-7. `warsun` (1.5 d): needs the tech-path helper plus production script.
+6. `explorer` (1.5 d): the explore/relic layer; first head whose levers are Activate/Move to unexplored systems.
+7. `warsun` (1.5 d): needs the tech-path helper plus the first "save for a big unit" production script (swarm, in 2, brings the bundle-script pattern).
 8. `raider` (1.5 d): needs the target-weakness helper from `reach`.
 9. `factory` (1.5 d): the production-script heavy one; reuses 6 and 8 helpers.
 10. `starve` (2 d): last because it needs the pass-order query and the Menu timing test; its risk is the highest.
