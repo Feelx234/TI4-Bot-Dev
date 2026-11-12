@@ -110,3 +110,40 @@ Diag (1-ply from round 3, 24 games, 2,663 decisions): picks agree with the rule 
 * The 1-ply greedy bot loses to the rule bot at every start round (earlier start = worse), whatever the criterion. Hypotheses (untested): the one-round horizon undervalues investments; single-playout labels trained on rule-bot play only; counterfactual afterstates are off the training distribution.
 * Stage 2 (greedy net as leaf of the round-deep search) is far better than 1-ply but below scratch-v3 and net-d1 at 64/16 (not significant against net-d1). No 960-game bench was run: no candidate is competitive. Stage 2 from round 2 (`l2-240`): 47.5 % (41.3-53.8), 8.42 VP, 7.5 s per game; against scratch-v3 on the same seeds -22.9 points, VP -0.83, P(improve) 36.7 %: starting earlier is worse here too.
 * Next steps: forkeval-style counterfactual labels (K forks of all afterstates of one decision), a second data round from the greedy/stage 2 bot's own games, the hybrid with the win net (hook only), `combat=markov`.
+
+## 6. Hybrid, criteria, g1b, dual and triple heads (all 240 seeds, 64/16, from round 3 unless noted; reference scratch-v3 70.4 %, net-d1 67.1 % on the same seeds)
+
+Paired difference of win share against scratch-v3 (points +- SE), VP difference, P(improve); against net-d1 in the last but one column.
+
+| row | win | vs scratch-v3 | VP | P(imp) | vs net-d1 | s/game |
+|---|---:|---:|---:|---:|---:|---:|
+| stage 2 pure, crit=mean (g1) | 58.8 | -11.7 +- 4.4 | -0.35 | 43.8 | -8.3 | 8.3 |
+| stage 2 pure from round 2 | 47.5 | -22.9 +- 4.0 | -0.82 | 36.7 | -19.6 | 7.5 |
+| stage 2 pure, crit=max | 58.3 | -12.1 +- 4.1 | -0.28 | 44.6 | -8.8 | 9.2 |
+| stage 2 pure, crit=totmax (endbonus 2 / 0) | 54.6 / 54.2 | -15.8 / -16.2 +- 4.2 | -0.40 | 42.5 | -12.5 | 9.4 |
+| hybrid max, winw 0.25 | 65.0 | -5.4 +- 4.1 | -0.25 | 47.7 | -2.1 | 8.8 |
+| hybrid max, winw 0.5 | 67.1 | -3.3 +- 4.1 | -0.14 | 47.9 | 0.0 | 5.6 |
+| hybrid max, winw 0.75 | 70.0 | -0.4 +- 4.2 | 0.00 | 50.0 | +2.9 | 5.5 |
+| g1b (8 epochs) pure, crit=max | 55.8 | -14.6 +- 4.2 | -0.42 | 42.3 | -11.2 | 9.7 |
+| g1b hybrid winw 0.75 | 66.7 | -3.8 +- 4.1 | -0.21 | 47.7 | -0.4 | 13.2 |
+| jb2 (dual head net) pure | 60.8 | -9.6 +- 4.2 | -0.36 | 45.4 | -6.2 | 6.6 |
+| jb2 hybrid 0.75 (win term = scratch-v3's head) | 67.9 | -2.5 +- 4.3 | -0.10 | 49.0 | +0.8 | 6.7 |
+| jc (triple net) pure, 1 round | 56.2 | -14.2 +- 4.3 | -0.34 | 42.9 | -10.8 | 6.7 |
+| jc pure, 2-round horizon (`hrounds=2`) | 60.0 | -10.4 +- 4.3 | -0.27 | 45.4 | -7.1 | 6.6 |
+| jc hybrid 0.75, 2-round horizon | 69.2 | -1.2 +- 4.2 | -0.02 | 50.4 | +2.1 | 6.9 |
+| 1-ply crit=max / totmax from round 3 | 19.2 / 20.0 | about -51 | -2.3 / -2.0 | 18.5 / 19.8 | -48 | 1.4 |
+
+* Criteria: mean, max and totmax are equal within noise at 1-ply and as the stage 2 leaf (totmax a little lower); `endbonus` does not matter (54.6 vs 54.2). Sum and soft were implemented, not run.
+* Hybrid scaling: `winw*(p_win - 1/4)/wscale + (1-winw)*score/gscale`, wscale 0.26 (measured RMS of the centred win term), gscale per criterion (mean 0.61, max 0.79, totmax 2.75, soft 0.11, sum 1.8), all measured on about 100,000 leaf evaluations. The win term is scratch-v3's value head from the same forward pass as the priors.
+* Win rate rises smoothly with winw and reaches scratch-v3's level only at 0.75; the greedy term adds nothing measurable on top of the win head. No 960-game bench: no row beats scratch-v3 on the point estimate.
+* g1b (8 epochs instead of 2): held log loss 0.8386 vs 0.8400, flat (the continuation's epochs 0.9985, 0.927, 0.914, 0.868, 0.843, 0.839; each continuation restarts the learning-rate cycle); bench rows worse than g1. Longer training does not help.
+* Dual and triple heads: held gain log loss jb2 0.883, jc 0.884 (next-round head 1.235), g1 0.840. The win head of the joint nets stayed damaged: win CE 1.40 (jb2), 1.23 (jc) vs 1.054 for scratch-v3 on the same held games, and 1.145 vs 0.977 even on train shards (under-trained, not memorising; per-game weighting did not fix it). The retrain jb3 (win weight 5, lr 2e-4, aux data every step) reached win CE 1.19 and gain 0.967, so it was dropped and not benched. The hybrid rows above therefore use scratch-v3's own value head for the win term (`jointwin=0`) and the joint net only for its gain heads; `jointwin=1` was not benched. Aux mixing of the search value data is simple (alternating batches, gain loss masked) and works.
+* Two-round gain (`hrounds=2`, head 1 + head 2): pure 60.0 % vs 56.2 % at one round for the same net, +3.8 points, inside the noise, still below scratch-v3.
+
+## 7. Verdict
+
+No greedy variant beats scratch-v3 on the point estimate. The best rows are hybrids with a high win weight (hybrid max 0.75: -0.4 +- 4.2; jc hybrid 0.75 with the 2-round horizon: -1.2 +- 4.2; jb2 hybrid 0.75: -2.5 +- 4.3), within noise of scratch-v3 and at or slightly above net-d1 (+2.9, +2.1, +0.8; P(improve) 50 to 54 %). The 1-ply bot is far below even the rule bot. Recommendation: adopt nothing from this lane. The end-of-round gain net is well calibrated (held log loss 0.84 vs 1.17 for the class prior, accuracy 64 %) but adds nothing to the game-end value in the search and loses when used alone. Not tried: counterfactual (forkeval-style) option labels, a second data round on the bot's own games, a joint net with a properly trained win head (lower learning rate, longer, search value data as the main stream), `combat=markov`, the sum and soft criteria.
+
+## 8. Support for the Throne (summary)
+
+The rule bots exchange the note often when trades are allowed (about a third of seat-rounds affected, section 2). `no_support_trade` (rule-bot tuning, off in every version; flag `--no-support-trade`) removes it, and the labels subtract it anyway. The benches here ran with trades allowed so they compare with the earlier rows; `support_vp` is recorded per game in the new rows (stage 2 against 1-ply: VP difference without Support points +1.24 +- 0.16).
