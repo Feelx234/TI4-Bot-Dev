@@ -14,7 +14,7 @@ sec = sum(r.get("seconds", 0) for r in rows) / max(1, n)
 print(f"games {n}  errors {err}  win share {100*win:.1f} %  VP {vp:.2f} (rule seats {rvp:.2f})  s/game {sec:.1f}")
 g = collections.Counter()
 for r in rows:
-    for rep in ((r.get("goal") or [])[r["place"]:r["place"] + 1] or [[]])[0]:
+    for rep in (r.get("goal") or [[]] * 4)[r["place"]]:
         for k in ("covered", "goal_decisions", "differs_from_rule", "ties", "fails"):
             g[k] += rep[k]
         g["secs"] += rep["secs"]
