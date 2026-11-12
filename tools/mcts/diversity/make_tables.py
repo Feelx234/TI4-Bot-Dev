@@ -90,7 +90,7 @@ def seat(r, kind):
         # a goal head over ANY base (user 2026-11-12): base drawn rule 25 % / net cell (cheap budgets mostly) 50 % / greedy 15 % / net again 10 %;
         # a second head is stacked in 8 %. GOALS entries: {"name","key" ("goal=land_grab,gp=0.5"), "weight", "cost" (extra), "rule_spec" (the spec form of a goal over the rule bot)}.
         g = r.choices(GOALS, [x["weight"] for x in GOALS])[0]
-        gf = r.choice([2, 3])
+        gf = r.choice([2, 3]); gu = r.choice([5, 6, 7])  # goal window: from round gf until round gu or until a seat holds 8 VP (ghand=8), then the normal playout
         u = r.random()
         if u < 0.25:
             base, bcell, bcost = g.get("rule_spec", "mcts:rule=all"), "rule", 0.0
@@ -102,8 +102,8 @@ def seat(r, kind):
         if r.random() < 0.08 and len(GOALS) > 1:
             g2 = r.choice([x for x in GOALS if x is not g])
             stacked = "," + g2["key"].replace("goal=", "goal2=", 1)  # stacked head key as announced by the framework
-        spec = f"{base},{g['key']},gfrom={gf}{stacked}"
-        return spec, "goal:%s:%s:gfrom%d" % (g["name"], bcell, gf), g["cost"] + bcost, ""
+        spec = f"{base},{g['key']},gfrom={gf},guntil={gu},ghand=8{stacked}"
+        return spec, "goal:%s:%s:gfrom%d:guntil%d" % (g["name"], bcell, gf, gu), g["cost"] + bcost, ""
     cell = pick(r, W_SOLO if kind == "net" else W_MULTI)
     return net_spec(*cell), "%s:%s" % cell, COST[cell[1]], ""
 
