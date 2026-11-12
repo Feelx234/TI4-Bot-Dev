@@ -6,7 +6,7 @@ import json, os, sys
 sys.path.insert(0, "/root/deploytmp/distill")
 import analyze_big as B  # noqa: E402
 
-DIRS = ["/root/deploytmp/greedy1/results", "/root/deploytmp/features-v3/results", "/root/deploytmp/distill/results", "/root/deploytmp/mcts-scaling/results"]
+DIRS = ["/root/deploytmp/greedy1/results", "/root/deploytmp/te-redo/results", "/root/deploytmp/features-v3/results", "/root/deploytmp/distill/results", "/root/deploytmp/mcts-scaling/results"]
 
 
 def path(row):

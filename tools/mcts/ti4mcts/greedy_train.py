@@ -116,6 +116,7 @@ def main(argv=None):
     ap.add_argument("--max-shards", type=int, default=None)
     ap.add_argument("--max-minutes", type=float, default=None)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--head-only", action="store_true", help="train only the gain head (g1, g2); the trunk stays as initialised")
     a = ap.parse_args(argv)
     torch.set_num_threads(a.threads)
     torch.manual_seed(a.seed)
@@ -135,7 +136,8 @@ def main(argv=None):
         print("init from", a.init, "missing:", missing.missing_keys)
     else:
         net = Net(schema, Config(d=a.d, heads=3, ff=2 * a.d, pool="mean", gain=True))
-    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
+    params = [p for n, p in net.named_parameters() if n.startswith(("g1.", "g2."))] if a.head_only else list(net.parameters())
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=1e-4)
     per = 13000
     steps_total = max(1, a.epochs * len(train_paths) * (per // a.batch))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=steps_total + 100, pct_start=0.03)
