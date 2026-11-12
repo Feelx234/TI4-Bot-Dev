@@ -242,6 +242,13 @@ The cheapest heads come last, so decency checks of the early ones may fail more 
 work goes on with the next. Defaults for every check: `--no-support-trade`, goal seat `lead=product`, rule opponents `--rule-leadership-multi`, `gfrom=2|3`
 (the head starts at that round; counters reported from it on), ONE worker/thread, `CARGO_INCREMENTAL=0`.
 
+ACTIVE WINDOW (user 2026-11-12, framework keys of agent A): a head acts from round `gfrom` (2 or 3) until `guntil` (default 6, drawn from 5|6|7)
+and stops when any seat has `ghand` VP (default 8); outside the window the seat plays its normal search. Every head must end cleanly at the
+hand-back: no half-finished plan (a doom stack, a PDS build or a war sun save simply stops being prioritised and the normal search takes the units and
+resources as they are; `starve` releases the Leadership card at once, i.e. plays it at the first ask after the hand-back; `explorer` stops sending
+explorers). Counters are reported from `gfrom` to the hand-back round (and the value at the hand-back round is logged). All seat-spec strings in
+integration notes carry `gfrom`, `guntil`, `ghand`, e.g. `goal=doom,gp=0.5,gfrom=2,guntil=6,ghand=8,lead=product`.
+
 Each head ends with its decency check (240 paired seeds, 1,000,000-1,000,239; goal seat vs 3 rule bots v7; TI4_MCTS_CARD_SET=te; `--no-support-trade`;
 gp 0.5 on the search base (scratch-v3 or te-s3 64/16) and on the rule base), the row going into the table below, one commit per head. Total effort
 about 12 working days at the estimates; at the 6-hour cap of phase 2 realistically 4 to 6 heads (the compute budget of 2 workers, 240 seeds x 2 bases per head,
