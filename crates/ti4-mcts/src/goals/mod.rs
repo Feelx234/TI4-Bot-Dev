@@ -15,7 +15,18 @@
 //! `gw > 0` instead (or also) adds the goal as a bonus to the seat's own value component in the search ([`GoalEvaluator`]): the mixed
 //! value of the plan, search base only.
 
+pub mod common;
 pub mod land_grab;
+pub mod starve;
+pub mod doom;
+pub mod explorer;
+pub mod factory;
+pub mod frontline_pds;
+pub mod leech;
+pub mod raider;
+pub mod swarm;
+pub mod techrush;
+pub mod warsun;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -68,12 +79,22 @@ pub trait GoalHead: Send + Sync {
 pub fn head(name: &str) -> Option<Arc<dyn GoalHead>> {
     match name {
         "land_grab" => Some(Arc::new(land_grab::LandGrab)),
+        "starve" => Some(Arc::new(starve::Starve)),
+        "doom" => Some(Arc::new(doom::Doom)),
+        "explorer" => Some(Arc::new(explorer::Explorer)),
+        "factory" => Some(Arc::new(factory::Factory)),
+        "frontline_pds" => Some(Arc::new(frontline_pds::FrontlinePds)),
+        "leech" => Some(Arc::new(leech::Leech)),
+        "raider" => Some(Arc::new(raider::Raider)),
+        "swarm" => Some(Arc::new(swarm::Swarm)),
+        "techrush" => Some(Arc::new(techrush::TechRush)),
+        "warsun" => Some(Arc::new(warsun::WarSun)),
         _ => None,
     }
 }
 
 /// The registered names.
-pub const NAMES: &[&str] = &["land_grab"];
+pub const NAMES: &[&str] = &["land_grab", "starve", "doom", "explorer", "factory", "frontline_pds", "leech", "raider", "swarm", "techrush", "warsun"];
 
 /// A seat's goal settings.
 #[derive(Clone)]

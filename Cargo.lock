@@ -4307,8 +4307,10 @@ dependencies = [
  "ti4-engine-search",
  "ti4-mcts-features",
  "ti4-mcts-net",
+ "ti4-model",
  "ti4-perf-alloc",
  "ti4-rule-bot",
+ "ti4-rule-bot-typed",
 ]
 
 [[package]]
