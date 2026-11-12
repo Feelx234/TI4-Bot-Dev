@@ -52,3 +52,5 @@ Bench (`tools/mcts/diversity/bench.sh`): 960 seeds 1,000,000.., Support ON-refus
 4. the new net joins the teachers of the next queue (`DIV_TEACHERS`); goal heads join through `loop/goals.json` (the `GOALS` format of `make_tables.py`: `goal=<head>` over any base, `gfrom=2|3`, `guntil=5|6|7`, `ghand=8`) as they land; goal seats write no shard records.
 
 Learning curve (filled by the loop; commit after every checkpoint): see `docs/mcts_data/diversity_curve.json` (copy of `loop/state.json` `curve`).
+
+Goal seats: branch core-mcts-goalbots-1 merged (commit b212f556f line); grammar `goal(HEAD,gp=..,gfrom=2|3,guntil=5|6|7,ghand=8):INNER`. Test (2 games, land_grab over rule and over te-s3 16/4 with lead=product): 0 errors, `goal` reports in the result line (covered / differs_from_rule / handback_round), the net seat recorded 65 records. `loop/goals.json` lists land_grab from queue 1 on; more heads are added there as they land.
