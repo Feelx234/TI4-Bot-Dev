@@ -602,8 +602,8 @@ impl SeatAgent for ProdAgent {
 
 impl Drop for ProdAgent {
     fn drop(&mut self) {
-        if let Some(ch) = &self.chooser {
-            let st = &ch.stats;
+        {
+            let st = self.chooser.as_ref().map(|c| c.stats.clone()).unwrap_or_default();
             self.emit(&json!({"kind": "end", "game": self.game, "seat": self.seat, "tg_last": self.last_tg, "prod_windows": st.prod_windows, "prod_deviated": st.prod_deviated,
                 "prod_options": st.prod_options, "lead_points": st.lead_points, "lead_deviated": st.lead_deviated, "lead_options": st.lead_options}));
         }

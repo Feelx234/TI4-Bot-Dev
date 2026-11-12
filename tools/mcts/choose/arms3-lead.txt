@@ -1,0 +1,19 @@
+[lead] train windows 63 (32 games, 345 options); held budget-study: 21
+  train label spread: mean option-VP std inside a window 0.48; mean options 5.5
+  CV T=0.25:  n=63 rho +0.11 [-0.03,+0.24] top1 0.30 (rule 0.17, chance 0.29) regret 0.59 gain +0.149 [-0.026,+0.331] P(imp) 0.56 dev 0.86 | fold sizes [14, 14, 12, 12, 11]
+  CV T=0.5:  n=63 rho +0.14 [+0.01,+0.26] top1 0.30 (rule 0.17, chance 0.29) regret 0.56 gain +0.179 [+0.010,+0.353] P(imp) 0.62 dev 0.81 | fold sizes [14, 14, 12, 12, 11]
+  CV T=1.0:  n=63 rho +0.07 [-0.07,+0.20] top1 0.27 (rule 0.17, chance 0.29) regret 0.70 gain +0.044 [-0.141,+0.222] P(imp) 0.54 dev 0.92 | fold sizes [14, 14, 12, 12, 11]
+  chosen T=0.5 (best out-of-fold Spearman)
+== held budget-study (21 windows)
+  rule (reference)             n=21 rho +0.03 [-0.16,+0.21] top1 0.52 (rule 0.52, chance 0.54) regret 0.11 gain +0.000 [+0.000,+0.000] P(imp) 0.50 dev 0.00
+  off-the-shelf head p         n=21 rho +0.22 [+0.05,+0.40] top1 0.52 (rule 0.52, chance 0.54) regret 0.13 gain -0.018 [-0.107,+0.065] P(imp) 0.52 dev 0.81
+  A ft3 p                      n=21 rho +0.16 [-0.02,+0.34] top1 0.48 (rule 0.52, chance 0.54) regret 0.15 gain -0.042 [-0.137,+0.048] P(imp) 0.48 dev 0.81
+  A ft3 vp                     n=21 rho +0.16 [-0.02,+0.35] top1 0.52 (rule 0.52, chance 0.54) regret 0.13 gain -0.018 [-0.107,+0.065] P(imp) 0.50 dev 0.81
+  B scorer                     n=21 rho -0.09 [-0.29,+0.12] top1 0.52 (rule 0.52, chance 0.54) regret 0.34 gain -0.232 [-0.488,-0.012] P(imp) 0.45 dev 0.86
+  A(ft3) + B                   n=21 rho -0.07 [-0.25,+0.13] top1 0.52 (rule 0.52, chance 0.54) regret 0.34 gain -0.226 [-0.482,-0.018] P(imp) 0.45 dev 0.86
+  forked playout (rule bots)   n=21 rho +0.11 [-0.13,+0.35] top1 0.57 (rule 0.52, chance 0.54) regret 0.14 gain -0.024 [-0.107,+0.054] P(imp) 0.52 dev 0.62
+== learning curve (arm B, T fixed): held gain vs number of training windows
+     6 windows: n=21 rho -0.04 [-0.23,+0.17] top1 0.57 (rule 0.52, chance 0.54) regret 0.16 gain -0.048 [-0.179,+0.071] P(imp) 0.50 dev 0.71
+    15 windows: n=21 rho +0.05 [-0.13,+0.22] top1 0.52 (rule 0.52, chance 0.54) regret 0.27 gain -0.155 [-0.399,+0.030] P(imp) 0.50 dev 0.95
+    31 windows: n=21 rho -0.14 [-0.33,+0.05] top1 0.48 (rule 0.52, chance 0.54) regret 0.36 gain -0.244 [-0.536,-0.006] P(imp) 0.45 dev 0.86
+    63 windows: n=21 rho -0.15 [-0.32,+0.02] top1 0.38 (rule 0.52, chance 0.54) regret 0.36 gain -0.244 [-0.488,-0.042] P(imp) 0.41 dev 0.91

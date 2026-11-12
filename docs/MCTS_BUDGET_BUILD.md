@@ -1,0 +1,170 @@
+# MCTS budget build, stage 1: ProdBudget and LeadPay as afterstate decisions
+
+Branch `core-mcts-budget-build-1` (from `core-mcts-budget-1`, merged with `core-mcts-features-v3`). Written 2026-11-12 (Berlin). No heavy gate, no push, no deploy.
+Decision of the user (2026-11-12): a staged build of the plan + packer idea, production first; later (same day) the Leadership buy is built the same way in the same stage.
+
+## 1. Design
+
+**Where the decision lives.** The net seat is wrapped by `ti4_mcts::prodplan::ProdAgent` (already there for the stage-0 knobs). Two new
+decisions are made INSIDE that wrapper, at the question, and played through the answer layer; the search tree itself is not changed (no new
+`TreeKind`, no policy head, no feature version 4):
+
+* `ProdBudget` (seat flag `prod=budget`, default off): at the first question of a production window the options are the DISTINCT bundles that
+  the budgets b = 0, 1, ..., 20 and "unlimited" give under the rule bot's own optimiser (`budget::bundle_for_budget`; about 8 per window; the rule
+  bundle is always one of them, `save` = b0 is one). Every option is played on a fork up to the first question after the window (the rule bot
+  answers payments and placements: `choose::prod_afterstate`), the afterstate is scored, the best option wins only when its score exceeds the
+  rule bundle's score by more than `pmargin`; otherwise the rule bot answers as before (no script, so the play with the flag on and no
+  deviation is the unchanged play).
+* `LeadPay` (seat flag `lead=pay`, default off): at each Leadership purchase point of the seat (the yes/no of a secondary, or the purchase
+  question of the primary) the options are 0..min(max,7) tokens (influence 0, 3, ..., 21) and "all" when more than 7 could be bought; the rule
+  bot's own answer in tokens (0 or 1: its answer is one atom, see the study) is always an option. Each option is applied on a fork (answers: "yes"
+  then the purchase set for n tokens, lead atom = the rule bot's own first atom, canonical fill; `choose::lead_decision`), the rule bot allocates
+  the bought tokens (the `gain_command_token` questions), and the position after that is scored. Deviation only above `lmargin`.
+  The allocation of the bought tokens stays with the rule bot in this stage; the production log records the pools before and after.
+
+**Score.** `score = win probability of the seat + vp_w * expected VP / 10 + w . (f - f_rule)` from the value heads of a net (`pnet=`/`lnet=`
+default: the seat's own net; so the choosing net can be a fine-tuned copy while the search keeps scratch-v3). `w` (`prodw=`, `leadw=`: a JSON
+list) is a linear option-feature term, empty by default.
+
+**Option features (the kind's own).** Computed from the option only (`choose::prod_features`, 16 columns): money spent, units, ground
+forces, fighters, mid ships, capital ships, capital money, hit points and expected hits (crude per-unit table), the same relative to the
+rule bundle (spent, units, ground, ships, capital, hit points), the lowest budget level that gives the bundle. Leadership
+(`choose::lead_features`, 12 columns): tokens bought, influence spent, trade goods after, tactic/fleet/strategy tokens after and their
+deltas, ready influence and resources after, the maximum buyable. These columns are written with every dumped option (`chooseoracle`) and are
+used by the optional linear term only. The value net sees the afterstate through the ordinary feature version 3 (units on the board, seat
+trade goods, tokens, round, objectives): **nothing new beyond v3 is needed for the afterstate evaluation; the option columns above are the
+only new columns, and feature version 4 is not needed.** Not yet features: passes with 0 tactic tokens so far, Diplomacy availability and the
+money needed for planned production (the plan-state proxies of the study); they enter with the plan state of stage 3.
+
+**Second evaluation mode (the gate fallback).** `po=K` (and `phor=R`): every option is scored by K forked playouts (the rule bot at every
+seat, chance re-seeded by salt) to the end of R rounds, the net scoring the position reached (the value head is used only at the end of a
+playout, positions it has seen all the time). It does not rely on a head that has never seen the afterstates of different purchases.
+
+## 2. Plan state for stages 2 and 3 (design only)
+
+The plan state (not built; stage 3) is the remaining money LEVELS per purpose (production, research, Leadership, reserve) as a small vector, not
+planets: `{prod: r_p, research: r_r, lead: i_l, keep: bool}`. A deterministic packer maps the levels onto the CURRENT ready planets at every spend question
+(the study measured 0.00 VP loss against the best pure assignment), so a lost or exhausted planet needs no repair. Re-plan triggers, each a
+decision with "keep" as option 0 (the plan clamped to what is available): round start, a window spent, a planet lost or gained, planets readied
+(Diplomacy, Bio-Stims, status phase, cards, expeditions), trade goods changed; 2.4 decisions per seat-round with the first three, 3.9 with all.
+Stage 2 (research level, Leadership steps of 3 as a plan level) reuses exactly this layer: LeadPay below is the one-shot form of the
+Leadership level; the production budget below is the one-shot form of the production level. What stage 2 needs that exists now:
+`choose::lead_decision` (the answer for n tokens), `choose::prod_afterstate`, the option-feature functions, `chooseoracle` (afterstate
+dump with option columns and optional forked-playout values), `labels.py` (windows and labels), the gate scripts. What it does not have: a
+scorer that works (section 5), and the money-need state columns (planned windows left, money needed for the next window, shortfall).
+
+## 3. Data
+
+* Production training windows: the 296 stage-0 windows of `/root/deploytmp/mcts-data/production/oracle/train` (149 games with exploration tags,
+  net-d1 64/16 continuation, K=8; the games are replayed with `--prod-explore 0.3 --prod-k 8` and re-encoded at feature version 3 by
+  `chooseoracle`) + 62 new windows (all-rule games, seeds 3,500,000+, the budget oracle's 22 budgets collapsed to 7.9 distinct bundles, K=8
+  rule-bot continuations: 0.8 s a playout instead of 5 s; `/root/deploytmp/budget-build/genr-out`). Total 359 windows (181 games), 2,794 options.
+* Leadership training windows: 63 new windows of the same kind (0..7 tokens, 5.5 options per window, K=8). Held: the 21 oracle windows of the budget
+  study.
+* Held (never trained on, labelled with the net-d1 64/16 continuation, K=8 or 16): 48 stage-0 evaluation windows (K=16), 24 budget-study production
+  windows, 21 Leadership windows. The three sets are in `dump2`/`dump3` (`chooseoracle`, v3 afterstates, scratch-v3 scores).
+* The requested 1,500 windows per kind were NOT reached: one K=8 window costs 45 s (idle) to 75 s (this box under load 8-16) of a core, so 125
+  new windows took 1.5 h on 2 workers. Effective numbers: 359 + 63 windows, 2.8k + 0.35k options. Label noise: the standard deviation of the
+  options' mean VP inside a window is 0.47 VP (K=8: SE of one option's mean is about 0.6), so most of the spread between options is noise;
+  the pairwise labels are noisy and a window's best option in sample is mostly selection (stage 0: in-sample best minus rule +0.27, cross-fit -0.12).
+  The `no_support_trade` knob of `core-mcts-greedy-1` was not taken (it needs the rule-bot tuning change and a 5,000-line merge); the held
+  windows and the reference bench do not use it either.
+
+## 4. Training
+
+`tools/mcts/choose/finetune.py` (arm A): value BCE of the seat's win probability against the option's mean win share, VP head MSE (0.1), pairwise
+ranking over the options of a window (weight 0.5, label = higher mean VP, pairs below 0.1 VP dropped, weight min(1, |dVP|/0.5)), per-game weight
+min(1, 10/options of the game), plus the ordinary self-play value loss on anchor batches (12 generation-a shards) so that the win head stays.
+Trainable: value heads, readout norm, the joint block and the input projections (policy heads frozen; the heads-only run did not learn the
+ranking: the ranking loss stayed at ln 2). lr 5e-4, 6 epochs. The fine-tuned copy `ft3` is used only for the chooser (`pnet=`/`lnet=`); the
+search net stays scratch-v3. Held win CE of ft3 on the usual held set (7,059 records): vs outcome 1.0805 -> 1.0845, vs TD 1.110 -> 1.133 (the
+usual 1.05-1.08 band is the outcome CE: unchanged within 0.004).
+`tools/mcts/choose/scorer.py` (arm B, standalone head, NOT the two new policy-head tree kinds: that needs a v3 trunk change in Rust and
+the shard writer; a head on the frozen trunk was a day less): input [pooled state h of the window start, h(afterstate) - h(start), option columns]
+-> MLP(48) -> score; listwise loss against softmax(centered mean VP / T) (T chosen by 5-fold CV over the training windows, never on held) + auxiliary
+regression of the centered VP, weight decay, dropout, early stopping on inner validation games. Weights: `/root/deploytmp/budget-build/ft3/weights.t4w`.
+
+## 5. The gate on held windows (before any whole-game bench)
+
+`python3 tools/mcts/choose/arms.py prod|lead --ft ft3=...` (numbers in `/root/deploytmp/budget-build/arms3-*.txt`, earlier fits in this section's text).
+Gain = held VP of the pick minus the rule option on all salts; the scores never see the playouts, so no winner's curse. The rule option alone
+has Spearman +0.17 on the 48 stage-0 windows (it is the best option more often than the others), so +0.17 is the floor, not a skill.
+
+| held set | arm | Spearman [95 % boot] | top-1 vs oracle (rule / chance) | regret | paired gain VP [95 % boot] | P(improve) |
+|---|---|---|---|---|---|---|
+| prod, 48 stage-0 | off-the-shelf scratch-v3 p | +0.03 [-0.06,+0.13] | 0.23 (0.42 / 0.27) | 0.44 | -0.17 [-0.31,-0.04] | 0.39 |
+| | A fine-tuned head (ft2 / ft3) p | +0.19 / +0.11 | 0.35 / 0.33 | 0.35 / 0.33 | -0.09 [-0.23,+0.03] / -0.06 [-0.17,+0.05] | 0.50 / 0.47 |
+| | B option scorer | +0.14 / +0.17 [+0.05,+0.27] | 0.31 / 0.33 | 0.40 / 0.29 | -0.13 / -0.03 [-0.13,+0.07] | 0.47 / 0.49 |
+| | A + B | +0.18 / +0.17 | 0.33 / 0.35 | 0.33 / 0.27 | -0.06 / 0.00 [-0.10,+0.09] | 0.50 |
+| | forked playouts (K=6, 2 rounds) | +0.14 [+0.02,+0.27] | 0.35 | 0.33 | -0.06 [-0.17,+0.05] | 0.43 |
+| prod, 24 budget-study | off-the-shelf p | +0.07 | 0.54 (0.54) | 0.57 | -0.01 [-0.13,+0.13] | 0.48 |
+| | A ft3 p | +0.07 | 0.54 | 0.53 | +0.04 [-0.09,+0.18] | 0.46 |
+| | B scorer | +0.07 | 0.62 | 0.39 | +0.18 [-0.01,+0.47] | 0.54 |
+| | A + B | +0.04 | 0.50 | 0.45 | +0.12 [-0.11,+0.42] | 0.44 |
+| | forked playouts | +0.04 | 0.46 | 0.41 | +0.16 [-0.06,+0.43] | 0.52 |
+| lead, 21 budget-study | off-the-shelf p | +0.22 [+0.05,+0.40] | 0.52 (0.52 / 0.54) | 0.13 | -0.02 [-0.11,+0.07] | 0.52 |
+| | A ft2 / ft3 p | +0.19 / +0.16 | 0.67 / 0.48 | 0.07 / 0.15 | +0.05 [-0.03,+0.13] / -0.04 [-0.14,+0.05] | 0.59 / 0.48 |
+| | B scorer | -0.06 / -0.09 | 0.52 | 0.24 / 0.34 | -0.13 / -0.23 [-0.49,-0.01] | 0.45 |
+| | forked playouts | +0.11 | 0.57 | 0.14 | -0.02 [-0.11,+0.05] | 0.52 |
+
+Cross-fit on the training windows (5 folds by game; prod 359 windows, 70-73 per fold; lead 63 windows, 11-14 per fold): arm B out-of-fold
+Spearman prod +0.04 to +0.10 (T 0.25-1), gain -0.06 [-0.13,+0.01]; lead +0.14 [+0.01,+0.26], gain +0.18 [+0.01,+0.35] at T 0.5 (but the held
+lead gain of B is negative: the two disagree, so the cross-fit number is not trusted). Learning curve of arm B on the 72 held production windows:
+35 / 89 / 179 / 359 training windows -> held gain -0.21 / -0.04 / -0.09 / +0.10 VP (Spearman +0.01 / +0.06 / +0.09 / +0.14): rising, all inside
+the noise; lead 6 / 15 / 31 / 63 windows -> -0.05 / -0.16 / -0.24 / -0.24 (no learning). Margin sweep (arm A, held): production +0.027 at margin
+0.005, +0.022 at 0.01, +0.015 at 0.02, then negative; Leadership +0.03 / +0.02 at 0.005 / 0.01.
+
+**Gate verdict.** Production: no arm has a Spearman clearly above the rule baseline (target 0.2) and no gain whose interval is above 0: the gate
+is NOT passed; per the user's rule the 960-game bench was not run. The second evaluation mode (forked playouts) does not pass either and costs
+0.94 s per option (K=6, 2 rounds, rule bots) = about 8 s per window, 30 s per game: not usable as an evaluation. Leadership: the off-the-shelf head
+already has Spearman +0.22, the fine-tune does not move it reproducibly (gain +0.05 or -0.04 depending on the fit): not passed either. Windows
+needed to see a mean paired gain of 0.2 VP with 80 % power: the per-window SD of the gain is about 0.7 VP (production) so (2.8 x 0.7 / 0.2)^2 =
+about **95 held production windows** at K=16 labels (72 here: 0.2 VP is just not detectable); Leadership SD 0.17: 5 windows, but the effects
+are smaller than 0.05.
+
+## 6. Whole-game benches (240 seeds 1,000,000-1,000,239, net seat scratch-v3 64/16 against three rule bots v7, same seeds as the reference)
+
+`tools/mcts/choose/bench_cmp.py`; rows in `/root/deploytmp/budget-build/results`. The reference row (scratch-v3, 70.4 %, 9.24 VP at 240 seeds;
+71.8 % and 9.30 at 960) is reproduced game by game by the log-only run (`base240`: identical results, d 0.0). Win share with Wilson interval, paired
+share difference and paired VP difference with SE, P(improve) with bootstrap interval (computed by `analyze_big.compare`):
+
+| row | win share | paired d share | paired dVP | P(improve) | s/game |
+|---|---|---|---|---|---|
+| reference + log only | 70.4 % [64.4, 75.8] | 0 | 0 | | 5.9 |
+| `prod=budget`, ft3 head, margin 0.01 | 67.5 % [61.3, 73.1] | -2.9 +- 2.8 | -0.07 +- 0.08 | 48.3 [45.0, 51.7] | 5.5 |
+| `lead=pay`, ft3 head, margin 0.01 | 72.0 % [66.0, 77.3] | +1.7 +- 3.2 | +0.05 +- 0.09 | 50.8 [47.5, 54.6] | 5.4 |
+| both, ft3 | 74.9 % [69.0, 80.0] | +4.6 +- 3.4 | +0.16 +- 0.10 | 52.7 [49.0, 56.5] | 5.4 |
+| both, off-the-shelf head, margin 0 | 74.9 % [69.0, 80.0] | +4.6 +- 3.7 | +0.10 +- 0.11 | 52.1 [48.1, 56.1] | 5.8 |
+
+Counters (per game, net seat): production windows 3.5 (3.9 with the chooser: more windows are met later in games that last longer); the budget decision
+deviates from the rule bundle in 26 % of the windows with ft3 / margin 0.01 (39 % off-the-shelf, margin 0), budgets chosen peak at b2 (104 of 840 windows),
+b4, b8 and b0 (70), with 7 % at "unlimited or above"; Leadership points 5.0 per game, deviation 43 % (ft3) to 79 % (off-the-shelf), tokens chosen: 0 in
+315, 1 in 485, 2 in 45, 3 in 88, 4+ in 270 points (the rule bot buys 0 or 1); trade goods at game end 7.9 with `prod=budget` alone, 5.0 with
+`lead=pay`, 4.9-5.1 with both (no end-of-game goods were logged for the reference row). **Reading:** both rows with `lead=pay` are +1.7 to +4.6 points
+of win share (+0.05 to +0.16 VP) with SE 3.2-3.7: positive point estimates, nothing significant, P(improve) 51-53 %; the off-the-shelf head does as
+well as the fine-tuned one, so the effect is probably "buy more tokens and spend the goods hoard" (the token-boost finding), not the head's judgement;
+`prod=budget` alone is -0.07 VP and does not help. The user's rule (adopt cheap positive estimates) would point to `lead=pay` (and the pair), a
+960-seed confirmation is the next step IF that is wanted; the gate says the choice itself is noise, so a plain "buy up to N tokens when goods
+are plentiful" rule would be the simpler thing to bench first. Check: the rule bot in the PRODUCT may buy several tokens (`multi_answer`), in which
+case the reference differs; not checked here.
+
+## 7. Not done (and why)
+
+* **Stage 1b (ProdBudget as a real tree decision in `search.rs`, `prod=tree`, round-deep mode, 64-256 simulations at the node)**, **LeadPay as a
+  tree decision**, and **stage 1c (needs vector, need-driven candidates and their oracle labels)** arrived while this stage's data and benches were
+  running; none is started. They need: (1b) a decision-node type in `search.rs` whose children are `prod_afterstate` forks of the collapsed bundles
+  (own seat only; the enemy production nodes stay with the rule bot's code), uniform prior, a per-node simulation budget, and the margin rule;
+  held-window evaluation with `chooseoracle`-style windows (72 production windows, the gate above), then 240 seeds. The gate of section 5 argues
+  that the leaf evaluation, not the choice mechanism, is the limit: at 8 options x K=8 the label noise is 0.6 VP against true differences of 0.1-0.3,
+  so a tree with 64-256 simulations per node on a noisy value is the same noise at higher cost unless the round-deep leaf is better than the 1-ply
+  value (the playout row above, 2 rounds, is not). (1c) a needs vector module (transport, firepower, ground, defence, supply) in `choose.rs`, bundles
+  from the rule bot's optimiser with one weight raised per need (the `candidates` function is the place), extra oracle runs on the 72 held windows (about 6
+  options x K=16 x 72 windows = 7k playouts, 1.5 h on 3 workers) and the same gate.
+* Arm B as two tree kinds of the net's policy head; the 1,500-window data target; `no_support_trade`; the 960-seed benches.
+
+## 8. Files
+
+Rust: `crates/ti4-mcts/src/choose.rs` (options, afterstates, features, `Chooser`, `playout_value`), `prodplan.rs` (`ProdAgent::with_chooser`, `lead_override`,
+end-of-game counters), `seats.rs` (keys `prod=budget`, `lead=pay`, `pnet`, `lnet`, `pmargin`, `lmargin`, `pvp`, `lvp`, `prodw`, `leadw`, `po`, `phor`),
+`eval.rs` (`NetEvaluator::seat_value`), `bin/chooseoracle.rs`. Python: `tools/mcts/choose/{labels,gate,finetune,scorer,arms,eval_held,margins,run_gate,bench_cmp}.py`.
+Scripts and data: `/root/deploytmp/budget-build/{dump.sh,dump_genr.sh,genr_run.sh,bench.sh,dump2,dump3,dumpr2,genr-out,ft3,results}`.

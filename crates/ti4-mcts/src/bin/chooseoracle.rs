@@ -136,6 +136,7 @@ fn main() {
             }
             writeln!(file, "{line}").ok();
         };
+        push(&mut writer, &pos, json!({"kind": "pre", "seed": seed, "at": at, "ctype": mode, "round": pos.round()}), &mut vnets, &mut file);
         match mode.as_str() {
             "prod" => {
                 let q = quest(&pos).unwrap_or_else(|| fail("no question at --at"));
