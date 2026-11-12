@@ -426,3 +426,52 @@ fn a_policy_seat_and_a_random_seat_play_deterministic_games() {
     assert_eq!(a, b);
     assert_eq!(h, h2);
 }
+
+/// Plays the quick game with the rule bot's view at every seat; returns the position's final materialised hash, the tokens bought at every
+/// purchase question (`(count asked by the product's multi_answer, count bought)`).
+fn seeing_game() -> (String, Vec<(Option<u8>, u8)>) {
+    use ti4_engine_core::choice::production::{Ask as PAsk, Opt as POpt};
+    use ti4_engine_core::choice::{Ask, Opt, Pick};
+    let mut pos = start(&quick_spec()).expect("the quick game starts");
+    let mut bought = Vec::new();
+    while let Node::Decide(choice) = pos.node() {
+        let choice = choice.clone();
+        let product = matches!(choice.ask, Ask::Production(PAsk::Purchase(_))).then(|| crate::agent::product_tokens(&pos)).flatten();
+        let d = RuleBotAgent::seeing().decide(&pos, &choice).expect("an answer");
+        if let (Ask::Production(PAsk::Purchase(_)), Answer::Pick(Pick::Opt(Opt::Production(POpt::Set(s))))) = (&choice.ask, &d.answer) {
+            bought.push((product, s.buy));
+        }
+        match d.answer {
+            Answer::Pick(p) => pos.answer(p),
+            Answer::Id(id) => pos.answer_id(&id),
+            Answer::Index(i) => pos.answer_index(i),
+        }
+        .unwrap_or_else(|e| panic!("step {}: {e}", pos.steps()));
+        assert!(pos.steps() < 20_000);
+    }
+    (pos.materialized_json().expect("materialises"), bought)
+}
+
+#[test]
+fn leadership_multi_off_plays_the_seeing_game_and_on_buys_the_product_count() {
+    ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(7));
+    let (off, off_buys) = seeing_game();
+    assert!(off_buys.is_empty(), "the knob off answers a purchase with the one atom: {off_buys:?}");
+    // Flagged place only: place 0's purchases are answered by the product's count, the others unchanged.
+    ti4_rule_bot::tuning::set_lead_multi_places(0b1);
+    let (_, one) = seeing_game();
+    ti4_rule_bot::tuning::set_lead_multi_places(0);
+    // The knob on for every seat.
+    let mut t = ti4_rule_bot::tuning::for_version(7);
+    t.leadership_multi = true;
+    ti4_rule_bot::tuning::set(t);
+    let (on, on_buys) = seeing_game();
+    ti4_rule_bot::tuning::set(ti4_rule_bot::tuning::for_version(7));
+    assert!(!on_buys.is_empty() && !one.is_empty(), "the quick game has a Leadership purchase");
+    for (product, bought) in on_buys.iter().chain(&one) {
+        assert_eq!(*product, Some(*bought), "the knob buys the multi_answer count");
+    }
+    assert!(on_buys.iter().any(|(_, n)| *n > 1) || on != off, "the several-token count shows");
+    // Off again reproduces the first game exactly.
+    assert_eq!(seeing_game().0, off);
+}

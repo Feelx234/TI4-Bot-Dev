@@ -119,6 +119,14 @@ pub fn set_no_support_trade(on: bool) {
     }
 }
 
+/// `--rule-leadership-multi`: the rule-bot knob `leadership_multi` for every rule-bot seat (the product's several-token Leadership purchase,
+/// `docs/MCTS_RULEBOT_LEADERSHIP.md`), as a `--bot-set` override.
+pub fn set_rule_leadership_multi(on: bool) {
+    if on {
+        OVERRIDES.lock().expect("overrides lock").push(("leadership_multi".to_owned(), "true".to_owned()));
+    }
+}
+
 /// Whether staged production knobs are set (the net seat then needs the [`crate::prodplan::ProdAgent`] wrapper that opens their gate).
 #[must_use]
 pub fn knobs_set() -> bool {

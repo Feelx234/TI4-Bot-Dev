@@ -195,11 +195,7 @@ pub fn lead_decision(pos: &Position, choice: &Choice, q: &Q, n: u8) -> Result<(D
         let pick = choice.decline_index().and_then(|i| choice.pick(i)).ok_or("no decline")?;
         return Ok((Decision { answer: Answer::Pick(pick), memory: None }, 0));
     }
-    let lead = RuleBotAgent::seeing().decide(pos, choice).ok().and_then(|d| match d.answer {
-        Answer::Id(id) => q.ids.iter().position(|x| *x == id),
-        Answer::Index(i) => Some(i),
-        Answer::Pick(_) => None,
-    });
+    let lead = RuleBotAgent::seeing().pick(pos).ok().map(|(i, ..)| i);
     let first = lead.map_or(0, |i| choice.opts.iter().take(i).filter(|o| matches!(o, Opt::Production(_))).count());
     let set = production::purchase_set(&ask, &atoms, n, first).or_else(|| production::purchase_set(&ask, &atoms, n, 0)).ok_or_else(|| format!("no payable set for {n} tokens"))?;
     Ok((Decision { answer: Answer::Pick(Pick::Opt(Opt::Production(POpt::Set(set)))), memory: None }, i64::from(n)))
@@ -438,10 +434,5 @@ impl Chooser {
 /// answers with one atom instead).
 #[must_use]
 pub fn product_tokens(pos: &Position) -> Option<u8> {
-    let rendered = pos.rendered()?;
-    let t = pos.table();
-    let seen = pos.seen()?;
-    let view = ti4_rule_bot_typed::seen_view::SeenView::new(&seen, &t.owners, t.content, t.sources, Some(&t.galaxy));
-    let id = ti4_rule_bot::multi_answer(&rendered, &view)?;
-    id.split('+').find_map(|p| p.strip_prefix("buy:")?.parse().ok())
+    ti4_engine_search::agent::product_tokens(pos)
 }

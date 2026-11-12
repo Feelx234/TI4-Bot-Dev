@@ -120,9 +120,84 @@ impl RuleBotAgent {
     }
 }
 
+/// The tokens the product's bot buys at the purchase question of `pos` (`ti4_rule_bot::multi_answer`, the path `answer_text` takes), `None`
+/// when the question is not a purchase or the bot sees no answer.
+#[must_use]
+pub fn product_tokens(pos: &Position) -> Option<u8> {
+    let rendered = pos.rendered()?;
+    let t = pos.table();
+    let seen = pos.seen()?;
+    let view = SeenView::new(&seen, &t.owners, t.content, t.sources, Some(&t.galaxy));
+    let id = ti4_rule_bot::multi_answer(&rendered, &view)?;
+    id.split('+').find_map(|p| p.strip_prefix("buy:")?.parse().ok())
+}
+
+thread_local! {
+    /// Bench log of the rule bot's Leadership purchases `(seat, round, tokens)` of this thread, when [`set_lead_log`] switched it on (the harness's
+    /// `--lead-log`; only meaningful for tables of rule bots alone: a search's forks answer through the same agent).
+    static LEAD_LOG: std::cell::RefCell<Option<Vec<(u8, u32, u8)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Switch the thread's purchase log on (empty) or off.
+pub fn set_lead_log(on: bool) {
+    LEAD_LOG.with(|l| *l.borrow_mut() = on.then(Vec::new));
+}
+
+/// The purchases logged since the last call.
+#[must_use]
+pub fn take_lead_log() -> Vec<(u8, u32, u8)> {
+    LEAD_LOG.with(|l| l.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+fn log_lead(seat: u8, round: u32, tokens: u8) {
+    LEAD_LOG.with(|l| {
+        if let Some(v) = l.borrow_mut().as_mut() {
+            v.push((seat, round, tokens));
+        }
+    });
+}
+
+impl RuleBotAgent {
+    /// The rule-bot knob `leadership_multi`: at a Leadership token purchase the product's count of tokens ([`product_tokens`]) instead of
+    /// the one-atom answer; `None` when it does not apply (knob off for this seat, another question).
+    fn lead_multi(&self, pos: &Position, choice: &Choice) -> Option<Decision> {
+        use ti4_engine_core::choice::production::{self, Ask as PAsk, Opt as POpt};
+        use ti4_engine_core::choice::Opt;
+        if !self.view {
+            return None;
+        }
+        let ti4_engine_core::choice::Ask::Production(PAsk::Purchase(ask)) = choice.ask else { return None };
+        if !ti4_rule_bot::tuning::lead_multi_for(usize::from(choice.actor.0)) {
+            return None;
+        }
+        ti4_rule_bot::backward::set_memory(pos.bot_memory().clone());
+        let n = product_tokens(pos)?.clamp(ask.min, ask.max);
+        log_lead(choice.actor.0, pos.round(), n);
+        let memory = Some(ti4_rule_bot::backward::memory());
+        if n == 0 {
+            let pick = choice.decline_index().and_then(|i| choice.pick(i))?;
+            return Some(Decision { answer: Answer::Pick(pick), memory });
+        }
+        let atoms: Vec<POpt> = choice.opts.iter().filter_map(|o| if let Opt::Production(p) = o { Some(*p) } else { None }).collect();
+        let first = self.pick(pos).ok().map_or(0, |(i, ..)| choice.opts.iter().take(i).filter(|o| matches!(o, Opt::Production(_))).count());
+        let set = production::purchase_set(&ask, &atoms, n, first).or_else(|| production::purchase_set(&ask, &atoms, n, 0))?;
+        Some(Decision { answer: Answer::Pick(Pick::Opt(Opt::Production(POpt::Set(set)))), memory })
+    }
+}
+
 impl SeatAgent for RuleBotAgent {
-    fn decide(&mut self, pos: &Position, _choice: &Choice) -> Result<Decision, String> {
-        let (_, id, _, memory) = self.pick(pos)?;
+    fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+        if let Some(d) = self.lead_multi(pos, choice) {
+            return Ok(d);
+        }
+        let (picked, id, _, memory) = self.pick(pos)?;
+        if let ti4_engine_core::choice::Ask::Production(ti4_engine_core::choice::production::Ask::Purchase(ask)) = choice.ask
+            && self.view
+        {
+            // The one-atom answer: the decline buys nothing, an atom buys the question's least count, at least one.
+            let declined = pos.rendered().is_some_and(|r| r.options.get(picked).is_some_and(ti4_engine::choice::ChoiceOption::is_decline));
+            log_lead(choice.actor.0, pos.round(), if declined { 0 } else { ask.min.max(1) });
+        }
         Ok(Decision { answer: Answer::Id(id), memory })
     }
 }

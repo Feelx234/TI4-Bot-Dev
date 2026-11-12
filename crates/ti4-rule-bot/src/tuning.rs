@@ -91,6 +91,7 @@ tuning! {
     plans_v2: bool = true, "v2: reworked plans of the weakest factions (yssaril, l1z1x, nekro, hacan, arborec)";
     rift_caution: bool = false, "v2: outside a fight, no move that exits a gravity rift (a 30% loss per rift)";
     no_support_trade: bool = false, "greedy-lane staging (off in every bot version, set by the harness flag --no-support-trade; docs/MCTS_GREEDY_VALUE.md): the seat never proposes, accepts or answers a trade that moves a Support for the Throne in either direction, so no victory point changes hands by trade";
+    leadership_multi: bool = false, "staging for the next bot version (off in every bot version, set by the harness flag --rule-leadership-multi; docs/MCTS_RULEBOT_LEADERSHIP.md): the seat answers a Leadership token purchase with the product count of ti4_rule_bot::multi_answer (several tokens) instead of the one-atom answer (0 or 1 token)";
     sftt_rule: bool = false, "v2: never give away a Support for the Throne (a victory point) in a trade";
     end_turn_rule: bool = false, "v2: end the turn when nothing else is wanted; always use a legendary planet's end-of-turn ability";
     secondary_rule: bool = false, "v2: from round 3, Diplomacy/Trade/Construction/Politics secondaries only with a spare token and where they pay";
@@ -333,6 +334,7 @@ fn v1() -> Tuning {
         rift_caution: false,
         sftt_rule: false,
         no_support_trade: false,
+        leadership_multi: false,
         end_turn_rule: false,
         secondary_rule: false,
         misc_rule: false,
@@ -421,6 +423,23 @@ fn v1() -> Tuning {
 
 thread_local! {
     static CURRENT: Cell<Tuning> = Cell::new(for_version(BOT_VERSION));
+}
+
+thread_local! {
+    /// Places (bit per seat index) whose rule bot buys Leadership tokens by the product count although the global knob `leadership_multi` is off
+    /// (the harness seat flag `rule:lm`, per table).
+    static LEAD_MULTI_PLACES: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Set the places of [`LEAD_MULTI_PLACES`] for this thread (one table).
+pub fn set_lead_multi_places(mask: u8) {
+    LEAD_MULTI_PLACES.with(|g| g.set(mask));
+}
+
+/// Whether the rule bot of seat index `place` buys by the product count (knob on for all, or the place flagged).
+#[must_use]
+pub fn lead_multi_for(place: usize) -> bool {
+    leadership_multi() || (place < 8 && LEAD_MULTI_PLACES.with(|g| g.get()) >> place & 1 == 1)
 }
 
 thread_local! {

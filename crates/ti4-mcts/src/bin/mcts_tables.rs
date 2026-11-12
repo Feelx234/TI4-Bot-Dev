@@ -34,6 +34,7 @@ struct Table {
     line: Value,
     seed: u64,
     specs: Vec<SeatSpec>,
+    lead_multi: u8,
 }
 
 fn main() {
@@ -45,6 +46,9 @@ fn main() {
     };
     let bot_version = bot_version_from_args(&args).unwrap_or_else(|e| fail(e));
     ti4_mcts::seats::set_no_support_trade(args.iter().any(|a| a == "--no-support-trade"));
+    ti4_mcts::seats::set_rule_leadership_multi(args.iter().any(|a| a == "--rule-leadership-multi"));
+    // `--rule-leadership-multi-seat N` (repeatable): the rule bot at place N buys by the product count; a table line's "lead_multi": [places] adds to it.
+    let multi_seats: u8 = args.iter().enumerate().filter(|(_, a)| *a == "--rule-leadership-multi-seat").filter_map(|(i, _)| args.get(i + 1)?.parse::<u8>().ok()).fold(0, |m, p| m | 1u8.checked_shl(u32::from(p)).unwrap_or(0));
     let input = PathBuf::from(get("--tables").unwrap_or_else(|| fail("--tables IN.jsonl".to_owned())));
     let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out OUT.jsonl".to_owned())));
     let workers: usize = get("--workers").and_then(|v| v.parse().ok()).unwrap_or(4).max(1);
@@ -78,7 +82,8 @@ fn main() {
             .iter()
             .map(|s| SeatSpec::parse(s.as_str().unwrap_or_default(), &mut nets).unwrap_or_else(|e| fail(format!("line {}: {e}", n + 1))))
             .collect();
-        tables.push(Table { line, seed, specs });
+        let lead_multi = line.get("lead_multi").and_then(Value::as_array).map_or(0, |a| a.iter().filter_map(Value::as_u64).fold(0u8, |m, p| m | 1u8.checked_shl(p as u32).unwrap_or(0))) | multi_seats;
+        tables.push(Table { line, seed, specs, lead_multi });
     }
     eprintln!("rule bot version {bot_version}: {} tables to play ({} done before)", tables.len(), done.len());
     let next = AtomicUsize::new(0);
@@ -88,6 +93,7 @@ fn main() {
     std::thread::scope(|s| {
         for wid in 0..workers {
             let (tables, next, sink, finished, record) = (&tables, &next, &sink, &finished, &record);
+            let lead_log = args.iter().any(|a| a == "--lead-log");
             std::thread::Builder::new()
                 .stack_size(64 << 20)
                 .spawn_scoped(s, move || {
@@ -98,6 +104,8 @@ fn main() {
                         let mut line = t.line.clone();
                         let m = line.as_object_mut().expect("a table line is an object");
                         m.insert("rule_bot_version".into(), json!(bot_version));
+                        ti4_rule_bot::tuning::set_lead_multi_places(t.lead_multi);
+                        ti4_engine_search::agent::set_lead_log(lead_log);
                         match play_table_recording(t.seed, &t.specs, limits, record.as_ref().map(|_| 0), None) {
                             Err(e) => {
                                 m.insert("error".into(), json!(e));
@@ -108,6 +116,9 @@ fn main() {
                                 m.insert("z".into(), json!(z));
                                 m.insert("vp".into(), json!(vp));
                                 m.insert("support_vp".into(), json!(g.support_vp));
+                                if lead_log {
+                                    m.insert("lead".into(), json!(ti4_engine_search::agent::take_lead_log()));
+                                }
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
                                 m.insert("error".into(), json!(g.error));
