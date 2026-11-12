@@ -38,7 +38,7 @@ Effort = lines of Rust for the head file + tests (framework excluded). "Engine g
 | 1 | `doom` dreadnought doom stack | high (heavy ships, few units) | very easy | likely decent | 120 lines, 0.5 d |
 | 2 | `swarm` fighter maxing, upgraded carriers | very high (fighter spam, capacity) | easy | decent-ish | 180 lines, 1 d |
 | 3 | `warsun` war sun rush | very high | medium (tech path) | risky, slow start | 220 lines, 1.5 d |
-| 4 | `turtle` PDS and docks fortress | high (almost no attacks) | easy | weak-to-ok (VP by objectives only) | 160 lines, 1 d |
+| 5 | `frontline_pds` PDS II at the frontline (was turtle) | high (structures at the border) | easy | weak-to-ok | 170 lines, 1 d |
 | 5 | `banker` trade-goods hoarder | high (economy shape) | medium | weak risk (hoards, scores late) | 170 lines, 1 d |
 | 6 | `starve` Leadership withholder | very high (pass-order play) | hard (timing) | unknown, likely ok | 250 lines, 2 d |
 | 7 | `raider` many cheap ships, weak planets | high | medium | ok | 200 lines, 1.5 d |
@@ -46,10 +46,12 @@ Effort = lines of Rust for the head file + tests (framework excluded). "Engine g
 | 9 | `leech` secondary follower (Diplomacy/Politics/Tech) | medium (the strategy-card layer) | easy | likely decent | 130 lines, 1 d |
 | 10 | `factory` production-first / dock spammer | medium | medium (production script) | ok | 190 lines, 1.5 d |
 
+Note: the table row numbers keep the first ranking; the implementation order of section 3 decides (frontline_pds is 5th there).
+
 Considered and dropped: flagship rusher (merged into `doom`: a flagship is just the best heavy ship; separate head would be the same counter);
 Xxcha peace/voting (faction-gated: only 1 of the 4 table factions, PeaceAccords/AgentPlanet kinds only; folded into `leech` as an optional
-Diplomacy bias); secret-objective hunter (affects only Score + Draft, needs a per-objective condition evaluator, overlaps `turtle` and `techrush`
-objectives; revisit if a slot frees); Construction/PDS fortress (merged into `turtle`).
+Diplomacy bias); secret-objective hunter (affects only Score + Draft, needs a per-objective condition evaluator, overlaps `frontline_pds` and `techrush`
+objectives; revisit if a slot frees); Construction/PDS fortress (the old home-side `turtle`, replaced by `frontline_pds`).
 
 ### 1. `doom` : dreadnought doom stack
 * Playstyle: builds dreadnoughts (and the flagship) first, keeps them in one fleet that moves together and attacks only systems where the stack
@@ -92,20 +94,28 @@ objectives; revisit if a slot frees); Construction/PDS fortress (merged into `tu
   Sun tech data present; engine's war sun handling in production and in combat, `query/neutral.rs`/`units.rs`, confirm sustain and 3-dice
   combat with the first measure). Separable: one file; the tech-path function lives inside it.
 
-### 4. `turtle` : PDS and docks fortress
-* Playstyle: puts PDS and a second space dock on its home-adjacent planets, keeps its fleet home and only attacks to retake a lost planet; scores
-  from stage-I and II public objectives it can reach at home (planet counts, influence/resources spent, tech count).
-* Goal value: `PDS*1.5 + docks*1 + units_at_home_and_adjacent*0.3 + planets_defended - 2*(planets lost) + 1.0*VP`; negative term for ships more
-  than one jump from the nearest dock.
-* Kinds: Construct (PDS/dock placement: strongly biased to home and adjacent systems, the head's main lever), Draft (Construction, Politics,
-  Trade), Activate (only adjacent-to-home or counter-attack targets), Move (back to home after the invasion), Menu (Construction primary,
-  pass early when nothing to do), Secondary (follow Construction).
-* Non-tree: production script: PDS/docks over ships when in reach (the rule bot's builds ships; PDS comes only from Construction, so the
-  seat-level production script mainly picks defensive ship types: carriers/fighters over dreadnoughts).
-* Metric: `pds_built`, `structures_max`, `invasions_launched` (should be near zero), `home_losses`.
-* Strength: weak-to-ok (low VP rate), but a good sparring partner: attacking it is expensive. Gap risk: low. Separable: one file.
+### 5. `frontline_pds` : PDS II (Deep Space Cannon) at the frontline (replaces `turtle`, user 2026-11-12; position 5 in the order)
+* Playstyle: researches PDS II early (technology `PDSII`, prerequisites 1 red + 1 yellow in `generated/technologies.rs`; its ability is the engine's
+  `deepSpaceCannon` unit field in `generated/units.rs`: the PDS fires its space cannon at ships in ADJACENT systems too, which is the point of
+  placing it at the border) and builds PDS on planets near the frontline instead of at home; a small defensive fleet covers the PDS and takes
+  border planets.
+* Goal value: `sum over own PDS of w(d)` with `w = 2.0` at distance 1 from the nearest enemy fleet or enemy-held system (hop distance by `query/reach`),
+  `1.2` at 2, `0.4` at 3 or more (home PDS count little), `+1.5` for PDS II owned, `+0.5*border planets held`, `-2*(PDS lost)`, `+0.7*VP`.
+  The frontline proxy: systems at hop distance <= 2 from an enemy fleet or an enemy home system, recomputed each round.
+* Kinds: Construct (the main lever: the Construction primary and secondary PlaceStructure asks go to frontline planets, PDS before docks),
+  Research (PDSII first when red+yellow prerequisites are in reach; then the missing prerequisite), Draft (Construction, then Technology), Menu
+  and Secondary (Construction primary/secondary, Technology secondary), Activate/Move (modest: only systems adjacent to an own PDS or a
+  border planet, ships end the turn in or next to a PDS system), Closing (pass early when nothing to do).
+* Non-tree: production script favours cheap defensive hulls (carriers, fighters, cruisers) in the dock systems nearest the frontline; unchanged otherwise.
+* Metric: `pds_by_dist` (own PDS count by hop distance 1, 2, 3+ to the nearest enemy, at each round end), `pds2_round`, space cannon shots and hits by the
+  seat's PDS per game (`sc_shots`, `sc_hits`; taken from the combat log of the result line if the event is there, else a counter added to the head).
+* Strength: weak-to-ok; the PDS shots add free damage to every defence, attackers pay. Engine coverage risk: low-medium. Check in the first
+  measure: (a) the Construct asks list non-home planets as PlaceStructure options for primary AND secondary, (b) the core resolves space cannon
+  from an ADJACENT system for PDS II (`rules/combat/mod.rs`, `kernel/ability.rs`; if only same-system cannon fire exists the head still works on
+  same-system defence but its Deep Space part is dead), (c) the PDS limit (6 in supply) and one-PDS-per-planet limit are enforced and visible to the filter.
+* Separable: one file; hop distances come from the existing `query/reach`; no core change.
 
-### 5. `banker` : trade-goods hoarder, Hacan-style banker
+### 4. `banker` : trade-goods hoarder, Hacan-style banker
 * Playstyle: takes Trade, collects commodities, trades them to a pile of trade goods, keeps a large reserve and converts it only for high-value
   buys (Leadership tokens, tech, a War Sun/dreadnought), never spending the reserve on a cheap build.
 * Goal value: `trade_goods * 0.5 + commodities * 0.3 + trade_goods_income_per_round + 0.5*planets_with_trade_value + 0.7*VP`; capped at 15 TG
@@ -188,16 +198,16 @@ Compatibility (G = goes together, C = conflicts in one seat, same-kind levers co
 
 | head | combines well with | conflicts with |
 |---|---|---|
-| `doom` | `warsun`, `swarm` (as fleet-mass heads: pick by ship class), `landgrab` | `raider` (cheap vs heavy), `turtle` |
+| `doom` | `warsun`, `swarm` (as fleet-mass heads: pick by ship class), `landgrab` | `raider` (cheap vs heavy), `frontline_pds` |
 | `swarm` | `raider`, `landgrab`, `leech` | `doom`, `factory` bundle script |
 | `warsun` | `techrush`, `banker` (saves TG), `doom` | `raider`, `swarm` |
-| `turtle` | `banker`, `techrush`, `leech`, `factory` | `raider`, `homeinvasion`, `doom` |
-| `banker` | `warsun`, `turtle`, `starve` | `factory` (spend vs hoard) |
+| `frontline_pds` | `leech`, `banker`, `techrush`, `factory` | `raider`, `doom` |
+| `banker` | `warsun`, `frontline_pds`, `starve` | `factory` (spend vs hoard) |
 | `starve` | `leech`, `banker`, anything (acts on the Menu timing only) | none, but not with `techrush` for the Menu priority |
-| `raider` | `landgrab`, `swarm` | `turtle`, `warsun` |
-| `techrush` | `warsun`, `turtle`, `swarm` | none |
-| `leech` | `starve`, `turtle`, `banker` | none |
-| `factory` | `swarm`, `raider`, `turtle` | `banker` |
+| `raider` | `landgrab`, `swarm` | `frontline_pds`, `warsun` |
+| `techrush` | `warsun`, `frontline_pds`, `swarm` | none |
+| `leech` | `starve`, `frontline_pds`, `banker` | none |
+| `factory` | `swarm`, `raider`, `frontline_pds` | `banker` |
 
 Seat-level production scripts: only one script per seat; if two heads of a seat both carry one, the head chosen for the Draft of the round owns the
 production script for that round.
@@ -205,7 +215,7 @@ production script for that round.
 Default mixing shares for the diversity lane's training-game tables (shares of the non-net opponent seat-kinds; the three planned heads included in the
 weird share). Weird bots are a minority of the opponent seats, so the nets still see mostly normal play: of the opponent seats, 25 % weird (the three
 planned + these ten), 75 % normal. Within the weird share:
-land grab 12 %, Mecatol camper 10 %, home invasion 10 %, doom 10 %, swarm 9 %, warsun 6 %, turtle 8 %, banker 5 %, starve 6 %, raider 7 %, techrush
+land grab 12 %, Mecatol camper 10 %, home invasion 10 %, doom 10 %, swarm 9 %, warsun 6 %, frontline_pds 8 %, banker 5 %, starve 6 %, raider 7 %, techrush
 6 %, leech 6 %, factory 5 %. Heads that fail the decency check (below 15 % win share or errors) drop out and their share goes to the others. `gp`
 0.5 by default (the user's number); a second tier gp 1.0 for the strongest-different heads, in a 1:3 ratio to gp 0.5.
 
@@ -215,7 +225,7 @@ land grab 12 %, Mecatol camper 10 %, home invasion 10 %, doom 10 %, swarm 9 %, w
 2. `swarm` (1 d): the most different counter (fighter share) at low risk.
 3. `techrush` (1 d): a Research-only lever, validates that Research bias works.
 4. `leech` (1 d): Secondary/Draft only, no tactical code.
-5. `turtle` (1 d): first Construct lever.
+5. `frontline_pds` (1 d): first Construct lever.
 6. `banker` (1 d): first production script (floor of reserve): the pattern for `warsun` and `factory`.
 7. `warsun` (1.5 d): needs the tech-path helper plus production script.
 8. `raider` (1.5 d): needs the target-weakness helper from `reach`.
