@@ -147,3 +147,24 @@ No greedy variant beats scratch-v3 on the point estimate. The best rows are hybr
 ## 8. Support for the Throne (summary)
 
 The rule bots exchange the note often when trades are allowed (about a third of seat-rounds affected, section 2). `no_support_trade` (rule-bot tuning, off in every version; flag `--no-support-trade`) removes it, and the labels subtract it anyway. The benches here ran with trades allowed so they compare with the earlier rows; `support_vp` is recorded per game in the new rows (stage 2 against 1-ply: VP difference without Support points +1.24 +- 0.16).
+
+## 9. The same test on the te card set (2026-11-12)
+
+Card-set correction: `mcts_spec` leaves the card set unset, and the engine's default for an unset set is the `te` strategy cards, so the greedy rows of sections 4 and 6 were already played on te. `TI4_MCTS_CARD_SET` (commit b585f351f, applied here as its one-line switch in `table.rs`) only makes the choice explicit (`te` or `pok`); the te rows below set it to `te`, so nothing changes against sections 4 and 6 except that this is now documented. The pok-trained net g1 was trained on rule-bot games of that same default set.
+
+Support finding: the benches below run with `no_support_trade` on for all rows (`--no-support-trade`), the fair setting (with trades allowed the MCTS seat collects about 2 VP per game of Support asymmetry from the rule bots, which is why rows with the knob off are not comparable to these). The reference rows (scratch-v3, net-gb, te-s3) are the te-redo rows with the knob on.
+
+240 seeds 1,000,000-1,000,239, 64/16, from round 3, crit=max, 3 rule bots v7, knob on. Paired difference of win share (points +- SE) / VP / P(improve):
+
+| row | win | vs scratch-v3 (55.4 % on these seeds) | vs te-s3 (57.5 %) | s/game |
+|---|---:|---|---|---:|
+| (a) hybrid 0.75, g1 + scratch-v3 policy/win | 49.6 | -5.8 +- 4.4 / +0.09 / 48.5 % | -7.9 +- 4.3 / -0.14 / 49.0 % | 6.8 |
+| (b) pure stage 2 (winw 0), g1 + scratch-v3 priors | 37.1 | -18.3 +- 4.2 / -0.43 / 40.0 % | -20.4 +- 4.4 / -0.67 / 38.8 % | 6.8 |
+| (c) hybrid 0.75, g1 + te-s3 policy/win | 55.0 | -0.4 +- 4.2 / +0.10 / 49.8 % | -2.5 +- 4.6 / -0.14 / 49.0 % | 7.0 |
+| (d) hybrid 0.75, te-retrained greedy head + te-s3 | 51.7 | -3.8 +- 4.4 / +0.11 / 49.8 % | -5.8 +- 4.4 / -0.12 / 48.8 % | 7.0 |
+
+References over 960 seeds: scratch-v3 55.7 % / 8.54 VP / 8.7 s, te-s3 57.9 % / 8.69 VP / 8.2 s, net-gb 54.1 % / 8.45 VP.
+
+(d): greedy labels regenerated on te games (1,200 train games, 872,136 positions; 100 held games; knob on), gain head only fine-tuned from g1 for 1 epoch (trunk fixed): held log loss 0.861 against 1.192 for the class prior, accuracy 63.1 %, corr 0.666 (g1 was 0.840 on its own held set). The better head did not help the bench (51.7 % vs 55.0 % with g1).
+
+Verdict on te: the greedy leaf does not help. No row is above scratch-v3 (best (c) -0.4 +- 4.2) or te-s3 (-2.5 +- 4.6) on the point estimate, so no 960-game extension. The picture is the same as on the earlier rows (section 6): the pure greedy leaf is far below (37 % here, 58 % there against 70 %), the hybrid at winw 0.75 reaches the level of the net that supplies the win term; the greedy term adds nothing measurable. VP differences are about zero for the hybrids with te (+0.1), i.e. the greedy leaf neither helps nor hurts in points; the pure leaf is worse on te than before. Recommendation for the lane: stop; keep the code (it is off by default) and the written results, do not adopt it.
