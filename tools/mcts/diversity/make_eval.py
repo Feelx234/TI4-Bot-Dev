@@ -14,14 +14,17 @@ G1, G1TE = "/root/deploytmp/greedy1/nets/g1/weights.t4w", "/root/deploytmp/greed
 sp = lambda n: f"mcts:net={n},sims=64/16,m=8,gumbel=0,lead=product"
 HYB = f"mcts:net={TE},greedy={G1TE},leaf=greedy,early=search,sims=64/16,m=8,gumbel=0,from=3,crit=max,winw=0.75,lead=product"
 S2 = f"mcts:net={S3},greedy={G1},leaf=greedy,early=search,sims=64/16,m=8,gumbel=0,from=3,crit=max,lead=product"
+BASE = int(sys.argv[4]) if len(sys.argv) > 4 else 6000000
+PER = int(sys.argv[5]) if len(sys.argv) > 5 else 120
+TAG = sys.argv[6] if len(sys.argv) > 6 else "ev"
 rows = []
 for g, grp in enumerate("abcd"):
-    for i in range(120):
+    for i in range(PER):
         p = i % 4
         if grp == "a": seats, mine = ["rule"] * 4, [p]; seats[p] = sp(net)
         elif grp == "b": o = [sp(TE), sp(S3), sp(GB)]; seats = o[:p] + [sp(net)] + o[p:]; mine = [p]
         elif grp == "c": o = [HYB, S2, "rule"]; seats = o[:p] + [sp(net)] + o[p:]; mine = [p]
         else: seats = [sp(net) if (j + p) % 2 == 0 else sp(prev) for j in range(4)]; mine = [j for j in range(4) if (j + p) % 2 == 0]
-        rows.append({"id": f"ev-{grp}-{i}", "seed": 6000000 + 1000 * g + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": grp, "mine": mine})
+        rows.append({"id": f"{TAG}-{grp}-{i}", "seed": BASE + 1000 * g + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": grp, "mine": mine, "type": "eval-rotating" if TAG != "ev" else "eval-fixed", "cells": ["eval-rotating:" + grp] * 4})
 with open(out, "w") as f:
     for r in rows: f.write(json.dumps(r) + "\n")

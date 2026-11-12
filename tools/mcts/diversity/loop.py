@@ -57,8 +57,17 @@ def evaluate(name, net, prev):
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/eval-{name}.log", "a"))
     s = subprocess.run(["python3", f"{T}/diversity/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
     open(f"{L}/eval-{name}.summary", "w").write(s); open(f"{L}/eval-{name}.done", "w").write("1"); return json.loads(s)
+def evaluate_rot(k, net, prev):
+    # rotating evaluation: fresh seeds 7,000,000 + 10,000 k, 240 games, RECORDED (shards enter the next checkpoint's training pool)
+    d = f"{D}/eval-rot/ck{k}"; os.makedirs(f"{d}/shards", exist_ok=True); tb = f"{d}/tables.jsonl"; res = f"{d}/results.jsonl"
+    if os.path.exists(f"{d}/done"): return json.loads(open(f"{d}/summary").read())
+    subprocess.run(["python3", f"{T}/diversity/make_eval.py", tb, net, prev, str(7000000 + 10000 * k), "60", f"evr{k}"], check=True)
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "3", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi", "--record", f"{d}/shards"],
+                   env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="3"), stderr=open(f"{d}/log", "a"))
+    s = subprocess.run(["python3", f"{T}/diversity/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
+    open(f"{d}/summary", "w").write(s); open(f"{d}/done", "w").write("1"); return json.loads(s)
 def reshard():
-    srcs = [f"{qdir(q)}/shards" for q in range(st["queue"] + 1) if os.path.isdir(f"{qdir(q)}/shards")]
+    srcs = [f"{qdir(q)}/shards" for q in range(st["queue"] + 1) if os.path.isdir(f"{qdir(q)}/shards")] + [f"{D}/eval-rot/ck{j}/shards" for j in range(1, st["ck"] + 1) if os.path.isdir(f"{D}/eval-rot/ck{j}/shards")]
     run([PY, f"{T}/diversity/reshard_div.py", "--src", *srcs, "--train", f"{D}/data/div-train", "--held", f"{D}/data/div-held", "--done", f"{D}/data/div-done.json", "--workers", "2"], f"{L}/reshard.log")
 def count_records(dirs):
     code = "import sys\nsys.path.insert(0,'%s')\nfrom ti4mcts.data import Shard\nfrom ti4mcts.stream import find_shards\nprint(sum(len(Shard(p)) for p in find_shards(sys.argv[1:])))" % T
@@ -94,9 +103,10 @@ while True:
     new = train(k, init)
     if not os.path.exists(new): log("TRAIN FAILED", k); save(); break
     ev = evaluate(f"ck{k}", new, prev)
+    evr = evaluate_rot(k, new, prev)
     held = None
     try: held = json.load(open(f"{D}/nets/ck{k}/train.json")).get("before"), json.load(open(f"{D}/nets/ck{k}/train.json")).get("after")
     except Exception: pass
-    st["curve"].append({"ck": k, "net": f"ck{k}", "games": st["consumed"], "queue": st["queue"], "eval": ev, "train": held, "mix": open(f"{D}/nets/ck{k}.mix").read().strip()})
+    st["curve"].append({"ck": k, "net": f"ck{k}", "games": st["consumed"], "queue": st["queue"], "eval": ev, "eval_rotating": evr, "train": held, "mix": open(f"{D}/nets/ck{k}.mix").read().strip()})
     st["nets"].append({"name": f"ck{k}", "path": new}); st["queue"] += 1; st["consumed"] = 0
     stop_gen(); make_queue(st["queue"]); save(); log("checkpoint", k, "done", ev)
