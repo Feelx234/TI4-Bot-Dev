@@ -16,6 +16,7 @@
 //! value of the plan, search base only.
 
 pub mod common;
+pub mod home_invasion;
 pub mod land_grab;
 pub mod starve;
 pub mod doom;
@@ -89,12 +90,13 @@ pub fn head(name: &str) -> Option<Arc<dyn GoalHead>> {
         "swarm" => Some(Arc::new(swarm::Swarm)),
         "techrush" => Some(Arc::new(techrush::TechRush)),
         "warsun" => Some(Arc::new(warsun::WarSun)),
+        "home_invasion" => Some(Arc::new(home_invasion::HomeInvasion)),
         _ => None,
     }
 }
 
 /// The registered names.
-pub const NAMES: &[&str] = &["land_grab", "starve", "doom", "explorer", "factory", "frontline_pds", "leech", "raider", "swarm", "techrush", "warsun"];
+pub const NAMES: &[&str] = &["land_grab", "starve", "doom", "explorer", "factory", "frontline_pds", "leech", "raider", "swarm", "techrush", "warsun", "home_invasion"];
 
 /// A seat's goal settings.
 #[derive(Clone)]
