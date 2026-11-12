@@ -54,3 +54,13 @@ Bench (`tools/mcts/diversity/bench.sh`): 960 seeds 1,000,000.., Support ON-refus
 Learning curve (filled by the loop; commit after every checkpoint): see `docs/mcts_data/diversity_curve.json` (copy of `loop/state.json` `curve`).
 
 Goal seats: branch core-mcts-goalbots-1 merged (commit b212f556f line); grammar `goal(HEAD,gp=..,gfrom=2|3,guntil=5|6|7,ghand=8):INNER`. Test (2 games, land_grab over rule and over te-s3 16/4 with lead=product): 0 errors, `goal` reports in the result line (covered / differs_from_rule / handback_round), the net seat recorded 65 records. `loop/goals.json` lists land_grab from queue 1 on; more heads are added there as they land.
+
+## Learning curve (fixed paired suite, 120 games per group; net seat 64/16 `lead=product`; win share of the net seat, VP)
+
+| checkpoint | games trained (new) | held-out policy CE (before -> after) | a: 3 rule bots (lm on) | b: te-s3 + s3 + gb | c: hybrid + stage 2 + rule | d: head to head vs previous net (per-seat share, 25 % = equal) |
+|---|---|---|---|---|---|---|
+| ck0 te-s3 (baseline) | - | - | 66.7 % / 8.97 | 32.5 % / 7.46 | 50.8 % / 8.32 | 28.8 % / 7.40 (vs itself) |
+| ck1 | 1,257 (1,161 with records, 127k records) | 1.150 -> 1.145 (top1 .517 -> .519; value CE vs outcome 1.035 -> 1.035) | 70.0 % / 9.12 | 33.3 % / 7.69 | 52.5 % / 8.06 | 28.3 % / 7.25 (vs te-s3: ck1 56.6 % of the wins of the two seat pairs) |
+
+Rotating recorded set (fresh seeds 7,000,000+, 60 games per group, enters training of the next checkpoint) for ck1: a 70.0 %, b 40.0 %, c 38.3 %, d 30.8 %. Standard error of a 120-game share is about 4.3 points: ck1 vs te-s3 is within noise except possibly the head-to-head (+6.6 points of 50). Raw rows: `docs/mcts_data/diversity_curve.json`.
+Queue 1 (teacher ck1 + goal heads land_grab, starve, factory, raider, warsun, home_invasion; mecatol_camper, explorer, frontline_pds are added to `loop/goals.json` as they landed) started at 23:24 UTC.
