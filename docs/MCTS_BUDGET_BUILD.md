@@ -209,3 +209,29 @@ Not done in this lane (stay queued after the above): **stage 1b** (ProdBudget as
 **candidate generator V2** (random utility weights around the rule bot's worth table and the faction plan plus the corner bundles, local mutations
 of the rule bundle, farthest-point selection over unit-count vectors for training data; a small set at play time; held-window gain against 8/16/24
 candidates; distance statistics and per-source oracle headroom). **Stage 1c was cancelled** by the user.
+
+## 10. `lead=product` at 960 seeds and the paired comparison (knob ON)
+
+| row | win share | paired share d vs reference (SE) | VP | dVP (SE) | P(improve) | tokens / game |
+|---|---|---|---|---|---|---|
+| reference | 55.7 % | | 8.54 | | | |
+| `lead=product` (the product bot's count) | 62.1 % [59.0, 65.1] | **+6.4 (1.9)** | 8.76 | **+0.22 (0.07)** | 54.5 % [52.2, 56.7] | 12.6 |
+| `lead=pay` (off-the-shelf head) | 61.4 % [58.2, 64.4] | +5.6 (1.9) | 8.69 | +0.15 (0.07) | 52.9 % | 16.9 |
+| `lead=pay` vs `lead=product`, paired | | **-0.7 (1.8)** | | **-0.07 (0.07)** | 49.1 % [46.8, 51.2] | |
+
+Tokens by round R1..R9, product: 0.3 / 0.8 / 2.7 / 2.5 / 2.5 / 2.2 / 1.1 / 0.5 / 0.1; pay: 0.4 / 0.9 / 3.0 / 3.2 / 3.6 / 3.2 / 1.9 / 0.6 / 0.2.
+By faction, `lead=product` vs reference (share / VP): Xxcha +11.7 / +0.60, Jol-Nar +5.8 / +0.20, Letnev +4.6 / +0.09, Sol +3.3 / -0.03
+(`lead=pay`: Xxcha +15.4 / +0.59, Sol +3.8, Letnev +2.5, Jol-Nar +0.8); pay vs product by faction: Xxcha +3.8, Sol +0.4, Letnev -2.1, Jol-Nar -5.0.
+
+**Verdict:** the `lead=pay` gain is the number of tokens, not the head: the product bot's count (`multi_answer`) gives the same or slightly more
+(+6.4 vs +5.6 points, +0.22 vs +0.15 VP), and `lead=pay` is not better than it (-0.7 +- 1.8 points, -0.07 VP, P 49 %). The head adds nothing over the rule
+bot's own several-token rule. Buying more tokens than the harness's 0-or-1 is worth about +6 points of win share against three rule bots.
+
+**Which bots buy how many (branch `core-mcts-alpha-2`, read only).** The server's decider returns ONE option per question
+(`ti4_server::session::random_bot`: `MctsDecider::answer` -> `ti4_mcts_bot::MctsSeat::decide` returns an index; the non-tree questions are answered by the
+shadow's `RuleBotAgent`, the harness path; then `RandomBotDecider::answer_with` -> `ti4_rule_bot::choose`, again one option) and the `smart` bot seats use
+the same one-option `choose`. `ti4_rule_bot::answer_text` / `multi_answer` (the several-token count) have NO caller outside tests; only a human's UI sends a
+`buy:N+...` multi-pick text (`multiask.rs`). So the MCTS seats and the smart bot seats on the server buy 0 or 1 token per Leadership point (an atom alone
+means "min.max(1) tokens", the harness path); nobody on the server uses the product bot's count. The harness reference is therefore right for the
+server bots, and wiring `multi_answer` into the bot's answer path (or a Leadership rule like it) is worth about +6 points of win share and +0.2 VP for
+both the smart and the MCTS seats, with no net needed.
