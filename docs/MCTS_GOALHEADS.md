@@ -224,18 +224,23 @@ land grab 12 %, Mecatol camper 10 %, home invasion 10 %, doom 10 %, swarm 9 %, w
 6 %, leech 6 %, factory 5 %. Heads that fail the decency check (below 15 % win share or errors) drop out and their share goes to the others. `gp`
 0.5 by default (the user's number); a second tier gp 1.0 for the strongest-different heads, in a 1:3 ratio to gp 0.5.
 
-## 3. Implementation order for phase 2 (cheapest and most different first)
+## 3. Implementation order for phase 2 (REVERSED by the user 2026-11-12: hardest and most different first)
 
-1. `doom` (0.5 d): the smallest value, proves the pipeline end to end.
-2. `swarm` (1 d): the most different counter (fighter share) at low risk.
-3. `techrush` (1 d): a Research-only lever, validates that Research bias works.
-4. `leech` (1 d): Secondary/Draft only, no tactical code.
-5. `frontline_pds` (1 d): first Construct lever.
-6. `explorer` (1.5 d): the explore/relic layer; first head whose levers are Activate/Move to unexplored systems.
-7. `warsun` (1.5 d): needs the tech-path helper plus the first "save for a big unit" production script (swarm, in 2, brings the bundle-script pattern).
-8. `raider` (1.5 d): needs the target-weakness helper from `reach`.
-9. `factory` (1.5 d): the production-script heavy one; reuses 6 and 8 helpers.
-10. `starve` (2 d): last because it needs the pass-order query and the Menu timing test; its risk is the highest.
+1. `starve` (2 d): needs the pass order first: use the framework's read if it has one, else ONE small read-only accessor in the core (a single commit); if
+   neither is available with reasonable effort, starve is skipped, said so in the report, and the order goes on with factory.
+2. `factory` (1.5 d): the production-script heavy one.
+3. `raider` (1.5 d): needs the target-weakness helper from `reach`.
+4. `warsun` (1.5 d): the tech-path helper plus a "save for a big unit" production script.
+5. `explorer` (1.5 d): the explore/relic layer.
+6. `frontline_pds` (1 d): the Construct lever.
+7. `leech` (1 d): Secondary/Draft only.
+8. `techrush` (1 d): Research-only lever.
+9. `swarm` (1 d): fighter share counter.
+10. `doom` (0.5 d): the smallest value.
+
+The cheapest heads come last, so decency checks of the early ones may fail more often: non-decent heads are listed in the rows and not integrated, and the
+work goes on with the next. Defaults for every check: `--no-support-trade`, goal seat `lead=product`, rule opponents `--rule-leadership-multi`, `gfrom=2|3`
+(the head starts at that round; counters reported from it on), ONE worker/thread, `CARGO_INCREMENTAL=0`.
 
 Each head ends with its decency check (240 paired seeds, 1,000,000-1,000,239; goal seat vs 3 rule bots v7; TI4_MCTS_CARD_SET=te; `--no-support-trade`;
 gp 0.5 on the search base (scratch-v3 or te-s3 64/16) and on the rule base), the row going into the table below, one commit per head. Total effort
