@@ -52,17 +52,27 @@ if os.environ.get("DIV_TEACHERS"):  # [{"name","path","scale"}]: retrained nets 
         for b, w in (("16/4", 3), ("64/16", 12), ("256/64", 8)):
             W_SOLO[(t["name"], b)] = w * t["scale"]
             W_MULTI[(t["name"], b)] = w * t["scale"]
-# ck4 is the default teacher / reference net of the generation seats (user 2026-11-13: +8.76 +- 2.11 win points vs te-s3 on 960 seeds); te-s3 stays a minor cell
-CK4 = "/root/deploytmp/diversity/nets/ck4/weights.t4w"
-NET["ck4"] = CK4
+# The LATEST checkpoint net (state.json nets[-1], read at table generation) is the default teacher of the generation seats (user 2026-11-13: ck4, then
+# ck5: "the diversity heads should use ck5"): the former te-s3 cells are cells of that net at their old weights, te-s3 stays at a quarter of its old weight,
+# the earlier checkpoint nets stay minor cells (teacher scale 0.5 from the loop), the hybrid greedy seat uses it as its net, the net INNER of goal seats
+# draws from the same cells. Logged in loop/teacher.json by the loop's operator (queue N -> teacher).
+def _latest():
+    try:
+        st = json.load(open("/root/deploytmp/diversity/loop/state.json"))
+        n = [x for x in st["nets"] if x["name"] != "te"][-1]
+        return n["name"], n["path"]
+    except Exception:
+        return "ck4", "/root/deploytmp/diversity/nets/ck4/weights.t4w"
+LATEST, LATEST_PATH = _latest()
+NET[LATEST] = LATEST_PATH
 for _b, _w in (("16/4", 3), ("64/16", 12), ("256/64", 8)):
     for _d in (W_SOLO, W_MULTI):
         if ("te", _b) in _d:
-            _d[("ck4", _b)] = _w
+            _d[(LATEST, _b)] = _w
             _d[("te", _b)] = _d[("te", _b)] * 0.25
 if ("te", "r256/64") in W_SOLO:
-    W_SOLO[("ck4", "r256/64")] = W_SOLO.pop(("te", "r256/64"))
-GREEDY["hyb"] = GREEDY["hyb"].replace(NET["te"], CK4)
+    W_SOLO[(LATEST, "r256/64")] = W_SOLO.pop(("te", "r256/64"))
+GREEDY["hyb"] = GREEDY["hyb"].replace(NET["te"], LATEST_PATH)
 W_GREEDY = {"g1ply": 4, "hyb": 4, "s2": 3}
 LM = "leadership_multi=true"
 VARIANTS = {  # rule-bot variants (v7 + no_support_trade is the base; user 2026-11-12: leadership_multi is the DEFAULT, off in about 22 % of the rule seats)
