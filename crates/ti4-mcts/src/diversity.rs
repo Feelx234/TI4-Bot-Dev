@@ -35,6 +35,8 @@ pub struct SeatXp {
     pub vote: f64,
     /// Tally every own answer of the classes (Leadership tokens, token split labels, production spend) into the game's log, explored or not.
     pub tally: bool,
+    /// Log every own Leadership point (round, yes/no or purchase, tokens, the points' max, influence available, token pools) once at drop (`leadpts`).
+    pub leadlog: bool,
     /// `key=value` overrides of the rule-bot tuning the seat plays with (a rule seat; the harness's tuning is the base).
     pub knobs: Vec<(String, String)>,
 }
@@ -43,7 +45,7 @@ impl SeatXp {
     /// Whether anything is switched on.
     #[must_use]
     pub fn any(&self) -> bool {
-        self.prod > 0.0 || self.lead > 0.0 || self.split > 0.0 || self.pay > 0.0 || self.retreat > 0.0 || self.vote > 0.0 || self.tally || !self.knobs.is_empty()
+        self.prod > 0.0 || self.lead > 0.0 || self.split > 0.0 || self.pay > 0.0 || self.retreat > 0.0 || self.vote > 0.0 || self.tally || self.leadlog || !self.knobs.is_empty()
     }
 
     /// Parse a table line's seat object: `{"prod":0.2,"prod_k":8,"lead":0.3,"split":0.2,"pay":0.1,"retreat":0.1,"vote":0.2,"knobs":"k=v,k=v"}`.
@@ -59,7 +61,7 @@ impl SeatXp {
                 knobs.push((k.trim().to_owned(), val.trim().to_owned()));
             }
         }
-        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(12, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), tally: v.get("tally").and_then(Value::as_bool).unwrap_or(false), knobs })
+        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(12, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), tally: v.get("tally").and_then(Value::as_bool).unwrap_or(false), leadlog: v.get("leadlog").and_then(Value::as_bool).unwrap_or(false), knobs })
     }
 
     /// The tuning this seat plays with: `base` plus the knobs.
@@ -149,6 +151,7 @@ pub struct DiversityAgent {
     lead_pending: Option<u8>,
     lead_tally: [u32; 9],
     split_tally: std::collections::BTreeMap<String, u32>,
+    lead_pts: Vec<Value>,
 }
 
 fn unit(h: u64) -> f64 {
@@ -171,7 +174,7 @@ fn answer_index(a: &Answer, q: &Q, choice: &Choice, pos: &Position) -> Option<us
 impl DiversityAgent {
     #[must_use]
     pub fn new(seat: u8, game: u64, inner: Box<dyn SeatAgent>, xp: SeatXp, tuning: Option<ti4_rule_bot::tuning::Tuning>) -> Self {
-        Self { seat, game, inner, xp, tuning, lead_pending: None, lead_tally: [0; 9], split_tally: std::collections::BTreeMap::new() }
+        Self { seat, game, inner, xp, tuning, lead_pending: None, lead_tally: [0; 9], split_tally: std::collections::BTreeMap::new(), lead_pts: Vec::new() }
     }
 
     fn rate(&self, c: Cls) -> f64 {
@@ -216,7 +219,11 @@ impl DiversityAgent {
         let max = u8::try_from(max.clamp(0, 7)).unwrap_or(0);
         let r = self.h(pos, 977);
         if yesno {
-            // Flip: a rule "yes" becomes "no"; a rule "no" becomes "yes" with a random count at the purchase question that follows.
+            // The follow question: a flip in 20 % of its explored draws (about 10 % of all explored Leadership draws); else the purchase question
+            // that follows is explored instead.
+            if r % 100 >= 20 {
+                return None;
+            }
             if rule >= 1 {
                 let (dec, _) = crate::choose::lead_decision(pos, choice, q, 0).ok()?;
                 return Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": 0, "mode": "flip"})));
@@ -224,7 +231,7 @@ impl DiversityAgent {
             if max == 0 {
                 return None;
             }
-            self.lead_pending = Some(1 + (r % u64::from(max)) as u8);
+            self.lead_pending = Some(1 + (r / 100 % u64::from(max)) as u8);
             let (dec, _) = crate::choose::lead_decision(pos, choice, q, 1).ok()?;
             return Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": self.lead_pending, "mode": "flip_yes"})));
         }
@@ -232,13 +239,27 @@ impl DiversityAgent {
             Ask::Production(PAsk::Purchase(a)) => (a.min, a.max),
             _ => return None,
         };
-        let (mode, n) = match r % 4 {
-            0 => ("zero", 0u8),
-            1 => ("min", amin),
-            2 => ("product", crate::choose::product_tokens(pos).unwrap_or(amin)),
-            _ => ("random", (self.h(pos, 4242) % (u64::from(amax) + 1)) as u8),
+        // Modes of the purchase question: zero 10 % (only where 0 is allowed and differs from the rule), minimum 15 %, the product's count 20 %,
+        // uniform 0..max 20 %, the rule's answer shifted by -2..+3 tokens 35 % (symmetric around the rule answer except the +3).
+        let pick = r % 100;
+        let shift = [-2i64, -1, 1, 2, 3, 1][(self.h(pos, 555) % 6) as usize];
+        let (mode, mut n) = if pick < 10 && amin == 0 && rule != 0 {
+            ("zero", 0i64)
+        } else if pick < 25 {
+            ("min", i64::from(amin))
+        } else if pick < 45 {
+            ("product", i64::from(crate::choose::product_tokens(pos).unwrap_or(amin)))
+        } else if pick < 65 {
+            ("random", (self.h(pos, 4242) % (u64::from(amax) + 1)) as i64)
+        } else {
+            ("shift", i64::from(rule) + shift)
         };
-        let n = n.clamp(amin, amax);
+        n = n.clamp(i64::from(amin), i64::from(amax));
+        if n == i64::from(rule) && mode != "zero" {
+            // an explored draw differs from the rule's answer where the question allows it
+            n = if n < i64::from(amax) { n + 1 } else { n - 1 }.clamp(i64::from(amin), i64::from(amax));
+        }
+        let n = n as u8;
         let (dec, _) = crate::choose::lead_decision(pos, choice, q, n).ok()?;
         Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": n, "mode": mode})))
     }
@@ -301,6 +322,17 @@ impl SeatAgent for DiversityAgent {
                     _ => {}
                 }
             }
+            if self.xp.leadlog && let Some((q, Cls::Lead)) = &cls {
+                let yesno = q.ids.iter().any(|i| i == "yes") && q.ids.iter().any(|i| i == "no");
+                let (_, max, avail, goods) = crate::choose::lead_max(pos).unwrap_or(("", -1, -1, -1));
+                let seen = pos.seen_for(ti4_engine_core::Seat(self.seat));
+                let (tac, st, fl) = seen.seat(ti4_engine_core::Seat(self.seat)).map_or((-1, -1, -1), |v| (v.tactic_tokens, v.strategic_tokens, v.fleet_tokens));
+                let (amin, amax) = match choice.ask {
+                    Ask::Production(PAsk::Purchase(a)) => (i64::from(a.min), i64::from(a.max)),
+                    _ => (-1, -1),
+                };
+                self.lead_pts.push(json!([pos.round(), u8::from(yesno), Self::rule_tokens(pos, &d, q, choice), max, avail, goods, tac, st, fl, amin, amax]));
+            }
             Ok(d)
         })();
         if let Some(s) = saved {
@@ -317,6 +349,9 @@ impl SeatAgent for DiversityAgent {
 
 impl Drop for DiversityAgent {
     fn drop(&mut self) {
+        if self.xp.leadlog {
+            log(json!({"kind": "leadpts", "seat": self.seat, "pts": std::mem::take(&mut self.lead_pts), "cols": ["round", "yesno", "tokens", "max", "influence", "goods", "tactic", "strategic", "fleet", "ask_min", "ask_max"]}));
+        }
         if self.xp.tally {
             log(json!({"kind": "tally", "seat": self.seat, "lead_tokens": self.lead_tally, "split": self.split_tally}));
         }

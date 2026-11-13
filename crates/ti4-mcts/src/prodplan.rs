@@ -268,19 +268,52 @@ pub fn candidates(leaves: &[Leaf], costs: &[(String, i64)], rule: &[String]) -> 
     out
 }
 
-/// The candidates of an EXPLORED window (diversity lane): [`candidates`] without the empty bundle ("save": the window's activation or token is
-/// spent, building nothing is never a sensible alternative; a seat without spendable resources has only empty leaves, so nothing is explored),
-/// plus up to four more non-empty bundles drawn by hash from the legal ones that spend at least half of the rule bundle's cost, as another unit mix.
+/// The maximal bundles of a window: legal bundles to which no unit can be added (no other legal bundle holds at least the same units and
+/// more), so the slots, the money and the supply of the window are used as far as the window allows.
+#[must_use]
+pub fn maximal(leaves: &[Leaf]) -> Vec<Leaf> {
+    let mut names: Vec<String> = Vec::new();
+    let vec_of = |l: &Leaf, names: &mut Vec<String>| -> Vec<i64> {
+        let mut v = vec![0i64; names.len()];
+        for k in &l.seq {
+            let (n, u, _) = classify(k);
+            let i = names.iter().position(|x| x == u).unwrap_or_else(|| {
+                names.push(u.to_owned());
+                v.push(0);
+                names.len() - 1
+            });
+            if i >= v.len() {
+                v.resize(i + 1, 0);
+            }
+            v[i] += n;
+        }
+        v
+    };
+    let mut vs: Vec<Vec<i64>> = leaves.iter().map(|l| vec_of(l, &mut names)).collect();
+    for v in &mut vs {
+        v.resize(names.len(), 0);
+    }
+    leaves
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !vs.iter().enumerate().any(|(j, w)| j != *i && w != &vs[*i] && w.iter().zip(&vs[*i]).all(|(a, b)| a >= b)))
+        .map(|(_, l)| l.clone())
+        .collect()
+}
+
+/// The candidates of an EXPLORED window (diversity lane): the rule bundle first, then only MAXIMAL non-empty bundles ([`maximal`]): the named
+/// shapes of [`candidates`] (all-ground, fighters, capital, mid-ships, max-spend, max-units, cheaper, more) computed over the maximal bundles, plus up
+/// to six more maximal bundles drawn by hash (another unit mix). Never the empty bundle (the activation or token is spent; a seat without
+/// spendable resources has only the empty leaf, so nothing is explored) and never a lone small bundle that leaves slots and money unused.
 #[must_use]
 pub fn explore_candidates(leaves: &[Leaf], costs: &[(String, i64)], rule: &[String], salt: u64) -> Vec<Candidate> {
-    let mut out: Vec<Candidate> = candidates(leaves, costs, rule).into_iter().enumerate().filter(|(i, c)| *i == 0 || !c.seq.is_empty()).map(|(_, c)| c).collect();
-    let rule_spent = out.first().map_or(0, |c| c.spent);
-    let pool: Vec<&Leaf> = leaves.iter().filter(|l| !l.seq.is_empty() && l.spent * 2 >= rule_spent).collect();
-    for i in 0..4u64 {
-        if pool.is_empty() {
+    let max_leaves: Vec<Leaf> = maximal(leaves).into_iter().filter(|l| !l.seq.is_empty()).collect();
+    let mut out: Vec<Candidate> = candidates(&max_leaves, costs, rule).into_iter().enumerate().filter(|(i, c)| *i == 0 || !c.seq.is_empty()).map(|(_, c)| c).collect();
+    for i in 0..6u64 {
+        if max_leaves.is_empty() {
             break;
         }
-        let l = pool[(mix(salt, 1000 + i) % pool.len() as u64) as usize];
+        let l = &max_leaves[(mix(salt, 1000 + i) % max_leaves.len() as u64) as usize];
         let mut seq = l.seq.clone();
         seq.sort();
         if !out.iter().any(|c| {
