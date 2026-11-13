@@ -331,7 +331,7 @@ pub fn clear_counters() {
 }
 
 /// The candidates of a tree decision with the waste pruning (`cfg.prune`) at the own seat `own`: an `Activate` question keeps the
-/// options with a live reason ([`live_reasons`]; when none has one, the hard filter's candidates `base` stay); a token-paid `Secondary`
+/// candidates with a live reason ([`live_reasons`]; when none has one, the hard filter's candidates `base` stay); a token-paid `Secondary`
 /// follow is dropped when [`follow_dead`] (the decline stays); the action menu loses its tactical action when no system has a live
 /// reason ([`any_live_activation`]; only when another option stays). Every other question, and every question of another seat: `base`.
 #[must_use]
@@ -342,12 +342,12 @@ pub fn candidates(pos: &Position, choice: &Choice, base: Vec<usize>, cfg: &Waste
     if filter::is_activation(&choice.ask) {
         let Some(seen) = pos.seen() else { return base };
         let cx = ActCx::of(&seen, choice.actor);
-        let live: Vec<usize> = choice
-            .opts
+        // Only drops: an option the hard filter dropped is not put back (its extra live reasons are rare and mostly speculative; adding
+        // them grew the in-tree candidate lists by more than the pruning removed in a pilot).
+        let live: Vec<usize> = base
             .iter()
-            .enumerate()
-            .filter(|(_, o)| filter::system_of(o).is_none_or(|s| live_reasons(&seen, choice.actor, s, &cx) != 0))
-            .map(|(i, _)| i)
+            .copied()
+            .filter(|i| choice.opts.as_slice().get(*i).and_then(filter::system_of).is_none_or(|s| live_reasons(&seen, choice.actor, s, &cx) != 0))
             .collect();
         let out = if live.is_empty() { base.clone() } else { live };
         let dropped = base.iter().filter(|i| !out.contains(i)).count() as u64;

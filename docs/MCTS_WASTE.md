@@ -86,3 +86,108 @@ on, an enemy unit next to mine, Dark Energy Tap exploration, an action card of t
 anomaly, Upgrade with a cruiser there, Rally with enemy ships); and its reach is not exact: in 6 rule-bot games 40 of 5,584 options it
 dropped were used by the rule bot (a carrier into a nebula, a dreadnought out of a home system), so about 0.7 % of its drops are real
 moves (an engine reach gap, reported here, not fixed).
+
+## 2. Detectors, pruning and penalty (phase 2)
+
+Seat keys: `waste=prune|pen|both|off` (default off), `wpen=<win share>` (default 0.02 when the mode asks for a penalty). Both act at
+the OWN seat only (the root's actor): the opponents' nodes keep their real policy (memory rule: new searched decisions branch only at
+the own seat). Counters per game in the result line `waste_ctr` (per seat: own `Activate` questions seen `act_q`, options dropped
+`act_pruned`, questions left with one candidate `act_forced`, own action menus `menu_q` and tactical actions dropped `menu_pruned`,
+follow questions `fol_q` and follows dropped `fol_pruned`, real-game questions changed `root_pruned`, penalised nodes `pen_act`,
+`pen_fol`).
+
+### 2a. Hard filters (provably dead from the position)
+
+`waste::live_reasons(seen, me, system)`: a system the hard filter keeps stays a candidate only with a LIVE reason:
+
+| reason | live when | rule justification |
+|---|---|---|
+| MOVE | `Seen::movable_into` lists a unit of mine (as the hard filter), or the system is an anomaly with a ship of mine within three steps (board adjacency and printed wormholes) | movement (89.2); the anomaly clause covers the reach gap found by the tests (a carrier moved into a nebula the reach did not list) |
+| PRODUCE | a unit of mine with PRODUCTION stands there AND I can pay at least 1 resource (`available_spend`, planets + trade goods + faction terms) or own Sarween Tools | production (68): the cheapest purchase costs 1 (two fighters / two infantry); Sarween makes a cost-1 purchase free |
+| SHOOT | my SPACE CANNON there or DEEP SPACE CANNON next door AND an enemy ship in the system | space cannon offense (77.3: the active player's PDS fires only at other players' ships in the active system) |
+| INVADE | my units are there AND (an enemy unit is there, or my ground forces in the space area and a planet I do not control, or my ships and Dark Energy Tap) | invasion (bombardment, landing: 49) and combat need no movement; Dark Energy Tap explores a frontier token where my ships are |
+| CARD | I hold Harness Energy and the system is an anomaly, Upgrade and my cruiser is there, or Rally and an enemy ship is there | the three action cards whose window is "after you activate a system" and that do something by themselves (Flank Speed, Lost Star Chart, Nav Suite, Solar Flare, In the Silence of Space only help a move, which MOVE covers) |
+
+Pruning (`waste::candidates`) keeps the hard filter's candidates that have a live reason; nothing is added (a pilot that also put back
+options the hard filter drops, e.g. INVADE, grew the in-tree lists by more than it removed); when none is live the hard filter's list
+stays. The other kinds:
+
+* **Menu**: the tactical action is dropped when no system without my command token has a live reason (`any_live_activation`), only
+  when another option stays (pass, a strategic action, a component action). A tactical action with every system dead only stalls, at
+  the price of a token.
+* **Secondary**: a token-paid follow (`Strategy(Follow{costs_token})`) is dropped (the decline always stays) when
+  `waste::follow_dead`: Construction with no planet where a PDS or a space dock is allowed (plastic left, 79.2 structure limits,
+  demilitarised planets) ; Warfare's home production (te secondary: "use PRODUCTION in your home system") with less than 1 resource and
+  no Sarween; Diplomacy whose exhausted planets are all worth 0 (resources + influence). Everything else the engine already refuses
+  to ask (`strategy::can_do_something`: Technology unaffordable at 4 resources, Diplomacy without an exhausted planet, Trade at the
+  commodity limit, Warfare without production capacity, Imperial with every secret scored). Politics (two action cards) and Imperial
+  below the limit always yield; Imperial at the secret limit is a swap (draw, then return one: a choice, not provably dead).
+* Not pruned: `Construct` (every placement places a structure), `Move` (a move always changes the board), component actions (none
+  in scope costs a token for nothing: Orbital Drop always places two infantry). Hidden information is never used: the detectors read
+  the public board, the seat's own resources, technologies and hand.
+
+### 2b. Penalty (dead after the fact)
+
+When the own seat activates a system (or pays a token for a follow) inside the tree, the node of that edge records a snapshot
+(`Track`); the track is carried down the tree while the action is still on, and at the first node where it is over (a turn question,
+Thunder's Edge Warfare's redistribution or a follower's question for an activation, another phase or round) the snapshot is compared:
+the activation was dead when the board (every unit, control), the seat's points, goods, commodities, cards, technologies, fragments
+are as before and no token was gained; a chance node on the way (dice) ends the track without a penalty. That node gets `pen = wpen`;
+every value backed up through it moves `wpen` of the own seat's win share to the other seats (the vector keeps its sum). The search's
+continuation (the rule bot plays the delegated rest of the action) is what shows "nothing happened", so this catches the dead
+activations with a live reason: movers that did not move.
+
+Not done: Diplomacy's readied planets unspent at the end of the round (0.71 per game for the net) need a horizon to the end of the
+action phase that a 64-simulation tree rarely reaches.
+
+### Tests (`crates/ti4-mcts/src/waste_tests.rs`, real positions of rule-bot games)
+
+* `a_dead_activation_changes_nothing_and_a_useful_one_is_never_dead`: every option of every activation question in 6 games is
+  played out by the rule bot: every option the detector drops beyond the hard filter (73) changes nothing; 2,633 useful options;
+  the hard filter's own drops that the rule bot used: 40 of 5,584 (the reach gap, reported).
+* `a_useful_real_activation_was_live`: every activation the rule bot made that changed something had a live reason.
+* `a_dead_follow_yields_nothing_and_the_decline_stays`: a follow called dead yields nothing when played; the decline is always kept;
+  another seat's question is never pruned.
+* `the_menu_drops_the_tactical_action_only_when_every_activation_is_dead`.
+* `the_penalty_keeps_the_sum_and_marks_a_dead_activation`: the shift keeps the sum, a dead activation is penalised, a live one not,
+  another seat's action is never tracked.
+
+## 3. Bench (phase 3)
+
+Same 960 paired seeds and conditions as section 1 (te cards, Support knob on, rule bots v7 with `leadership_multi` on, net seat te-s3
+64/16 m 8 Gumbel 0 `lead=product`), the flags on the net seat only, the meter on in every row. Paired differences are against the
+`base` row (same binary family, flags off). P(improve) = normal approximation of the paired mean. Rows in
+`/root/deploytmp/waste/results/*.jsonl`. One `prune` game failed in the engine (seed 1,000,790: `TurnGap(ReplayDiverged)` at a rule
+bot's capacity removal), dropped from its pairs.
+
+| row | win % (95 %) | VP | d win vs base (SE) | P(improve) | d VP (SE) | P(improve) | s/game | dead activations /game | provably dead /game | dead token follows /game |
+|---|---|---|---|---|---|---|---|---|---|---|
+| base (flags off) | 58.5 (+-3.1) | 8.58 | | | | | 9.4 | 3.29 | 2.32 | 0.05 (+0.14 Imperial swaps) |
+| prune | 58.8 (+-3.1) | 8.71 | +0.3 (1.9) | 57 % | +0.13 (0.07) | 97 % | 6.5 | 2.98 | 0.36 | 0.06 (+0.14) |
+| pen 0.02 | 60.6 (+-3.1) | 8.76 | +2.1 (2.0) | 85 % | +0.18 (0.08) | 99 % | 7.9 | 1.15 | 1.15 | 0.01 (+0.03) |
+| **both (prune + pen 0.02)** | **62.2 (+-3.1)** | **8.81** | **+3.6 (2.1)** | **96 %** | **+0.23 (0.08)** | **100 %** | 6.7 | **0.99** | 0.21 | 0.01 (+0.04) |
+
+both vs pen: +1.6 win (SE 1.9, P 79 %), +0.05 VP; both vs prune: +3.3 win (SE 2.0, P 95 %), +0.10 VP.
+
+What each part does (meter, net seat, per game):
+
+* **prune** removes the provable waste (provably dead activations 2.32 -> 0.36; the rest are the passed-through questions where
+  nothing was live) but the net substitutes another empty activation: "a unit could move in, nothing moved" rises 1.49 -> 2.52, so
+  dead activations only fall 3.29 -> 2.98. The searches are smaller (about 1.7 own `Activate` candidates fewer per question, 4.5
+  questions a game left with one candidate) and the games faster.
+* **pen** is what changes behaviour: the search sees, through the rule bot's continuation, that the action did nothing and the
+  node loses 0.02; dead activations 3.29 -> 1.15, "moved nothing" 1.49 -> 0.47, the net takes about 0.3 fewer tactical actions a
+  game. It also cuts the paid follows that yielded nothing (0.05 -> 0.01) and the Imperial swaps (0.14 -> 0.03).
+* **both** combines them: dead activations 0.99 per game (from 3.29: -70 %, the rule bot's level is 0.98), 0.21 provably dead.
+  The remaining net waste is mostly Diplomacy's unspent readied planets (0.65 per game, not addressed) and activations with movers
+  that did not move (0.72).
+* The menu prune almost never fires (0.1 per game): with the extra live reasons (an anomaly with a ship within three steps) a
+  completely dead map is rare, and the penalty removes the stalls anyway ("every system dead" 0.74 -> 0.00).
+* Speed: the rows ran on a box at load 13-18 (other lanes), so seconds per game compare only roughly; the detectors cost no
+  measurable time (prune and both are faster than base: fewer candidates).
+
+Game length is unchanged (7.0 rounds in every row).
+
+**Recommendation: adopt `waste=both,wpen=0.02` for the net seat** (+3.6 points of win share, +0.23 VP, P(improve) 96 % / 100 %,
+cheap, own seat only). Feature data: the flags change the searched policy targets (fewer dead activations in the improved policy),
+which is what the user wants the net to learn; turn them on in the generator when adopting.
