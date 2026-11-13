@@ -42,7 +42,7 @@ def load_net_time(path: str | Path, schema) -> Net:
 
 def features(net: Net, shards: list[Shard], batch: int = 512) -> dict:
     """Frozen trunk: per record the head input [h, actor seat token] and the labels."""
-    xs, tls, game, nrec = [], [], [], []
+    xs, tls, game, nrec, facs, acts = [], [], [], [], [], []
     with torch.no_grad():
         for sh in shards:
             tl = np.asarray(sh.a["tl"]) if "tl" in sh.a else None
@@ -56,12 +56,14 @@ def features(net: Net, shards: list[Shard], batch: int = 512) -> dict:
                 xs.append(torch.cat([h, tokens[:, sh.schema.max_sys]], dim=-1))
             tls.append(tl)
             game.append(keys)
+            facs.append(np.asarray(sh.meta('faction')))
+            acts.append(np.asarray(sh.meta('actor')))
     x = torch.cat(xs)
     tl = torch.from_numpy(np.concatenate(tls).astype(np.float32))
     g = np.concatenate(game)
     _, inv, cnt = np.unique(g, return_inverse=True, return_counts=True)
     w = torch.from_numpy(np.minimum(1.0, 10.0 / cnt[inv]).astype(np.float32))
-    return {"x": x, "tl": tl, "game": g, "w": w}
+    return {"x": x, "tl": tl, "game": g, "w": w, "fac": np.concatenate(facs), "actor": np.concatenate(acts)}
 
 
 def head_forward(net: Net, x: torch.Tensor) -> torch.Tensor:
@@ -211,7 +213,7 @@ def main(argv=None) -> None:
             torch.save(d, cache)
     if args.eval_shards:
         de = features(net, load_shards(args.eval_shards))
-        d = {"x": torch.cat([d["x"], de["x"]]), "tl": torch.cat([d["tl"], de["tl"]]), "game": np.concatenate([d["game"], de["game"]]), "w": torch.cat([d["w"], de["w"]])}
+        d = {"x": torch.cat([d["x"], de["x"]]), "tl": torch.cat([d["tl"], de["tl"]]), "game": np.concatenate([d["game"], de["game"]]), "w": torch.cat([d["w"], de["w"]]), "fac": np.concatenate([d["fac"], de["fac"]]), "actor": np.concatenate([d["actor"], de["actor"]])}
         n_train = len(d["x"]) - len(de["x"])
     game = d["game"]
     held_game = ((game // 1_000_003) // 24) % args.held_mod == args.held_mod - 1  # by seed, whole games
@@ -220,7 +222,8 @@ def main(argv=None) -> None:
         held_game = (gi < args.held_upto) & (gi % args.held_mod == args.held_mod - 1)
         sd = game // 1_000_003
         gn = (sd - 50_000_016) // 24  # the distillation batch (seeds 50,000,016+24i): every held-mod-th game held out as well
-        held_game = held_game | ((sd >= 50_000_000) & (gn % args.held_mod == args.held_mod - 1))
+        held_game = held_game | ((sd >= 50_000_000) & (sd < 60_000_000) & (gn % args.held_mod == args.held_mod - 1))
+        held_game = held_game | ((sd >= 60_000_000) & ((sd - 60_000_000) % args.held_mod == args.held_mod - 1))  # the faction/place batch (seeds 60,000,000+i)
     if args.eval_shards:
         held_game = np.arange(len(game)) >= n_train
     held = torch.from_numpy(np.nonzero(held_game)[0])
@@ -255,6 +258,15 @@ def main(argv=None) -> None:
             print(f"epoch {ep}: train loss {float(loss):.4f}, held nll {hl:.4f}")
     net.load_state_dict(best_state, strict=False)
     rep = {"train": evaluate(net, d, train, tl_true), "held": evaluate(net, d, held, tl_true), "args": vars(args)}
+    by = {}
+    for f in sorted(set(d["fac"][held.numpy()].tolist())):
+        rows = held[torch.from_numpy(d["fac"][held.numpy()] == f)]
+        if len(rows) > 200:
+            r = evaluate(net, d, rows, tl_true)
+            errs = [abs(p - e) for j, n, p, e in r["calibration"] if 2 <= j <= 10]
+            by[int(f)] = {"records": r["records"], "nll": r["nll"], "pred_mean_remaining": r["pred_mean_remaining"], "true_mean_remaining": r["true_mean_remaining"], "mae": r["mae_remaining"], "calib_err_slots_2_10": sum(errs) / max(1, len(errs))}
+    rep["by_faction"] = by
+    print("by faction", json.dumps(by))
     (out / "report.json").write_text(json.dumps(rep, indent=1))
     print(json.dumps({k: v for k, v in rep["held"].items() if k != "calibration"}))
     if args.naive == "aware" and args.cut is None:
