@@ -155,7 +155,7 @@ fn a_useful_real_activation_was_live() {
 
 #[test]
 fn a_dead_follow_yields_nothing_and_the_decline_stays() {
-    let cfg = WasteCfg { prune: true, pen: 0.0 };
+    let cfg = WasteCfg { prune: true, ..WasteCfg::default() };
     let mut follows = 0;
     for seed in SEEDS.iter().chain(&[1_000_003, 1_000_004]) {
         walk(*seed, |pos, choice| {
@@ -192,7 +192,7 @@ fn the_penalty_keeps_the_sum_and_marks_a_dead_activation() {
     assert!((p.iter().sum::<f32>() - 1.0).abs() < 1e-6);
     assert!((p[1] - 0.27).abs() < 1e-6 && (p[0] - 0.41).abs() < 1e-6);
     assert_eq!(waste::penalised(&v, 1, 0.0), v);
-    let cfg = WasteCfg { prune: false, pen: 0.03 };
+    let cfg = WasteCfg { pen: 0.03, ..WasteCfg::default() };
     let mut marked = 0;
     let mut kept_alive = 0;
     walk(SEEDS[0], |pos, choice| {
@@ -230,7 +230,7 @@ fn the_penalty_keeps_the_sum_and_marks_a_dead_activation() {
 
 #[test]
 fn the_menu_drops_the_tactical_action_only_when_every_activation_is_dead() {
-    let cfg = WasteCfg { prune: true, pen: 0.0 };
+    let cfg = WasteCfg { prune: true, ..WasteCfg::default() };
     let (mut pruned, mut kept) = (0, 0);
     for seed in SEEDS {
         walk(seed, |pos, choice| {
@@ -264,4 +264,92 @@ fn the_menu_drops_the_tactical_action_only_when_every_activation_is_dead() {
     }
     assert!(kept > 20, "kept {kept}");
     let _ = pruned;
+}
+
+#[test]
+fn done_moving_is_dropped_only_when_the_activation_would_stay_dead() {
+    let cfg = WasteCfg { wmove: true, ..WasteCfg::default() };
+    let (mut dropped, mut bot_done_dead, mut kept) = (0, 0, 0);
+    for seed in SEEDS.iter().copied().chain([1_000_003, 1_000_004, 1_000_005]) {
+        walk(seed, |pos, choice| {
+            if !matches!(choice.ask, Ask::Tactical(ti4_engine_core::choice::tactical::Ask::Move { .. })) {
+                return;
+            }
+            let Some(done) = (0..choice.opts.len()).find(|i| matches!(choice.opts.as_slice()[*i], Opt::Tactical(ti4_engine_core::choice::tactical::Opt::DoneMoving))) else { return };
+            let base: Vec<usize> = (0..choice.opts.len()).collect();
+            let c = waste::candidates(pos, choice, base.clone(), &cfg, choice.actor.0, false);
+            assert!(!c.is_empty());
+            if c.contains(&done) {
+                kept += 1;
+                return;
+            }
+            dropped += 1;
+            // Ending the movement here (what the dropped option does) leaves the activation without any effect.
+            let mut p = pos.fork();
+            let pre = Snap::of(&p);
+            p.answer(choice.pick(done).unwrap()).unwrap();
+            finish(&mut p, pos.round());
+            let mut post = Snap::of(&p);
+            let s = usize::from(choice.actor.0);
+            post.vp[s] = post.vp[s].max(pre.vp[s]);
+            post.hand[s] = post.hand[s].max(pre.hand[s]);
+            assert!(pre.same_for(&post, s), "seed {seed}: ending the movement was useful\n{pre:?}\n{post:?}");
+            bot_done_dead += 1;
+            // Another seat's question is never touched.
+            assert_eq!(waste::candidates(pos, choice, base.clone(), &cfg, (choice.actor.0 + 1) % 4, false), base);
+        });
+    }
+    eprintln!("done moving dropped {dropped} (all dead when played: {bot_done_dead}), kept {kept}");
+    assert!(dropped > 0 && kept > 0);
+}
+
+#[test]
+fn a_diplomacy_follow_without_outlet_is_never_spent() {
+    let cfg = WasteCfg { wdip: true, ..WasteCfg::default() };
+    let (mut asked, mut dead, mut spent_any) = (0, 0, 0);
+    for seed in SEEDS.iter().copied().chain([1_000_003, 1_000_004, 1_000_005, 1_000_006, 1_000_007]) {
+        walk(seed, |pos, choice| {
+            let Some(card) = waste::token_follow(&choice.ask) else { return };
+            if card.data().kind != ti4_engine_core::generated::StrategyCardKind::Diplomacy {
+                return;
+            }
+            asked += 1;
+            let base: Vec<usize> = (0..choice.opts.len()).collect();
+            let c = waste::candidates(pos, choice, base.clone(), &cfg, choice.actor.0, false);
+            assert!(c.iter().any(|i| matches!(choice.opts.as_slice()[*i], Opt::Strategy(strategy::Opt::Skip))));
+            if c.len() == base.len() {
+                return;
+            }
+            dead += 1;
+            // Follow anyway, play the rest of the action phase: the planets the follow readied are never exhausted again.
+            let me = choice.actor;
+            let follow = (0..choice.opts.len()).find(|i| matches!(choice.opts.as_slice()[*i], Opt::Strategy(strategy::Opt::Follow))).unwrap();
+            let seen = pos.seen_for(me);
+            let exhausted: Vec<_> = seen.controlled_planets(me).as_slice().iter().map(|(_, p)| *p).filter(|p| !seen.planet_is_ready(*p)).collect();
+            let mut p = pos.fork();
+            p.answer(choice.pick(follow).unwrap()).unwrap();
+            let mut bot = RuleBotAgent::seeing();
+            let round = pos.round();
+            let mut readied: Vec<_> = Vec::new();
+            let mut spent = false;
+            for _ in 0..20_000 {
+                let PosNode::Decide(ch) = p.node() else { break };
+                if p.round() != round || p.seen().is_some_and(|s| s.phase() != Phase::Action) {
+                    break;
+                }
+                let s = p.seen_for(me);
+                if readied.is_empty() {
+                    readied = exhausted.iter().copied().filter(|q| s.planet_is_ready(*q)).collect();
+                } else {
+                    spent |= readied.iter().any(|q| !s.planet_is_ready(*q));
+                }
+                let ch = ch.clone();
+                let d = bot.decide(&p, &ch).unwrap();
+                p.apply(d).unwrap();
+            }
+            spent_any += usize::from(spent);
+        });
+    }
+    eprintln!("diplomacy follow questions {asked}, no outlet {dead}, of them spent anyway {spent_any}");
+    assert_eq!(spent_any, 0);
 }

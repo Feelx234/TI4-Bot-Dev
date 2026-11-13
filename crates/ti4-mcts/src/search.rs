@@ -945,6 +945,13 @@ impl<'a> Searcher<'a> {
         };
         self.stats.max_depth = self.stats.max_depth.max(path.len() as u64 - 1);
         self.note_depth(&path, leaf);
+        // Token shaping (`tokv`): the leaf's value gains `tokv` per tactical + strategy token the own seat still holds at the leaf.
+        let mut value = value;
+        if self.cfg.waste.tokv > 0.0
+            && let Some(p) = path.last().and_then(|id| self.tree.node(*id).pos.as_ref())
+        {
+            value = crate::waste::penalised(&value, self.own, -self.cfg.waste.tokv * crate::waste::own_tokens(p, self.own));
+        }
         // The waste penalty: a node's penalty (the edge into it) counts for it and every node above it on the path.
         let mut pen = 0.0f32;
         for &id in path.iter().rev() {
