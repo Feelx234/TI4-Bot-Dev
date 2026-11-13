@@ -24,8 +24,12 @@ BUD = {"16/4": "sims=16/4", "64/16": "sims=64/16", "256/64": "sims=256/64", "r64
 COST = {"16/4": 1.5, "64/16": 5.4, "256/64": 21.0, "r64/16": 6.0, "r256/64": 21.0, "g1ply": 0.8, "hyb": 6.5, "s2": 5.5, "rule": 0.0}  # worker-seconds per search seat (te redo solo rows)
 BASE = 1.3
 
+import os
+WASTE = {"on": os.environ.get("DIV_WASTE") == "1"}  # core-mcts-waste-1 (`waste=both,wpen=0.02`): the NET seats of plain cells only (not rule, greedy, goal seats)
+
 def net_spec(net, b):
-    return f"mcts:net={NET[net]},{BUD[b]},m=8,gumbel=1,full=0.25,lead=product"
+    w = ",waste=both,wpen=0.02" if WASTE["on"] else ""
+    return f"mcts:net={NET[net]},{BUD[b]},m=8,gumbel=1,full=0.25,lead=product{w}"
 
 GREEDY = {
     "g1ply": f"mcts:greedy={G1},from=3,early=rule,crit=max,lead=product",
@@ -95,11 +99,13 @@ def seat(r, kind):
             return f"goal({g['name']},gp={gp},gfrom={gf},guntil={gu},ghand=8{g.get('extra', '')})", "%s:gfrom%d:guntil%d" % (g["name"], gf, gu)
         g = r.choices(GOALS, [x["weight"] for x in GOALS])[0]
         u = r.random()
+        waste_was, WASTE["on"] = WASTE["on"], False  # goal seats stay unchanged
         gk = ""
         if u < 0.25: base, bcell, bcost, gk = "rule", "rule", 0.0, "leadership_multi=true"
         elif u < 0.75: base, bcell, bcost, _ = seat(r, "multi")
         elif u < 0.90: base, bcell, bcost, _ = seat(r, "greedy")
         else: base, bcell, bcost, _ = seat(r, "net")
+        WASTE["on"] = waste_was
         w1, c1 = wrapper(g, base == "rule")
         spec, cell = f"{w1}:{base}", c1
         if r.random() < 0.08 and len(GOALS) > 1:
@@ -157,7 +163,7 @@ def build(seed):
         xp.append(x or None)
     cost = BASE + sum(costs)
     return {"id": f"dv-{seed}", "seed": seed, "place": 0, "seats": seats, "players": ["x"] * 4, "xp": xp, "type": typ, "sub": sub,
-            "cells": cells, "xprof": prof, "est": round(cost, 1)}
+            "cells": cells, "xprof": prof, "est": round(cost, 1), "waste": WASTE["on"]}
 
 def main():
     out = sys.argv[1]
@@ -165,6 +171,8 @@ def main():
     first = int(sys.argv[3]) if len(sys.argv) > 3 else 4000000
     if len(sys.argv) > 4:
         GOALS.extend(json.load(open(sys.argv[4])))
+    if first >= 4050000:  # queue 5 onward (seeds 4,000,000 + 10,000 q): the net seats play with the waste flag
+        WASTE["on"] = True
     rows = [build(first + i) for i in range(n)]
     random.Random(1).shuffle(rows)
     with open(out, "w") as f:
