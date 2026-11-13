@@ -280,7 +280,14 @@ pub const LEAF_COMPONENTS: usize = 32;
 /// The rival entries exist with a seat-general head (`Out::time_r`), else they stay 0.
 
 thread_local! {
+    /// The seat the search runs for (set by the root of a search with the fallback on): the leaf vector reads THIS seat's time heads at any leaf.
+    static OWN_SEAT: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
     static LEAF_VEC: std::cell::Cell<Option<(u8, [f32; LEAF_COMPONENTS])>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set (or clear) the seat the fallback compares.
+pub fn set_own_seat(seat: Option<u8>) {
+    OWN_SEAT.with(|o| o.set(seat));
 }
 
 /// Take (and clear) the last leaf's component vector.
@@ -455,29 +462,39 @@ impl Evaluator for NetEvaluator {
             value[0] = v0;
             if !out.mile.is_empty() {
                 let ph = pos.phase_ix();
-                let mut c = [0.0f32; LEAF_COMPONENTS];
-                c[0] = v0;
-                c[1] = -time_summary(&out.time, ph, m.gamma).1;
-                let own: Vec<f32> = (1..=10).map(|k| if k == 10 { time_summary(&out.time, ph, m.gamma).1 } else { level_time(&out, ph, k) }).collect();
-                for k in 1..=10 {
-                    c[1 + (10 - k)] = -own[k - 1];
-                }
                 let (tn, mn) = (ti4_mcts_net::TIME_OUT, ti4_mcts_net::MILE_OUT);
-                if out.time_r.len() >= 3 * tn && out.mile_r.len() >= 3 * mn {
-                    let rival = |r: usize, k: usize| -> f32 {
-                        let (t, mi) = (&out.time_r[r * tn..(r + 1) * tn], &out.mile_r[r * mn..(r + 1) * mn]);
+                let all = out.time_r.len() >= 3 * tn && out.mile_r.len() >= 3 * mn;
+                // E[T_k] of relative seat `r` (0: the actor; the others need the seat-general head).
+                let reading = |r: usize, k: usize| -> f32 {
+                    if r == 0 {
+                        if k == 10 { time_summary(&out.time, ph, m.gamma).1 } else { level_time(&out, ph, k) }
+                    } else {
+                        let (t, mi) = (&out.time_r[(r - 1) * tn..r * tn], &out.mile_r[(r - 1) * mn..r * mn]);
                         if k == 10 { time_summary(t, ph, m.gamma).1 } else { level_time_raw(mi, t, ph, k) }
-                    };
+                    }
+                };
+                let actor = usize::from(choice.actor.0) % SEATS;
+                let own_abs = OWN_SEAT.with(std::cell::Cell::get).map_or(actor, usize::from);
+                let own_rel = (own_abs + SEATS - actor) % SEATS;
+                if own_rel == 0 || all {
+                    let mut c = [0.0f32; LEAF_COMPONENTS];
+                    c[0] = if own_rel == 0 { v0 } else { value[own_rel] };
+                    let own: Vec<f32> = (1..=10).map(|k| reading(own_rel, k)).collect();
                     for k in 1..=10 {
-                        let fastest = (0..3).map(|r| rival(r, k)).fold(f32::MAX, f32::min);
-                        c[11 + (10 - k)] = -fastest;
-                        c[21 + (10 - k)] = fastest - own[k - 1];
-                        if k == 10 {
-                            c[31] = fastest;
+                        c[1 + (10 - k)] = -own[k - 1];
+                    }
+                    if all {
+                        for k in 1..=10 {
+                            let fastest = (0..SEATS).filter(|r| *r != own_rel).map(|r| reading(r, k)).fold(f32::MAX, f32::min);
+                            c[11 + (10 - k)] = -fastest;
+                            c[21 + (10 - k)] = fastest - own[k - 1];
+                            if k == 10 {
+                                c[31] = fastest;
+                            }
                         }
                     }
+                    LEAF_VEC.with(|l| l.set(Some((u8::try_from(own_abs).unwrap_or(0), c))));
                 }
-                LEAF_VEC.with(|l| l.set(Some((choice.actor.0, c))));
             }
         }
         Ok(Evaluation { logits, value })

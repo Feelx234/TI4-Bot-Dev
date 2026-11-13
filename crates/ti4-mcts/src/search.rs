@@ -982,6 +982,7 @@ impl<'a> Searcher<'a> {
         let mut sims = 0usize;
         let mut fbs: Vec<FbStat> = vec![FbStat::default(); k];
         let root_actor = self.tree.node(root).dec().map_or(0, |d| d.actor);
+        crate::eval::set_own_seat((self.cfg.fb > 0).then_some(root_actor));
         let over = |s: &Self, used: usize| used >= budget || s.cfg.max_time.is_some_and(|t| started.elapsed() >= t);
         'phases: for (phase, &(_, per)) in plan.iter().enumerate() {
             for &a in &remaining.clone() {
@@ -1035,6 +1036,7 @@ impl<'a> Searcher<'a> {
                 Sim::Full => stop = true,
             }
         }
+        crate::eval::set_own_seat(None);
         if stop {
             self.stats.full += 1;
         } else if used < budget {
