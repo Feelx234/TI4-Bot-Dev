@@ -136,6 +136,35 @@ Finding: with 509 games a value head retrained on the time target is clearly WOR
 
 Per speaker (old net, 200 games): speaker 5.83 (n 46), one place after 6.04 (58), two after 6.19 (55), three after 6.11 (41); SE about 0.13: the speaker plays first in the draft and is about 0.2-0.35 rounds faster, borderline.
 
+## Phase 2b: the slot-hazard time head, added on top of te-s3 (user decision: do not replace the value head)
+
+Built (commit 82cd99bc8): `Config.time` / tensors `t1` (3d -> 64), `t2` (64 -> 44) on `[readout h, actor seat token]` in `tools/mcts/ti4mcts/model.py` (weights format unchanged; the Rust loader finds the head by the tensor name `t1.weight`), `Out.time` in `crates/ti4-mcts-net` (parity with PyTorch on 41 real records: max abs difference 3.3e-6, limit 1e-4; `export.write_fixtures` writes `out_time.npy`, `tests/parity.rs` checks it), labels `tl.npy` (18 columns per recorded decision: win slot, event flag, clock offset of the win, phase, VP, clock, round, own actions, the ten milestone remainders) written by `mcts_tables --record DIR --time-labels`, training `python -m ti4mcts.time_train` (frozen trunk, heads only; per-game weight min(1, 10 / records of the game); `--games N` learning curve; `--cut T --naive aware|drop|cutoff` censoring test), search use `mcts:net=...,time=gamma|neg,tw=W,tgamma=0.67,tscale=8` (`NetEvaluator`: the actor's component of the leaf becomes `(1 - W) win + W time_value`, the others keep their ratios; the dummies never enter).
+
+Head outputs (44 numbers): 17 hazard logits `h_s = P(win in slot s | no win before)` over A1 (my next action), A2 (my following actions this round), the current status phase (agenda merged), then action and status of each of the next 7 rounds, "beyond" = the remaining survival; 17 expected clock offsets of a win in each slot (the within-slot position head); 10 VP-milestone remaining times (observed in every game up to the seat's final VP, Huber loss). Loss of an observed win at slot s: `-log h_s - sum_{j<s} log(1 - h_j)`; a censored seat survives up to its censoring slot: `-sum_{j<=c} log(1 - h_j)`; slots A1/A2 are empty from the status phase on. `E[T] = sum_s P(win in s) offset_s`, `E[gamma^T] = sum_s P(win in s) gamma^offset_s` (exact, `eval::time_summary`, hand-checked in `tests/solo.rs`).
+
+Calibration (1,595 te-s3 64/16 solo games, seeds 20,000,016+24i, 59,120 recorded decisions, every 10th game (160) held out; epoch chosen on the held NLL, so the held numbers are slightly optimistic):
+
+| slot | A1 | A2 | status now | Act+1 | Stat+1 | Act+2 | Stat+2 | Act+3 | Stat+3 | Act+4 | Stat+4 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| predicted P(win by end of slot) | .009 | .012 | .105 | .177 | .301 | .364 | .477 | .533 | .644 | .701 | .814 |
+| empirical | .012 | .014 | .122 | .175 | .284 | .348 | .464 | .522 | .632 | .692 | .806 |
+
+(full table to slot 16 in `docs/mcts_data/solo/time_head_full_report.json`; differences stay below 0.02 everywhere). Held NLL 1.574 (509 games: 1.610), predicted mean remaining time 2.95 vs true 2.98 rounds (MAE 0.55, correlation 0.92).
+
+Censoring: the games are almost uncensored (cap only), so the loss was tested by administrative censoring (the labels rewritten as if every game stopped at clock 6.0: 47 % of the records censored), trained three ways and scored on the UNCENSORED held labels: censoring-aware hazard loss: mean abs calibration error over slots 2-8 0.021; dropping the censored records: 0.084; taking the cutoff as the victory time: 0.086. Both naive treatments overestimate P(win by slot) by 8-10 points (the survivors are the fast games / the losers look as fast as the winners); held NLL 1.68 vs 2.42 / 2.45.
+
+Search bench (te-s3 with the time head, 64/16 `lead=product`, the same 200 paired seeds 9,000,000+24i, dummies as before; old net = 6.048):
+
+| leaf | mean t_win | diff vs old (SE) | P(faster) | quartiles | by 6.0 / 6.5 / 7.0 | win slot: status+agenda / action first (own action 1) / action later |
+|---|---|---|---|---|---|---|
+| old win value | 6.048 | | | 5.36 / 5.86 / 6.86 | .61 / .70 / .91 | 141 / 51 / 8 of 200 |
+| win + 0.25 x E[gamma^T] (gamma .67) | 5.747 | -0.301 (0.069) | 1.00 | 5.36 / 5.86 / 6.36 | .73 / .81 / .94 | 117 / 74 / 9 |
+| win + 0.5 x E[gamma^T] | 5.676 | -0.372 (0.071) | 1.00 | 4.86 / 5.86 / 6.36 | .73 / .84 / .96 | 119 / 68 / 13 |
+| time term only (weight 1.0) | 6.520 | +0.472 (0.104) | 0.00 | 5.55 / 6.36 / 7.36 | .45 / .55 / .72 | |
+| **win + 0.5 x (1 - E[T] / 8)** | **5.507** | **-0.540 (0.067)** | 1.00 | 4.86 / 5.36 / 5.86 | .83 / .89 / .98 | |
+
+The time head with weight 0 reproduces the old net's games exactly (40 of 40). The time term helps as an ADDITIONAL leaf (win value kept), mixed in about half, and hurts as the only leaf (the old value is a better position judge, the time head only tells how fast it ends): the lesson of phase 2 holds. The negative-expected-time variant is the fastest so far. Learning curve of the heads on the frozen trunk (held NLL): 509 games 1.610, 1,595 games 1.574.
+
 ## What the first cell says
 
 * One Sol game against three realistic dummies ends at t = 6.05 +- 0.07 (200 paired games; SD 1.0): status-phase win 63-66 %, action phase 30-34 % (mostly the first action of a round), 3-4 % agenda. 100 % of 509+ games finish by round 9 (no cap).
