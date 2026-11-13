@@ -237,8 +237,54 @@ impl Evaluator for FnEvaluator {
 /// Seat order: the net's value head is relative to the **seating order** (`encode::relative_seats`: the actor, then clockwise), this
 /// crate's [`Evaluation::value`] to the **seat index** (`(actor + k) % 4`). The win probabilities are put back on their absolute seats
 /// first and then turned actor-relative with [`to_relative`], so the two orders need not agree (they do in the MCTS setup).
+/// How the solo time head enters the leaf value (`docs/MCTS_SOLO.md`): the actor's component becomes `(1 - w) * win + w * time_value`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeMix {
+    /// Weight of the time value (1: the time term only).
+    pub w: f32,
+    /// `true`: `E[gamma^T]`; `false`: `1 - E[T] / scale` (clamped to 0..1).
+    pub gamma_mode: bool,
+    pub gamma: f32,
+    pub scale: f32,
+}
+
+thread_local! {
+    static TIME_MIX: std::cell::Cell<Option<TimeMix>> = const { std::cell::Cell::new(None) };
+}
+
+/// The time mix the next [`NetEvaluator::new`] of this thread takes (`None`: off).
+pub fn set_time_mix(m: Option<TimeMix>) {
+    TIME_MIX.with(|t| t.set(m));
+}
+
+/// From the time head's numbers and the position's phase (0..3): `(E[gamma^T], E[T])` in rounds. Slots A1/A2 are empty from the status phase on.
+#[must_use]
+pub fn time_summary(t: &[f32], phase: u8, gamma: f32) -> (f32, f32) {
+    let slots = ti4_mcts_net::TIME_SLOTS;
+    if t.len() < 2 * slots {
+        return (0.0, 0.0);
+    }
+    let (mut surv, mut eg, mut et) = (1.0f32, 0.0f32, 0.0f32);
+    for s in 0..slots {
+        if s < 2 && phase >= 2 {
+            continue;
+        }
+        let h = 1.0 / (1.0 + (-t[s]).exp());
+        let off = t[slots + s].max(0.0);
+        let p = surv * h;
+        eg += p * gamma.powf(off);
+        et += p * off;
+        surv *= 1.0 - h;
+    }
+    eg += surv * gamma.powf(9.0);
+    et += surv * 9.0;
+    (eg, et)
+}
+
 pub struct NetEvaluator {
     pub net: Arc<Net>,
+    /// The solo time head's mix into the leaf value (off by default).
+    pub time: Option<TimeMix>,
     enc: Encoder,
     buf: Encoded,
     scratch: Scratch,
@@ -250,7 +296,7 @@ impl NetEvaluator {
     #[must_use]
     pub fn new(net: Arc<Net>) -> Self {
         let enc = Encoder::with_version(net.dims.feature_version);
-        Self { net, enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
+        Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
     }
 
     /// Load a `.t4w` file and check that it fits this build's features.
@@ -330,7 +376,18 @@ impl Evaluator for NetEvaluator {
                 *slot = *p;
             }
         }
-        Ok(Evaluation { logits, value: to_relative(&abs, usize::from(choice.actor.0) % SEATS) })
+        let mut value = to_relative(&abs, usize::from(choice.actor.0) % SEATS);
+        if let (Some(m), false) = (self.time, out.time.is_empty()) {
+            let (eg, et) = time_summary(&out.time, pos.phase_ix(), m.gamma);
+            let tv = if m.gamma_mode { eg } else { (1.0 - et / m.scale).clamp(0.0, 1.0) };
+            let v0 = ((1.0 - m.w) * value[0] + m.w * tv).clamp(0.0, 1.0);
+            let rest: f32 = value[1..].iter().sum();
+            for v in &mut value[1..] {
+                *v = if rest > 0.0 { (1.0 - v0) * *v / rest } else { (1.0 - v0) / 3.0 };
+            }
+            value[0] = v0;
+        }
+        Ok(Evaluation { logits, value })
     }
 
     fn name(&self) -> String {

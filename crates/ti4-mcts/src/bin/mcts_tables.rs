@@ -103,6 +103,7 @@ fn main() {
             let (tables, next, sink, finished, record) = (&tables, &next, &sink, &finished, &record);
             let lead_log = args.iter().any(|a| a == "--lead-log");
             let trace_play = args.iter().any(|a| a == "--trace-play");
+            let time_labels = args.iter().any(|a| a == "--time-labels");
             let time_gamma: f32 = get("--time-gamma").and_then(|v| v.parse().ok()).unwrap_or(0.0);
             std::thread::Builder::new()
                 .stack_size(64 << 20)
@@ -176,7 +177,11 @@ fn main() {
                                     let mut w = ShardWriter::new();
                                     let mut recs = 0usize;
                                     for (seat, mut rec) in std::mem::take(&mut g.recorders) {
-                                        if time_gamma > 0.0 {
+                                        if time_labels {
+                                            let c = &g.clock;
+                                            let tg = ti4_mcts::selfplay::TlGame { win: c.win.filter(|x| x.seat == seat && g.outcome.finished), vp_t: c.vp_t[usize::from(seat).min(3)], vp_seen: c.vp_seen[usize::from(seat).min(3)], end_round: g.outcome.round };
+                                            recs += rec.finish_tl(&zv, &vp, lambda, &mut w, &tg).0;
+                                        } else if time_gamma > 0.0 {
                                             let tw = g.clock.win.filter(|x| x.seat == seat && g.outcome.finished).map(|x| x.t);
                                             recs += rec.finish_time(time_gamma, tw, f32::from(limits.max_rounds as u16), seat, &vp, &mut w);
                                         } else {

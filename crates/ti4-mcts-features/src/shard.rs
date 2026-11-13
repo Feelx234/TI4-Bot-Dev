@@ -97,7 +97,12 @@ pub struct ShardWriter {
     pub names: Option<[Vec<String>; 5]>,
     /// Write `.npy` files without gzip.
     pub plain: bool,
+    /// The solo line's time labels (`tl.npy`, f32 `[N, TL_WIDTH]`), one row per finished record in push order; written when every record has one.
+    tl: Vec<[f32; TL_WIDTH]>,
 }
+
+/// Width of a `tl` row: slot, event, offset, phase, vp, t, round, actions, then the 10 milestone remainders (`docs/MCTS_SOLO.md`).
+pub const TL_WIDTH: usize = 18;
 
 impl ShardWriter {
     #[must_use]
@@ -143,6 +148,11 @@ impl ShardWriter {
         let (zr, vr) = (rotate(&r.meta, z, 1.0), rotate(&r.meta, vp, 10.0));
         let or = zo.map(|o| rotate(&r.meta, o, 1.0));
         self.done.push((r, zr, vr, or));
+    }
+
+    /// The time-label row of the record pushed last (`push_finished`).
+    pub fn push_tl(&mut self, row: [f32; TL_WIDTH]) {
+        self.tl.push(row);
     }
 
     /// Drop the records of a game that did not end (an error).
@@ -258,6 +268,12 @@ impl ShardWriter {
         if with_zo {
             put(&dir.join("zo.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&zo))?;
         }
+        if self.tl.len() == n && n > 0 {
+            let flat: Vec<f32> = self.tl.iter().flatten().copied().collect();
+            let bytes: Vec<u8> = flat.iter().flat_map(|v| v.to_le_bytes()).collect();
+            put(&dir.join("tl.npy"), Dtype::F32, &[n, TL_WIDTH], &bytes)?;
+        }
+        self.tl.clear();
         std::fs::write(dir.join("schema.json"), crate::schema::json(self.names.as_ref(), layout))?;
         self.done.clear();
         Ok(n)

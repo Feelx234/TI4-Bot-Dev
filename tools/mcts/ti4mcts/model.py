@@ -31,6 +31,10 @@ import torch.nn.functional as F
 from .schema import Schema
 
 NEG = -1e9
+#: Outputs of the time head: 17 hazard logits, 17 slot offsets, 10 milestone remainders.
+TIME_SLOTS = 17
+TIME_OUT = 2 * TIME_SLOTS + 10
+
 #: Classes of the greedy head: the gain 0, 1, 2, 3, 4 and 5 or more.
 GAIN_CLASSES = 6
 #: Faction embedding rows: the core's `Faction` index + 1 (row 0 = no seat).
@@ -59,6 +63,9 @@ class Config:
     gain: bool = False
     #: The next-round head (triple head): 6 class logits per seat of the points gained over the round after the current one (tensors `n1`, `n2`).
     gain2: bool = False
+    #: The solo line's time head (docs/MCTS_SOLO.md): from `[readout h, actor seat token]`, `TIME_OUT` numbers: 17 hazard logits over the phase-aligned
+    #: slots, 17 expected clock offsets of a win in each slot, 10 VP-milestone remaining times (tensors `t1`, `t2`; the weights format is unchanged).
+    time: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,6 +77,7 @@ class Config:
         d.setdefault("pool", "mean")
         d.setdefault("gain", False)
         d.setdefault("gain2", False)
+        d.setdefault("time", False)
         return cls(**d)
 
     def __post_init__(self):
@@ -148,6 +156,9 @@ class Net(nn.Module):
         if cfg.gain2:
             self.n1 = nn.Linear(3 * d, cfg.head_hidden)
             self.n2 = nn.Linear(cfg.head_hidden, GAIN_CLASSES)
+        if cfg.time:
+            self.t1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.t2 = nn.Linear(cfg.head_hidden, TIME_OUT)
         self.kind_emb = nn.Embedding(schema.kind_buckets, cfg.kind_dim)
         self.p1 = nn.Linear(2 * d + d + d + cfg.kind_dim + schema.fa, cfg.head_hidden)
         self.p2 = nn.Linear(cfg.head_hidden, 1)
@@ -177,7 +188,8 @@ class Net(nn.Module):
         y = (torch.softmax(att, dim=-1) @ v).transpose(1, 2).reshape(n, nq * d)
         return self.pool_out(y)
 
-    def forward(self, b: dict[str, torch.Tensor], policy: bool = True) -> dict[str, torch.Tensor]:
+    def trunk(self, b: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """The joint tokens [n, T, d], their validity mask and the readout h [n, 2d] (`[pooled, actor seat token]`)."""
         s, cfg = self.schema, self.cfg
         n = b["sys"].shape[0]
         sys_valid = b["sys_mask"]
@@ -200,6 +212,12 @@ class Net(nn.Module):
         tokens = self.ln_out(tokens)
         me = tokens[:, s.max_sys]
         h = torch.cat([self.readout(tokens, valid), me], dim=-1)
+        return tokens, valid, h
+
+    def forward(self, b: dict[str, torch.Tensor], policy: bool = True) -> dict[str, torch.Tensor]:
+        s, cfg = self.schema, self.cfg
+        tokens, valid, h = self.trunk(b)
+        n = tokens.shape[0]
         hv = F.relu(self.v1(h))
         win = self.v_win(hv)
         vp = self.v_vp(hv)
@@ -209,6 +227,8 @@ class Net(nn.Module):
                 res["gain"] = self._gain(h, tokens)
             if cfg.gain2:
                 res["gain2"] = self._gain(h, tokens, second=True)
+            if cfg.time:
+                res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
             return res
         # Policy.
         k = b["opt"].shape[1]
@@ -225,6 +245,8 @@ class Net(nn.Module):
             res["gain"] = self._gain(h, tokens)
         if cfg.gain2:
             res["gain2"] = self._gain(h, tokens, second=True)
+        if cfg.time:
+            res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
         return res
 
     def _gain(self, h: torch.Tensor, tokens: torch.Tensor, second: bool = False) -> torch.Tensor:

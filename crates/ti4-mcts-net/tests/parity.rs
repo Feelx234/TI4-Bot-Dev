@@ -19,6 +19,7 @@ fn check(dir: &Path) -> (usize, f32) {
     let seats = net.dims.seats;
     let gain = npy::read(&dir.join("out_gain.npy")).ok();
     let gain2 = npy::read(&dir.join("out_gain2.npy")).ok();
+    let time = npy::read(&dir.join("out_time.npy")).ok();
     let mut s = Scratch::default();
     let (mut at, mut worst) = (0usize, 0f32);
     for (i, e) in recs.iter().enumerate() {
@@ -42,6 +43,13 @@ fn check(dir: &Path) -> (usize, f32) {
             assert_eq!(out.gain2.len(), seats * ti4_mcts_net::GAIN_CLASSES, "{}: the net has the next-round head", dir.display());
             for (k, v) in out.gain2.iter().enumerate() {
                 worst = worst.max((v - g.f[i * out.gain2.len() + k]).abs());
+            }
+        }
+        if let Some(g) = &time {
+            assert_eq!(out.time.len(), ti4_mcts_net::TIME_OUT, "{}: the net has the time head", dir.display());
+            assert_eq!(out.time, value.time);
+            for (k, v) in out.time.iter().enumerate() {
+                worst = worst.max((v - g.f[i * out.time.len() + k]).abs());
             }
         }
         for (j, l) in out.logits.iter().enumerate() {

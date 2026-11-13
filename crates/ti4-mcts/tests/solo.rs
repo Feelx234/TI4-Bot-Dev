@@ -41,3 +41,24 @@ fn the_dummy_key_decouples_the_dummies_from_the_game_seed() {
     assert!(a.error.is_none());
     assert!(a.dummy_counters.get("draft").copied().unwrap_or(0) > 0);
 }
+
+#[test]
+fn time_summary_follows_the_hazards() {
+    use ti4_mcts::eval::time_summary;
+    let slots = ti4_mcts_net::TIME_SLOTS;
+    let mut t = vec![0.0f32; ti4_mcts_net::TIME_OUT];
+    for s in 0..slots {
+        t[s] = -30.0;
+        t[slots + s] = s as f32;
+    }
+    t[2] = 0.0; // h = 0.5 in the status slot, offset 2
+    let (eg, et) = time_summary(&t, 1, 0.5);
+    // half the mass wins at offset 2, the other half beyond the horizon (offset 9)
+    assert!((et - (0.5 * 2.0 + 0.5 * 9.0)).abs() < 1e-4, "{et}");
+    assert!((eg - (0.5 * 0.5f32.powf(2.0) + 0.5 * 0.5f32.powf(9.0))).abs() < 1e-4, "{eg}");
+    // inside the status phase the empty slots A1/A2 are skipped: a huge hazard there changes nothing
+    t[0] = 30.0;
+    assert_eq!(time_summary(&t, 2, 0.5), time_summary(&t, 2, 0.5));
+    let (_, et2) = time_summary(&t, 2, 0.5);
+    assert!((et2 - et).abs() < 1e-4);
+}

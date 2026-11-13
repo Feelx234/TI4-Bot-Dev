@@ -206,6 +206,8 @@ pub struct MctsSpec {
     /// The afterstate chooser (`prod=budget`, `lead=pay`; `docs/MCTS_BUDGET_BUILD.md`).
     pub choose: crate::choose::ChooseSpec,
     pub greedy: Option<crate::greedy::GreedySpec>,
+    /// `time=gamma|neg`, `tw`, `tgamma`, `tscale`: the solo time head as an extra leaf term (`docs/MCTS_SOLO.md`).
+    pub time: Option<crate::eval::TimeMix>,
 }
 
 /// Who plays a seat.
@@ -294,6 +296,7 @@ impl SeatSpec {
         let mut peek = false;
         let mut ch = crate::choose::ChooseSpec::default();
         let (mut jointwin, mut hr) = (false, 1u32);
+        let (mut time_mode, mut time_w, mut time_gamma, mut time_scale) = (None::<bool>, 0.5f32, 0.67f32, 8.0f32);
         let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
@@ -390,6 +393,10 @@ impl SeatSpec {
                 "gscale" => gscale = v.parse().map_err(|e| bad(&e))?,
                 "endbonus" => endb = v.parse().map_err(|e| bad(&e))?,
                 "winw" => winw = v.parse().map_err(|e| bad(&e))?,
+                "time" => time_mode = Some(match v { "gamma" => true, "neg" => false, _ => return Err(format!("seat {text}: time={v}: want gamma or neg")) }),
+                "tw" => time_w = v.parse().map_err(|e| bad(&e))?,
+                "tgamma" => time_gamma = v.parse().map_err(|e| bad(&e))?,
+                "tscale" => time_scale = v.parse().map_err(|e| bad(&e))?,
                 "reuse" => cfg.reuse = v == "1",
                 "mode" => match v {
                     "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
@@ -424,7 +431,7 @@ impl SeatSpec {
             };
         }
         let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale, joint_win: jointwin, hrounds: hr });
-        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy })))
+        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale }) })))
     }
 
     #[must_use]
@@ -596,7 +603,10 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
         }
         SeatSpec::Mcts(m) => {
             let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
-            let mut agent = MctsAgent::new(cfg, crate::goals::wrap_eval(bonus, seat, m.eval.build()));
+            crate::eval::set_time_mix(m.time);
+            let built_eval = m.eval.build();
+            crate::eval::set_time_mix(None);
+            let mut agent = MctsAgent::new(cfg, crate::goals::wrap_eval(bonus, seat, built_eval));
             if m.peek {
                 agent = agent.with_determinizer(Box::new(PerfectInformation));
             }
