@@ -59,7 +59,7 @@ impl SeatXp {
                 knobs.push((k.trim().to_owned(), val.trim().to_owned()));
             }
         }
-        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(8, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), tally: v.get("tally").and_then(Value::as_bool).unwrap_or(false), knobs })
+        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(12, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), tally: v.get("tally").and_then(Value::as_bool).unwrap_or(false), knobs })
     }
 
     /// The tuning this seat plays with: `base` plus the knobs.

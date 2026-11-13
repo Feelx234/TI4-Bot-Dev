@@ -268,6 +268,32 @@ pub fn candidates(leaves: &[Leaf], costs: &[(String, i64)], rule: &[String]) -> 
     out
 }
 
+/// The candidates of an EXPLORED window (diversity lane): [`candidates`] without the empty bundle ("save": the window's activation or token is
+/// spent, building nothing is never a sensible alternative; a seat without spendable resources has only empty leaves, so nothing is explored),
+/// plus up to four more non-empty bundles drawn by hash from the legal ones that spend at least half of the rule bundle's cost, as another unit mix.
+#[must_use]
+pub fn explore_candidates(leaves: &[Leaf], costs: &[(String, i64)], rule: &[String], salt: u64) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = candidates(leaves, costs, rule).into_iter().enumerate().filter(|(i, c)| *i == 0 || !c.seq.is_empty()).map(|(_, c)| c).collect();
+    let rule_spent = out.first().map_or(0, |c| c.spent);
+    let pool: Vec<&Leaf> = leaves.iter().filter(|l| !l.seq.is_empty() && l.spent * 2 >= rule_spent).collect();
+    for i in 0..4u64 {
+        if pool.is_empty() {
+            break;
+        }
+        let l = pool[(mix(salt, 1000 + i) % pool.len() as u64) as usize];
+        let mut seq = l.seq.clone();
+        seq.sort();
+        if !out.iter().any(|c| {
+            let mut a = c.seq.clone();
+            a.sort();
+            a == seq
+        }) {
+            out.push(Candidate { name: "mix".into(), seq, spent: l.spent });
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The seat wrapper
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -451,7 +477,7 @@ impl ProdAgent {
         }
         let (leaves, costs) = enumerate(pos, self.seat, 3000);
         let rule = rule_bundle(pos, self.seat);
-        let cands = candidates(&leaves, &costs, &rule);
+        let cands = if self.xp.is_some() { explore_candidates(&leaves, &costs, &rule, mix(mix(self.game, pos.decisions() as u64), u64::from(self.seat))) } else { candidates(&leaves, &costs, &rule) };
         if let Some(f) = self.force.take() {
             self.win.script = Some(f);
             self.win.explored = true;
