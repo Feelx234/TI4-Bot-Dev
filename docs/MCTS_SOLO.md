@@ -204,6 +204,14 @@ Variance breakdown (OLS on dummies, 480 games each; the home tile follows the fa
 
 The time-to-victory of one game is almost all noise (R^2 3-6 %, SD 0.96-0.99, about 95 games for an SE of 0.1 unpaired); with the time term Xxcha is the slowest faction (5.98 against 5.45-5.61, R^2 0.042). The faction x place cells (30 games, SE 0.15-0.25) are too thin to read (Xxcha at place 2: 6.41, Sol at place 1: 6.57 for te-s3). Stratification: the seed cycle gives every (seating, place) the same number of games already; for a bench of two nets on the same seeds nothing more is needed, and 480 paired games resolve a difference of 0.15 (SE 0.05).
 
+## Follow-up 1: trunk fine-tuning with the time loss (net J1)
+
+`python -m ti4mcts.time_joint` (`tools/mcts/ti4mcts/time_joint.py`): the whole net is trained on the 4,275 solo games (te-s3 64/16 and the time-leaf distillation games, resharded with the labels, 5 % ... every 10th game held out) with policy CE on the search's improved policy + the censoring-aware time loss + an ANCHOR: KL(win head of the frozen te-s3 || win head) + MSE(VP head) with weight 2 (the solo outcome is always a win, so the win and VP heads cannot be trained on it; they are held to te-s3 by distillation); lr 1e-4, 3 epochs, 3 threads, about 6 minutes. Held numbers (15,952 decisions, 4,275-game pool): time NLL 1.542 -> 1.520, mean abs error of the remaining time 0.508 -> 0.503, policy CE vs the solo search 1.072 -> 1.046, win-head KL to te-s3 0.0114 (P1) -> 0.0006.
+
+Guards: (a) on 12,103 held decisions of the 4-player te games, te-s3 / P1 / J1: value CE vs the outcome 0.9587 / 0.9714 / 0.9533 (the win head is intact, J1 is even slightly better than te-s3), policy CE vs the 4-player search 1.159 / 1.245 / 1.257 and top-1 0.513 / 0.476 / 0.474 (the solo fine-tune moves the policy away from the 4-player search targets, P1 as much as J1); (b) 4-player strength, the net seat (64/16, `lead=product`, no time term) against three rule bots (240 games, seeds 1,000,000+i, place rotating): win share te-s3 0.562 (SE 0.032), J1 0.546 (SE 0.032), mean VP 8.56 / 8.23: no measurable drop (difference -0.016, SE about 0.045).
+
+Bench (200 paired Sol place-0 seeds, `time=neg,tw=0.5`): J1 **5.472** against P1 5.473 (-0.001, SE 0.068, P(faster) 0.51) and te-s3 6.048 (-0.576, SE 0.072): unfreezing the trunk does not help (the frozen-trunk heads already hold what the trunk offers); J1 is not adopted over P1 (no gain, a slightly lower 4-player win share).
+
 ## What the first cell says
 
 * One Sol game against three realistic dummies ends at t = 6.05 +- 0.07 (200 paired games; SD 1.0): status-phase win 63-66 %, action phase 30-34 % (mostly the first action of a round), 3-4 % agenda. 100 % of 509+ games finish by round 9 (no cap).
