@@ -52,6 +52,9 @@ pub struct WasteCfg {
     /// `wmove=1`: at the own seat's movement step, "done moving" is dropped while nothing of mine stands in the active system and the
     /// system has no live reason but movement ([`done_moving_dead`]): ending the movement then wastes the activation.
     pub wmove: bool,
+    /// `wdip=1`: the own seat's paid Diplomacy follow is dropped when the readied planets could not be spent this round
+    /// ([`diplomacy_no_outlet`]).
+    pub wdip: bool,
 }
 
 impl WasteCfg {
@@ -246,6 +249,32 @@ pub fn done_moving_dead(pos: &Position, me: Seat) -> bool {
     live_reasons(&seen, me, system, &cx) & (PRODUCE | SHOOT | INVADE | CARD) == 0
 }
 
+/// Diplomacy's secondary (ready 2 exhausted planets) cannot pay off for `me` this round: `me` has passed (no more actions: no
+/// production, research or purchase of its own until the status phase readies every planet anyway), and no other seat still holds an
+/// unplayed card whose secondary spends money: Leadership (influence, no token), or Technology / Warfare (resources, a strategy token:
+/// only when `me` keeps one after paying for this follow). Public information only; an action card that spends money is ignored.
+#[must_use]
+pub fn diplomacy_no_outlet(pos: &Position, me: Seat) -> bool {
+    let seen = pos.seen_for(me);
+    let Some(mine) = seen.seat(me) else { return false };
+    if !mine.passed {
+        return false;
+    }
+    let tokens_after = mine.strategic_tokens - 1;
+    !seen.players().iter().filter(|s| **s != me).any(|s| {
+        seen.seat(*s).is_some_and(|v| {
+            v.strategy_cards.iter().any(|c| {
+                !v.exhausted_strategy_cards.contains(*c)
+                    && match c.data().kind {
+                        StrategyCardKind::Leadership => true,
+                        StrategyCardKind::Technology | StrategyCardKind::Warfare => tokens_after >= 1,
+                        _ => false,
+                    }
+            })
+        })
+    })
+}
+
 /// Some system `me` could activate (no command token of `me` in it) has a live reason ([`live_reasons`]): a tactical action can do
 /// something. `false` means every activation would be dead (taking the tactical action only stalls, at the price of a token).
 #[must_use]
@@ -362,7 +391,7 @@ pub fn clear_counters() {
 /// reason ([`any_live_activation`]; only when another option stays). Every other question, and every question of another seat: `base`.
 #[must_use]
 pub fn candidates(pos: &Position, choice: &Choice, base: Vec<usize>, cfg: &WasteCfg, own: u8, root: bool) -> Vec<usize> {
-    if !(cfg.prune || cfg.wmove) || choice.actor.0 != own {
+    if !(cfg.prune || cfg.wmove || cfg.wdip) || choice.actor.0 != own {
         return base;
     }
     if cfg.wmove && matches!(choice.ask, Ask::Tactical(tactical::Ask::Move { .. })) {
@@ -378,6 +407,25 @@ pub fn candidates(pos: &Position, choice: &Choice, base: Vec<usize>, cfg: &Waste
             }
         }
         return base;
+    }
+    if cfg.wdip
+        && let Some(card) = token_follow(&choice.ask)
+        && card.data().kind == StrategyCardKind::Diplomacy
+    {
+        ctr(own, |c| c.fol_q += 1);
+        if diplomacy_no_outlet(pos, choice.actor) {
+            let out: Vec<usize> = base.iter().copied().filter(|i| !matches!(choice.opts.as_slice().get(*i), Some(Opt::Strategy(strategy::Opt::Follow)))).collect();
+            if !out.is_empty() && out.len() < base.len() {
+                ctr(own, |c| {
+                    c.fol_pruned += (base.len() - out.len()) as u64;
+                    c.root_pruned += u64::from(root);
+                });
+                return out;
+            }
+        }
+        if !cfg.prune {
+            return base;
+        }
     }
     if !cfg.prune {
         return base;
@@ -850,7 +898,7 @@ impl Meter {
             let follows = matches!(o, Some(Opt::Strategy(strategy::Opt::Follow | strategy::Opt::Waive(_) | strategy::Opt::WaiveBy(..))));
             let paid = matches!(o, Some(Opt::Strategy(strategy::Opt::Follow))) && costs_token;
             let static_dead = follow_dead(pos, choice.actor, card);
-            self.events.push(json!({"t": "fq", "s": seat, "r": pos.round(), "card": format!("{:?}", card.data().kind), "ct": costs_token, "y": follows, "sd": static_dead, "no": choice.opts.len()}));
+            self.events.push(json!({"t": "fq", "s": seat, "r": pos.round(), "card": format!("{:?}", card.data().kind), "ct": costs_token, "y": follows, "sd": static_dead, "no": choice.opts.len(), "dno": (card.data().kind == StrategyCardKind::Diplomacy).then(|| diplomacy_no_outlet(pos, choice.actor))}));
             if follows {
                 self.fol.push(Fol { seat, card, primary: false, costs: paid, round: pos.round(), pre: Snap::of(pos), static_dead, exhausted: exhausted_of(pos, choice.actor) });
             }

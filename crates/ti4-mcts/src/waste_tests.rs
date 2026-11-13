@@ -302,3 +302,54 @@ fn done_moving_is_dropped_only_when_the_activation_would_stay_dead() {
     eprintln!("done moving dropped {dropped} (all dead when played: {bot_done_dead}), kept {kept}");
     assert!(dropped > 0 && kept > 0);
 }
+
+#[test]
+fn a_diplomacy_follow_without_outlet_is_never_spent() {
+    let cfg = WasteCfg { wdip: true, ..WasteCfg::default() };
+    let (mut asked, mut dead, mut spent_any) = (0, 0, 0);
+    for seed in SEEDS.iter().copied().chain([1_000_003, 1_000_004, 1_000_005, 1_000_006, 1_000_007]) {
+        walk(seed, |pos, choice| {
+            let Some(card) = waste::token_follow(&choice.ask) else { return };
+            if card.data().kind != ti4_engine_core::generated::StrategyCardKind::Diplomacy {
+                return;
+            }
+            asked += 1;
+            let base: Vec<usize> = (0..choice.opts.len()).collect();
+            let c = waste::candidates(pos, choice, base.clone(), &cfg, choice.actor.0, false);
+            assert!(c.iter().any(|i| matches!(choice.opts.as_slice()[*i], Opt::Strategy(strategy::Opt::Skip))));
+            if c.len() == base.len() {
+                return;
+            }
+            dead += 1;
+            // Follow anyway, play the rest of the action phase: the planets the follow readied are never exhausted again.
+            let me = choice.actor;
+            let follow = (0..choice.opts.len()).find(|i| matches!(choice.opts.as_slice()[*i], Opt::Strategy(strategy::Opt::Follow))).unwrap();
+            let seen = pos.seen_for(me);
+            let exhausted: Vec<_> = seen.controlled_planets(me).as_slice().iter().map(|(_, p)| *p).filter(|p| !seen.planet_is_ready(*p)).collect();
+            let mut p = pos.fork();
+            p.answer(choice.pick(follow).unwrap()).unwrap();
+            let mut bot = RuleBotAgent::seeing();
+            let round = pos.round();
+            let mut readied: Vec<_> = Vec::new();
+            let mut spent = false;
+            for _ in 0..20_000 {
+                let PosNode::Decide(ch) = p.node() else { break };
+                if p.round() != round || p.seen().is_some_and(|s| s.phase() != Phase::Action) {
+                    break;
+                }
+                let s = p.seen_for(me);
+                if readied.is_empty() {
+                    readied = exhausted.iter().copied().filter(|q| s.planet_is_ready(*q)).collect();
+                } else {
+                    spent |= readied.iter().any(|q| !s.planet_is_ready(*q));
+                }
+                let ch = ch.clone();
+                let d = bot.decide(&p, &ch).unwrap();
+                p.apply(d).unwrap();
+            }
+            spent_any += usize::from(spent);
+        });
+    }
+    eprintln!("diplomacy follow questions {asked}, no outlet {dead}, of them spent anyway {spent_any}");
+    assert_eq!(spent_any, 0);
+}
