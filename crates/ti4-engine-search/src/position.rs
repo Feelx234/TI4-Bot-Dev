@@ -256,6 +256,12 @@ impl Position {
         Seen::new(&self.core, self.table.kernel, seat)
     }
 
+    /// The core state (read-only; the MCTS waste detectors read the production and structure rules from it).
+    #[must_use]
+    pub const fn core(&self) -> &CoreState {
+        &self.core
+    }
+
     /// The game's tables.
     #[must_use]
     pub fn table(&self) -> &Table {

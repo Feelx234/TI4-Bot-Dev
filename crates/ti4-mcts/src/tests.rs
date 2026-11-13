@@ -33,7 +33,7 @@ pub(crate) fn tree_position(seed: u64, skip: usize, min: usize) -> Position {
 }
 
 fn leaf(v: [f32; SEATS], key: u64) -> Node {
-    Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions: 0, steps: 0, horizon: false, body: Body::Terminal(v) }
+    Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions: 0, steps: 0, horizon: false, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }
 }
 
 /// A hand-made tree on a real three-candidate question: candidate 0 a win for seat 1, candidate 1 a chance node (30 %: the actor wins,
@@ -75,6 +75,7 @@ fn hand_tree() -> (Tree, u8) {
             dead: vec![false; 3],
             last_move: None,
         })),
+        waste: crate::waste::NodeWaste::default(),
     });
     let c0 = t.push(leaf(w_other, child_key(root_key, 0, 1)));
     let ck = child_key(root_key, 1, 1);
@@ -89,6 +90,7 @@ fn hand_tree() -> (Tree, u8) {
         steps: 0,
         horizon: false,
         body: Body::Chance(Box::new(Ch { req, faces: faces.iter().map(|f| f.0).collect(), p: vec![0.7, 0.3], class_of_hits: vec![0, 1], children: vec![None; 2] })),
+        waste: crate::waste::NodeWaste::default(),
     });
     let miss = t.push(leaf(w_third, child_key(ck, 0, 2)));
     let hit = t.push(leaf(w_actor, child_key(ck, 1, 2)));

@@ -48,6 +48,7 @@ fn main() {
     let bot_version = bot_version_from_args(&args).unwrap_or_else(|e| fail(e));
     ti4_mcts::goals::set_monitor(get("--goal-monitor").as_deref()).unwrap_or_else(|e| fail(e));
     ti4_mcts::seats::set_no_support_trade(args.iter().any(|a| a == "--no-support-trade"));
+    ti4_mcts::waste::set_meter(args.iter().any(|a| a == "--waste-trace"));
     ti4_mcts::seats::set_rule_leadership_multi(args.iter().any(|a| a == "--rule-leadership-multi"));
     // `--rule-leadership-multi-seat N` (repeatable): the rule bot at place N buys by the product count; a table line's "lead_multi": [places] adds to it.
     let multi_seats: u8 = args.iter().enumerate().filter(|(_, a)| *a == "--rule-leadership-multi-seat").filter_map(|(i, _)| args.get(i + 1)?.parse::<u8>().ok()).fold(0, |m, p| m | 1u8.checked_shl(u32::from(p)).unwrap_or(0));
@@ -147,6 +148,12 @@ fn main() {
                                 }
                                 if let Some(mon) = &g.monitor {
                                     m.insert("monitor".into(), ti4_mcts::goals::monitor_json(mon));
+                                }
+                                if let Some(w) = ti4_mcts::waste::meter_result() {
+                                    m.insert("waste".into(), w);
+                                }
+                                if let Some(c) = ti4_mcts::waste::take_counters() {
+                                    m.insert("waste_ctr".into(), c);
                                 }
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));

@@ -74,6 +74,8 @@ pub struct Config {
     /// Bit `TreeKind::index()` set: the root question of this kind goes to the rule bot, not to the search (seat key `rule=draft+secondary`;
     /// docs/MCTS_TE_CARDS.md: the strategy-card decisions on a table whose card set the net never saw).
     pub rule_kinds: u32,
+    /// Waste pruning and penalty of the own seat (`crate::waste`, seat keys `waste=` and `wpen=`; default off).
+    pub waste: crate::waste::WasteCfg,
 }
 
 impl Default for Config {
@@ -98,6 +100,7 @@ impl Default for Config {
             max_segment: 20_000,
             round: None,
             rule_kinds: 0,
+            waste: crate::waste::WasteCfg::default(),
         }
     }
 }
@@ -364,6 +367,8 @@ pub struct Searcher<'a> {
     pub first_error: Option<String>,
     /// The root position's round (round mode: the horizon is the first tree question of a later round).
     root_round: u32,
+    /// The root's actor: the seat whose options the waste pruning and penalty touch.
+    own: u8,
 }
 
 /// The root of a fresh tree at `pos` (a search copy), with its candidates (2+), evaluated.
@@ -382,7 +387,7 @@ pub fn new_root(pos: Position, cands: Vec<usize>, last_move: Option<(u8, MoveKey
     for (s, x) in v.iter().enumerate() {
         w[s] = f64::from(*x);
     }
-    tree.root = tree.push(Node { n: 1, w, pos: Some(pos), key, decisions, steps: 0, horizon: false, body });
+    tree.root = tree.push(Node { n: 1, w, pos: Some(pos), key, decisions, steps: 0, horizon: false, body, waste: crate::waste::NodeWaste::default() });
     Ok(tree)
 }
 
@@ -451,7 +456,8 @@ impl<'a> Searcher<'a> {
     pub fn new(cfg: &'a Config, eval: &'a mut dyn Evaluator, tree: Tree) -> Self {
         let rules = Rules { max_answers: cfg.max_segment, ..Rules::default() };
         let root_round = tree.nodes.get(tree.root as usize).and_then(|n| n.pos.as_ref()).map_or(0, Position::round);
-        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None, root_round }
+        let own = tree.nodes.get(tree.root as usize).and_then(Node::dec).map_or(u8::MAX, |d| d.actor);
+        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None, root_round, own }
     }
 
     /// Fork `parent`, answer the edge, play on to the next halt (a tree question with 2+ candidates, a hit-node request, the end; round
@@ -516,7 +522,7 @@ impl<'a> Searcher<'a> {
                 Halt::Tree => {
                     let choice = p.choice().ok_or(SearchError::NotAsking)?;
                     let lm = last_move.filter(|(seat, _)| crate::canon::is_move(choice) && *seat == choice.actor.0);
-                    let cands = candidates(p, choice, lm);
+                    let cands = crate::waste::candidates(p, choice, candidates(p, choice, lm), &self.cfg.waste, self.own, false);
                     if let Some(r) = round
                         && r.past_horizon(p.round(), self.root_round)
                     {
@@ -654,16 +660,16 @@ impl<'a> Searcher<'a> {
             Halted::End => {
                 let v = self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome()));
                 self.stats.terminals += 1;
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v) }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
             }
             Halted::Horizon { cands } => {
                 let v = self.horizon_value(&pos, &cands, key)?;
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: true, body: Body::Terminal(v) }, Some(v), LeafLine { horizon: true, ..LeafLine::default() }))
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: true, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { horizon: true, ..LeafLine::default() }))
             }
             Halted::Chance(req) => {
                 self.stats.chance_nodes += 1;
                 let body = chance_body(req, self.cfg.chance_min_p)?;
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, steps, horizon: false, body }, None, LeafLine::default()))
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, steps, horizon: false, body, waste: crate::waste::NodeWaste::default() }, None, LeafLine::default()))
             }
             Halted::Decision { cands, last_move } => {
                 let body = decision_body(&pos, cands, last_move, key, self.eval, &mut self.stats)?;
@@ -672,12 +678,26 @@ impl<'a> Searcher<'a> {
                     _ => unreachable!(),
                 };
                 let (v, line) = if self.cfg.round.is_some_and(|r| r.leaf == crate::round::Leaf::Policy) { self.policy_leaf(&pos, key)? } else { (v, LeafLine::default()) };
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, steps, horizon: false, body }, Some(v), line))
+                Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, steps, horizon: false, body, waste: crate::waste::NodeWaste::default() }, Some(v), line))
             }
         }
     }
 
     /// Whether a re-derived halt is the node's.
+    /// The waste data of a new child of `parent` through `edge` (`crate::waste::child_waste`; nothing when the penalty is off).
+    fn waste_of(&self, parent: NodeId, edge: Edge, child: &Node) -> crate::waste::NodeWaste {
+        if self.cfg.waste.pen <= 0.0 {
+            return crate::waste::NodeWaste::default();
+        }
+        let p = self.tree.node(parent);
+        let picked = match (&p.body, edge, p.pos.as_ref()) {
+            (Body::Decision(d), Edge::Pick(s), Some(pp)) => Some((pp, &d.choice, d.cands[s])),
+            _ => None,
+        };
+        let chance = matches!(child.body, Body::Chance(_));
+        crate::waste::child_waste(&self.cfg.waste, self.own, picked, p.waste.track.as_deref(), child.pos.as_ref(), chance).0
+    }
+
     fn same_halt(node: &Node, pos: &Position, halted: &Halted) -> bool {
         match (&node.body, halted) {
             (Body::Terminal(_), Halted::End | Halted::Horizon { .. }) => true,
@@ -798,11 +818,12 @@ impl<'a> Searcher<'a> {
                 continue;
             }
             self.stats.mismatched += 1;
-            let Ok((node, v, _)) = self.make_node(pos, halted, key, steps) else {
+            let Ok((mut node, v, _)) = self.make_node(pos, halted, key, steps) else {
                 self.set_slot(parent, edge, None);
                 self.kill(parent, edge);
                 return Err(());
             };
+            node.waste = self.waste_of(parent, edge, &node);
             let new = self.tree.push(node);
             self.stats.expanded += 1;
             self.set_slot(parent, edge, Some(new));
@@ -893,7 +914,8 @@ impl<'a> Searcher<'a> {
             let key = child_key(self.tree.node(cur).key, slot, tag);
             let made = self.derive(cur, edge, key).map_err(|e| e.to_string()).and_then(|(pos, halted, steps)| self.make_node(pos, halted, key, steps));
             match made {
-                Ok((node, v, line)) => {
+                Ok((mut node, v, line)) => {
+                    node.waste = self.waste_of(cur, edge, &node);
                     let id = self.tree.push(node);
                     self.stats.expanded += 1;
                     self.set_slot(cur, edge, Some(id));
@@ -923,10 +945,14 @@ impl<'a> Searcher<'a> {
         };
         self.stats.max_depth = self.stats.max_depth.max(path.len() as u64 - 1);
         self.note_depth(&path, leaf);
-        for id in path {
+        // The waste penalty: a node's penalty (the edge into it) counts for it and every node above it on the path.
+        let mut pen = 0.0f32;
+        for &id in path.iter().rev() {
             let node = self.tree.node_mut(id);
+            pen += node.waste.pen;
+            let v = crate::waste::penalised(&value, self.own, pen);
             node.n += 1;
-            for (s, x) in value.iter().enumerate() {
+            for (s, x) in v.iter().enumerate() {
                 node.w[s] += f64::from(*x);
             }
         }

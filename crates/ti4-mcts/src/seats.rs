@@ -30,6 +30,8 @@
 //! | `crit` extra values `sum` (mine - sum of rivals) and `soft` (softmax share, temperature `ctemp`); `winw` > 0 with `leaf=greedy` mixes the seat's own net's win head into the leaf: `winw*(p-1/4)/wscale + (1-winw)*score/gscale` (defaults wscale 0.26, gscale by criterion: mean 0.61, max 0.79, sum 1.8, soft 0.11, totmax 2.75) | off |
 //! | `jointwin` | `1`: the hybrid reads the win head of the greedy net itself (one forward pass); `hrounds=N`: the horizon in rounds (leaf and round search; head 2 of a triple net counts the next round) | `0`, `1` |
 //! | `diag` | `1`: at every greedy decision also ask the rule bot and this seat's search; count the agreements (slow) | `0` |
+//! | `waste` | `prune`, `pen`, `both` or `off`: the waste pruning / penalty of the own seat ([`crate::waste`]) | `off` |
+//! | `wpen` | the waste penalty in win share (after `waste=`) | `0.02` |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
 //! Nets are loaded once per path ([`NetCache`]) and shared between the seats and the worker threads.
@@ -334,6 +336,8 @@ impl SeatSpec {
                 "endbonus" => endb = v.parse().map_err(|e| bad(&e))?,
                 "winw" => winw = v.parse().map_err(|e| bad(&e))?,
                 "reuse" => cfg.reuse = v == "1",
+                "waste" => cfg.waste.set_mode(v).map_err(|e| bad(&e))?,
+                "wpen" => cfg.waste.pen = v.parse().map_err(|e| bad(&e))?,
                 "mode" => match v {
                     "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
                     "default" => cfg.round = None,
@@ -454,15 +458,19 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
         let mut cx = BuildCx { seed, record, recorded, handles: &mut handles, goals: &mut goal_handles };
         let built = build_seat(spec, seat, None, &mut cx);
         let prod_wrapped = matches!(spec.base(), SeatSpec::Mcts(m) if mcts_needs_prod(m, seat));
-        agents.push(xp_wrap(seat, seed, built, prod_wrapped));
+        let agent = xp_wrap(seat, seed, built, prod_wrapped);
+        agents.push(if crate::waste::meter_on() { Box::new(crate::waste::MeterAgent { inner: agent }) } else { agent });
     }
     let t = Instant::now();
+    crate::waste::meter_begin(&pos);
     let mut mon = crate::goals::monitor().map(|h| (h, crate::goals::Monitor::default()));
     let ended = play(&mut pos, &mut agents, limits, !handles.is_empty(), |p, _| {
         if let Some((h, m)) = mon.as_mut() {
             m.note(h.as_ref(), p);
         }
+        crate::waste::meter_after(p);
     });
+    crate::waste::meter_finish(&pos);
     let secs = t.elapsed().as_secs_f64();
     drop(agents);
     let monitor = mon.map(|(h, mut m)| {

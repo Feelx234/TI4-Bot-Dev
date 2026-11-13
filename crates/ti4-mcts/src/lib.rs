@@ -41,6 +41,7 @@ pub mod seats;
 pub mod selfplay;
 pub mod tree;
 pub mod value;
+pub mod waste;
 
 #[cfg(test)]
 mod tests;
@@ -49,3 +50,5 @@ pub use agent::MctsAgent;
 pub use eval::{Evaluation, Evaluator};
 pub use search::{Config, NonRoot, SearchResult, Searcher, Stats};
 pub use value::{SEATS, Value};
+#[cfg(test)]
+mod waste_tests;

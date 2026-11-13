@@ -81,6 +81,8 @@ pub struct Node {
     /// Round mode: a terminal that is the horizon (valued by the evaluator), not the game's end.
     pub horizon: bool,
     pub body: Body,
+    /// The waste penalty of the edge into this node and the own action in progress (`crate::waste`; default: none).
+    pub waste: crate::waste::NodeWaste,
 }
 
 impl Node {

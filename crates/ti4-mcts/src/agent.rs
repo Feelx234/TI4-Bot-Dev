@@ -290,7 +290,7 @@ impl SeatAgent for MctsAgent {
                 return self.fallback.decide(pos, choice);
             }
         }
-        let cands = candidates(pos, choice, lm);
+        let cands = crate::waste::candidates(pos, choice, candidates(pos, choice, lm), &self.cfg.waste, choice.actor.0, true);
         let option = if cands.len() == 1 {
             self.counts.forced += 1;
             self.tree = None;
