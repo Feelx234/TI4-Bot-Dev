@@ -66,6 +66,24 @@ def evaluate_rot(k, net, prev):
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="3"), stderr=open(f"{d}/log", "a"))
     s = subprocess.run(["python3", f"{T}/diversity/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
     open(f"{d}/summary", "w").write(s); open(f"{d}/done", "w").write("1"); return json.loads(s)
+def evaluate_big(name, net):
+    # paired larger suite, group (a) only: 480 games, seeds 6,100,000+ (inside the never-trained range), net at 64/16 + 3 rule bots (leadership_multi on)
+    res = f"{L}/big-{name}.jsonl"; tb = f"{L}/big-{name}.tables.jsonl"
+    if os.path.exists(f"{L}/big-{name}.done"): return res
+    rows = []
+    for i in range(480):
+        p = i % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product"
+        rows.append({"id": f"big-{name}-{i}", "seed": 6100000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
+    open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows)
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "3", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
+                   env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/big-{name}.log", "a"))
+    open(f"{L}/big-{name}.done", "w").write("1"); return res
+def big_suite(k, new, prev, prev_name):
+    rn, rp, rt = evaluate_big(f"ck{k}", new), evaluate_big(prev_name, prev), evaluate_big("te", st["nets"][0]["path"])
+    out = {}
+    for lab, (x, y) in {"ck_vs_prev": (rp, rn), "ck_vs_te": (rt, rn), "prev_vs_te": (rt, rp)}.items():
+        out[lab] = json.loads(subprocess.run(["python3", f"{T}/diversity/paired_diff.py", x, y], capture_output=True, text=True).stdout)
+    return out
 def reshard():
     srcs = [f"{qdir(q)}/shards" for q in range(st["queue"] + 1) if os.path.isdir(f"{qdir(q)}/shards")] + [f"{D}/eval-rot/ck{j}/shards" for j in range(1, st["ck"] + 1) if os.path.isdir(f"{D}/eval-rot/ck{j}/shards")]
     run([PY, f"{T}/diversity/reshard_div.py", "--src", *srcs, "--train", f"{D}/data/div-train", "--held", f"{D}/data/div-held", "--done", f"{D}/data/div-done.json", "--workers", "2"], f"{L}/reshard.log")
@@ -112,9 +130,11 @@ while True:
         log("TRAIN FAILED TWICE", k, "- ALERT file written; generation continues"); st["ck"] -= 1; save(); start_gen(5); continue
     ev = evaluate(f"ck{k}", new, prev)
     evr = evaluate_rot(k, new, prev)
+    prev_name = st["nets"][-1]["name"]
+    big = big_suite(k, new, prev, prev_name) if k >= 3 else None  # from checkpoint 3: 480-game paired group (a) for the new net, the previous net, te-s3
     held = None
     try: held = json.load(open(f"{D}/nets/ck{k}/train.json")).get("before"), json.load(open(f"{D}/nets/ck{k}/train.json")).get("after")
     except Exception: pass
-    st["curve"].append({"ck": k, "net": f"ck{k}", "games": st["consumed"], "queue": st["queue"], "eval": ev, "eval_rotating": evr, "train": held, "mix": open(f"{D}/nets/ck{k}.mix").read().strip()})
+    st["curve"].append({"ck": k, "net": f"ck{k}", "games": st["consumed"], "queue": st["queue"], "eval": ev, "eval_rotating": evr, "big_a": big, "train": held, "mix": open(f"{D}/nets/ck{k}.mix").read().strip()})
     st["nets"].append({"name": f"ck{k}", "path": new}); st["queue"] += 1; st["consumed"] = 0
     stop_gen(); make_queue(st["queue"]); save(); log("checkpoint", k, "done", ev)

@@ -61,6 +61,9 @@ Goal seats: branch core-mcts-goalbots-1 merged (commit b212f556f line); grammar 
 |---|---|---|---|---|---|---|
 | ck0 te-s3 (baseline) | - | - | 66.7 % / 8.97 | 32.5 % / 7.46 | 50.8 % / 8.32 | 28.8 % / 7.40 (vs itself) |
 | ck1 | 1,257 (1,161 with records, 127k records) | 1.150 -> 1.145 (top1 .517 -> .519; value CE vs outcome 1.035 -> 1.035) | 70.0 % / 9.12 | 33.3 % / 7.69 | 52.5 % / 8.06 | 28.3 % / 7.25 (vs te-s3: ck1 56.6 % of the wins of the two seat pairs) |
+| ck2 | 2,514 (325k records new; ratio 12.0, 3 passes) | 1.145 -> 1.137 | 65.8 % / 8.93 | 35.0 % / 7.85 | 50.0 % / 8.27 | 25.4 % / 7.30 (vs ck1) |
 
 Rotating recorded set (fresh seeds 7,000,000+, 60 games per group, enters training of the next checkpoint) for ck1: a 70.0 %, b 40.0 %, c 38.3 %, d 30.8 %. Standard error of a 120-game share is about 4.3 points: ck1 vs te-s3 is within noise except possibly the head-to-head (+6.6 points of 50). Raw rows: `docs/mcts_data/diversity_curve.json`.
 Queue 1 (teacher ck1 + goal heads land_grab, starve, factory, raider, warsun, home_invasion; mecatol_camper, explorer, frontline_pds are added to `loop/goals.json` as they landed) started at 23:24 UTC.
+
+ck2 rotating set (fresh seeds, 60 games per group): a 65.0 %, b 38.3 %, c 55.0 %, d 32.5 %. The fixed-suite curve ck0 -> ck1 -> ck2 is flat inside the noise (a 66.7 / 70.0 / 65.8). From ck3 the loop adds a paired 480-game group (a) (seeds 6,100,000+) for the new net, the previous net and te-s3, with paired differences and SEs (`paired_diff.py`; curve field `big_a`). Queue 2 (started 02:30 UTC) carries all 13 goal heads (2,093 goal seats of 16,000: land_grab 254, mecatol_camper 200, doom 209, swarm 199, home_invasion 171, frontline_pds 168, raider 143, warsun 143, starve 138, leech 137, factory 111, techrush 111, explorer 109); errored games are written to the result lines with `error` and get no shard (404 games, 0 errors so far); goals tests (`goals`, `goalheads`) pass: 3 + 5.
