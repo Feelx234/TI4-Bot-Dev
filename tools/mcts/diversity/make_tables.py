@@ -28,7 +28,7 @@ import os
 WASTE = {"on": os.environ.get("DIV_WASTE") == "1"}  # core-mcts-waste-1 (`waste=both,wpen=0.02`): the NET seats of plain cells only (not rule, greedy, goal seats)
 
 def net_spec(net, b):
-    w = ",waste=both,wpen=0.02" if WASTE["on"] else ""
+    w = ",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else ""
     return f"mcts:net={NET[net]},{BUD[b]},m=8,gumbel=1,full=0.25,lead=product{w}"
 
 GREEDY = {
