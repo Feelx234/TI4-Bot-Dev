@@ -105,7 +105,7 @@ def nll(z: torch.Tensor, tl: torch.Tensor, mode: str = "aware") -> torch.Tensor:
     lh, ls, excl, incl, v = hazard_terms(z, phase)
     n = z.shape[0]
     idx = torch.arange(n)
-    s_c = slot.clamp(max=S - 1)
+    s_c = slot.clamp(min=0, max=S - 1)
     win_in = event & (slot < S)
     out = torch.zeros(n)
     out = torch.where(win_in, -(lh[idx, s_c] + excl[idx, s_c]), out)
@@ -121,7 +121,7 @@ def losses(net: Net, x: torch.Tensor, tl: torch.Tensor, w: torch.Tensor, mode: s
     l_nll = nll(z, tl, mode)
     slot, event = tl[:, 0].long(), tl[:, 1] > 0.5
     win_in = event & (slot < S)
-    off_pred = z[:, S:2 * S].gather(1, slot.clamp(max=S - 1)[:, None])[:, 0]
+    off_pred = z[:, S:2 * S].gather(1, slot.clamp(min=0, max=S - 1)[:, None])[:, 0]
     l_off = torch.where(win_in, F.huber_loss(off_pred, tl[:, 2], reduction="none", delta=1.0), torch.zeros_like(off_pred))
     ms = tl[:, 8:18]
     ok = ~torch.isnan(ms)

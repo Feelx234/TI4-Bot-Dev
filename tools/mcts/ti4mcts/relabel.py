@@ -116,6 +116,11 @@ def relabel(g: dict, result: dict, rng: np.random.Generator | None = None) -> tu
                 cands = _cells_between(prev_cell, cur)
                 reach[(s, k_seen)] = cands[int(rng.integers(len(cands)))]
             prev_cell = cur
+        # points gained after the seat's last record (the result line knows the final points): reached between the last record and the end
+        while finished and k_seen < min(int(final[s]), 10):
+            k_seen += 1
+            cands = _cells_between(prev_cell, (rw, pw))
+            reach[(s, k_seen)] = cands[int(rng.integers(len(cands)))]
     if winner >= 0:
         reach[(winner, 10)] = (rw, pw)
     lab = np.zeros((n, WIDTH), dtype=np.float32)
