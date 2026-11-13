@@ -101,8 +101,9 @@ def train(k, init):
     cmd = [PY, "-m", "ti4mcts.selfplay_train", "--init", init, "--selfplay", f"{F}/data/gen-a-train", f"{R}/data/genb-train", f"{R}/data/te-train", f"{D}/data/div-train",
            "--held-selfplay", f"{D}/data/div-held", f"{R}/data/te-held", f"{F}/data/gen-a-held", f"{R}/data/genb-held", "--imitation", f"{F}/data/v7-train", "--held-imitation", f"{F}/data/v7-held",
            "--out", out, "--samples", "1000000000", "--ratio", str(ratio), "--lr", "3e-4", "--threads", "3", "--imit-search-frac", "0.10", "--imit-keep-frac", "0.05",
-           "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0"]
-    subprocess.run(cmd, cwd=T, stdout=open(f"{D}/nets/ck{k}.log", "w"), stderr=subprocess.STDOUT, env=dict(os.environ, OMP_NUM_THREADS="3", PYTHONUNBUFFERED="1"))
+           "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0", "--ckpt-minutes", "12", "--resume"]
+    if os.path.exists(f"{out}/weights.t4w") and os.path.exists(f"{out}/train.json"): return f"{out}/weights.t4w"
+    subprocess.run(cmd, cwd=T, stdout=open(f"{D}/nets/ck{k}.log", "a"), stderr=subprocess.STDOUT, env=dict(os.environ, OMP_NUM_THREADS="3", PYTHONUNBUFFERED="1"))
     return f"{out}/weights.t4w"
 os.makedirs(f"{D}/nets", exist_ok=True)
 make_queue(st["queue"]); save()

@@ -38,7 +38,7 @@ if not os.path.exists(f"{out}/weights.t4w"):
     sh([PY, "-m", "ti4mcts.selfplay_train", "--init", f"{out}/init.t4w", "--selfplay", f"{F}/data/gen-a-train", f"{R}/data/genb-train", f"{R}/data/te-train", f"{D}/data/div-train",
         "--held-selfplay", f"{D}/data/div-held", f"{R}/data/te-held", f"{F}/data/gen-a-held", f"{R}/data/genb-held", "--imitation", f"{F}/data/v7-train", "--held-imitation", f"{F}/data/v7-held",
         "--out", out, "--samples", "1000000000", "--ratio", str(ratio), "--lr", "3e-4", "--threads", "3", "--imit-search-frac", isf, "--imit-keep-frac", ikf,
-        "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0"], f"{D}/nets/{name}.log", cwd=T, env=dict(os.environ, OMP_NUM_THREADS="3", PYTHONUNBUFFERED="1"))
+        "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0", "--ckpt-minutes", "12", "--resume"], f"{D}/nets/{name}.log", cwd=T, env=dict(os.environ, OMP_NUM_THREADS="3", PYTHONUNBUFFERED="1"))
 net = f"{out}/weights.t4w"
 if not os.path.exists(net): print("TRAIN FAILED"); sys.exit(1)
 # 3. fixed suite a-d (vs te-s3 as the head-to-head opponent) + paired group (a): scratchA, ck2, te-s3

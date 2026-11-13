@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import time
 from pathlib import Path
 
@@ -128,12 +129,28 @@ def share_of(by_kind: dict, kinds: list[str]) -> float | None:
     return hit / n if n else None
 
 
+def latest_ckpt(out: Path) -> Path | None:
+    cks = sorted(out.glob("ckpt-*.pt"), key=lambda p: int(p.stem.split("-")[1]))
+    return cks[-1] if cks else None
+
+
+def save_ckpt(out: Path, state: dict) -> None:
+    """Atomic training checkpoint (temp file, then rename); only the last two are kept."""
+    path = out / f"ckpt-{state['step']}.pt"
+    tmp = out / f"ckpt-{state['step']}.pt.tmp"
+    torch.save(state, tmp)
+    os.replace(tmp, path)
+    cks = sorted(out.glob("ckpt-*.pt"), key=lambda p: int(p.stem.split("-")[1]))
+    for old in cks[:-2]:
+        old.unlink()
+
+
 def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: list[str | Path], out: Path, samples: int = 200_000, ratio: float = 2.0,
                      imit_frac: float = 0.25, lr: float = 3e-4, batch: int = 256, pool: int = 8, value_per_game: float = 40.0,
                      imit_value_per_game: float = 10.0, weight_decay: float = 1e-4, seed: int = 0, max_minutes: float | None = None,
                      im_held_records: int = 3000, log=print, imit_search_frac: float | None = None, imit_keep_frac: float | None = None,
                      keep_kinds: tuple[str, ...] = KEEP_KINDS, im_held_shards: int = 1, held_selfplay: list[str] | None = None,
-                     held_imitation: list[str] | None = None) -> dict:
+                     held_imitation: list[str] | None = None, ckpt_minutes: float = 12.0, resume: bool = False) -> dict:
     """`imit_search_frac` / `imit_keep_frac` (both `None`: the single `imit_frac` over all kinds): the imitation shares of the samples by kind,
     see the module doc. `im_held_shards` imitation held-out shards are scored whole when `im_held_records` is 0 (else that many records of
     the first)."""
@@ -172,8 +189,16 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
             s = Shard(p)
             held_im.append((s, np.arange(len(s))))
     net = load_net(init, schema)
-    before = held_report(net, held_sp, held_im, keep_kinds=keep_kinds)
-    log(json.dumps({"before": before}))
+    out.mkdir(parents=True, exist_ok=True)
+    ck = latest_ckpt(out) if resume else None
+    saved = torch.load(ck, map_location="cpu", weights_only=False) if ck else None
+    if saved:
+        net.load_state_dict(saved["net"])
+        before = saved["before"]
+        log(f"resumed from {ck.name}: step {saved['step']}, next chunk {saved['next_lo']}")
+    else:
+        before = held_report(net, held_sp, held_im, keep_kinds=keep_kinds)
+        log(json.dumps({"before": before}))
     new_records = sum(len(Shard(p)) for p in newest if p not in held_sp_paths)
     total = int(min(samples, max(ratio * new_records, new_records)))
     steps = max(1, total // batch)
@@ -184,9 +209,24 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
     step, seen_sp, seen_im = 0, 0, 0
     run = {"loss": 0.0, "policy": 0.0, "value": 0.0, "n": 0}
     stop = False
+    resume_order, resume_lo, last_ckpt = None, 0, time.time()
+    if saved:
+        opt.load_state_dict(saved["opt"])
+        sched.load_state_dict(saved["sched"])
+        step, seen_sp, seen_im, run = saved["step"], saved["seen_sp"], saved["seen_im"], saved["run"]
+        started = time.time() - saved["elapsed"]
+        rng.bit_generator.state = saved["rng"]
+        torch.set_rng_state(saved["torch_rng"])
+        resume_order, resume_lo = saved["order"], saved["next_lo"]
+        saved = None
     while not stop:
-        order = [train_sp[i] for i in rng.permutation(len(train_sp))]
-        for lo in range(0, len(order), pool):
+        if resume_order is not None:
+            order_idx, first = resume_order, resume_lo  # the interrupted pass: the same order, from the next chunk
+            resume_order, resume_lo = None, 0
+        else:
+            order_idx, first = [int(i) for i in rng.permutation(len(train_sp))], 0
+        order = [train_sp[i] for i in order_idx]
+        for lo in range(first, len(order), pool):
             net.train()
             sps = [load_sp(p, value_per_game) for p in order[lo:lo + pool]]
             plan = []
@@ -237,6 +277,11 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
             del sps
             if stop:
                 break
+            if ckpt_minutes > 0 and time.time() - last_ckpt >= ckpt_minutes * 60:
+                save_ckpt(out, {"net": net.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "step": step, "seen_sp": seen_sp, "seen_im": seen_im,
+                                "run": run, "elapsed": time.time() - started, "rng": rng.bit_generator.state, "torch_rng": torch.get_rng_state(), "order": order_idx,
+                                "next_lo": lo + pool, "before": before, "args": {"samples": total, "lr": lr, "seed": seed}})
+                last_ckpt = time.time()
     after = held_report(net, held_sp, held_im, keep_kinds=keep_kinds)
     n = max(1, run["n"])
     result = {"init": str(init), "generations": [str(g) for g in gen_dirs], "train_shards": len(train_sp), "held_selfplay": [str(p) for p in held_sp_paths],
@@ -248,6 +293,8 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
     torch.save({"state": net.state_dict(), "config": net.cfg.to_dict(), "dims": schema.dims()}, out / "model.pt")
     write_weights(net, out / "weights.t4w")
     (out / "train.json").write_text(json.dumps(result, indent=1))
+    for f in out.glob("ckpt-*.pt"):
+        f.unlink()
     return result
 
 
@@ -274,12 +321,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-minutes", type=float, default=None)
+    ap.add_argument("--ckpt-minutes", type=float, default=12.0, help="resumable checkpoint every N minutes (0: off); atomic, the last two kept")
+    ap.add_argument("--resume", action="store_true", help="continue from the latest checkpoint in --out (no checkpoint: start)")
     args = ap.parse_args(argv)
     torch.set_num_threads(args.threads)
     train_generation(args.init, args.selfplay, args.imitation, Path(args.out), samples=args.samples, ratio=args.ratio, imit_frac=args.imit_frac, lr=args.lr,
                      batch=args.batch, pool=args.pool, value_per_game=args.value_per_game, seed=args.seed, max_minutes=args.max_minutes,
                      imit_search_frac=args.imit_search_frac, imit_keep_frac=args.imit_keep_frac, keep_kinds=tuple(k for k in args.keep_kinds.split(",") if k),
-                     im_held_records=args.im_held_records, im_held_shards=args.im_held_shards, held_selfplay=args.held_selfplay, held_imitation=args.held_imitation)
+                     im_held_records=args.im_held_records, im_held_shards=args.im_held_shards, held_selfplay=args.held_selfplay, held_imitation=args.held_imitation, ckpt_minutes=args.ckpt_minutes, resume=args.resume)
 
 
 if __name__ == "__main__":
