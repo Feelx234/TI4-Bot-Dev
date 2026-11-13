@@ -81,6 +81,8 @@ pub struct Config {
     pub fbtol: f32,
     /// First component compared (0: the leaf value first; 1: skip it and decide by the time components straight away, the "always fall back" extreme).
     pub fbstart: u8,
+    /// `fbopp=rel|lead|both`: the fallback components use the rivals' readings (needs a seat-general head): relative speed `E_rival[T_k] - E_own[T_k]` and/or the fastest rival's `E[T_10]`.
+    pub fbopp: u8,
 }
 
 impl Default for Config {
@@ -109,6 +111,7 @@ impl Default for Config {
             fbz: 1.0,
             fbtol: 0.0,
             fbstart: 0,
+            fbopp: 0,
         }
     }
 }
@@ -1045,7 +1048,7 @@ impl<'a> Searcher<'a> {
         if self.cfg.fb > 0 && pool.len() > 1 {
             let second = pool.iter().copied().filter(|a| *a != chosen).max_by(|a, b| s[*a].total_cmp(&s[*b]).then(b.cmp(a)));
             if let Some(b) = second {
-                chosen = fallback_pick(&fbs[chosen], &fbs[b], chosen, b, self.cfg.fb, self.cfg.fbz, self.cfg.fbtol, self.cfg.fbstart);
+                chosen = fallback_pick(&fbs[chosen], &fbs[b], chosen, b, self.cfg.fb, self.cfg.fbz, self.cfg.fbtol, self.cfg.fbstart, self.cfg.fbopp);
             }
         }
         let actor = usize::from(d.actor) % SEATS;
@@ -1136,19 +1139,26 @@ pub fn take_fb_counts() -> [u64; 13] {
 /// The own-seat fallback: `a` is the usual pick, `b` the runner-up. Components in order (leaf value, -E[T_10], -E[T_9], ...); the first that tells the two apart
 /// (|gap| >= z x SE + tol) decides: the usual pick when it is the leaf value, else the better of the two by that component. None decisive: the usual pick.
 #[allow(clippy::too_many_arguments)]
-fn fallback_pick(sa: &FbStat, sb: &FbStat, a: usize, b: usize, levels: u8, z: f32, tol: f32, start: u8) -> usize {
+fn fallback_pick(sa: &FbStat, sb: &FbStat, a: usize, b: usize, levels: u8, z: f32, tol: f32, start: u8, opp: u8) -> usize {
     let bump = |i: usize| FB_COUNTS.with(|c| c.borrow_mut()[i] += 1);
     if sa.n < 2 || sb.n < 2 {
         bump(12);
         return a;
     }
-    for i in usize::from(start)..=usize::from(levels).min(crate::eval::LEAF_COMPONENTS - 1) {
+    // The components in order: the leaf value, then the own time levels (opp 0) or the rivals' readings (1 rel, 2 lead, 3 both).
+    let order: Vec<usize> = match opp {
+        1 => std::iter::once(0).chain(21..=30).collect(),
+        2 => vec![0, 31],
+        3 => std::iter::once(0).chain([21, 31]).chain(22..=30).collect(),
+        _ => (0..=10).collect(),
+    };
+    for (pos, &i) in order.iter().enumerate().take(usize::from(levels) + 1).skip(usize::from(start)) {
         let ((ma, va), (mb, vb)) = (sa.mean_var(i), sb.mean_var(i));
         let se = (va / f64::from(sa.n) + vb / f64::from(sb.n)).sqrt();
         let gap = ma - mb;
         if gap.abs() >= f64::from(z) * se + f64::from(tol) && gap != 0.0 {
-            bump(i);
-            return if (i == 0 && start == 0) || gap > 0.0 { a } else { b };
+            bump(pos);
+            return if (pos == 0 && start == 0) || gap > 0.0 { a } else { b };
         }
     }
     bump(11);

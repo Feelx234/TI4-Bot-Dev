@@ -274,7 +274,10 @@ impl TimeMix {
 
 /// The leaf's component vector for the own-seat fallback comparison (`fb=`): `[leaf value, -E[T_10], -E[T_9], ..., -E[T_1]]` of the actor of the last
 /// evaluated leaf (`seat`), set by [`NetEvaluator`] when the time head and the milestone head exist; taken by the search after each simulation.
-pub const LEAF_COMPONENTS: usize = 11;
+pub const LEAF_COMPONENTS: usize = 32;
+/// Layout: 0 the leaf value; 1..=10 `-E[T_k]` of the own seat for k = 10..1; 11..=20 the same for the FASTEST rival (`-E[T_k]` of the rival with the smallest `E[T_k]`);
+/// 21..=30 relative speed `E_rival_fastest[T_k] - E_own[T_k]` for k = 10..1 (higher is better for us); 31 `E[T_10]` of the fastest rival (slow the leader: higher is better).
+/// The rival entries exist with a seat-general head (`Out::time_r`), else they stay 0.
 
 thread_local! {
     static LEAF_VEC: std::cell::Cell<Option<(u8, [f32; LEAF_COMPONENTS])>> = const { std::cell::Cell::new(None) };
@@ -288,8 +291,14 @@ pub fn take_leaf_vec() -> Option<(u8, [f32; LEAF_COMPONENTS])> {
 /// Expected time to VP level `k` (1..=9) from the milestone head's hazards and the shared offsets (the phase masks A1/A2 as in [`time_summary`]).
 #[must_use]
 pub fn level_time(out: &ti4_mcts_net::Out, phase: u8, k: usize) -> f32 {
+    level_time_raw(&out.mile, &out.time, phase, k)
+}
+
+/// [`level_time`] on raw head outputs (one seat's `MILE_OUT` milestone logits and `TIME_OUT` time numbers).
+#[must_use]
+pub fn level_time_raw(mile: &[f32], time: &[f32], phase: u8, k: usize) -> f32 {
     let slots = ti4_mcts_net::TIME_SLOTS;
-    if out.mile.len() < ti4_mcts_net::MILE_OUT || out.time.len() < 2 * slots {
+    if mile.len() < ti4_mcts_net::MILE_OUT || time.len() < 2 * slots {
         return 0.0;
     }
     let (mut surv, mut et) = (1.0f32, 0.0f32);
@@ -297,8 +306,8 @@ pub fn level_time(out: &ti4_mcts_net::Out, phase: u8, k: usize) -> f32 {
         if s < 2 && phase >= 2 {
             continue;
         }
-        let h = 1.0 / (1.0 + (-out.mile[(k - 1) * slots + s]).exp());
-        et += surv * h * out.time[slots + s].max(0.0);
+        let h = 1.0 / (1.0 + (-mile[(k - 1) * slots + s]).exp());
+        et += surv * h * time[slots + s].max(0.0);
         surv *= 1.0 - h;
     }
     et + surv * 9.0
@@ -449,8 +458,24 @@ impl Evaluator for NetEvaluator {
                 let mut c = [0.0f32; LEAF_COMPONENTS];
                 c[0] = v0;
                 c[1] = -time_summary(&out.time, ph, m.gamma).1;
-                for k in 1..=9 {
-                    c[1 + (10 - k)] = -level_time(&out, ph, k);
+                let own: Vec<f32> = (1..=10).map(|k| if k == 10 { time_summary(&out.time, ph, m.gamma).1 } else { level_time(&out, ph, k) }).collect();
+                for k in 1..=10 {
+                    c[1 + (10 - k)] = -own[k - 1];
+                }
+                let (tn, mn) = (ti4_mcts_net::TIME_OUT, ti4_mcts_net::MILE_OUT);
+                if out.time_r.len() >= 3 * tn && out.mile_r.len() >= 3 * mn {
+                    let rival = |r: usize, k: usize| -> f32 {
+                        let (t, mi) = (&out.time_r[r * tn..(r + 1) * tn], &out.mile_r[r * mn..(r + 1) * mn]);
+                        if k == 10 { time_summary(t, ph, m.gamma).1 } else { level_time_raw(mi, t, ph, k) }
+                    };
+                    for k in 1..=10 {
+                        let fastest = (0..3).map(|r| rival(r, k)).fold(f32::MAX, f32::min);
+                        c[11 + (10 - k)] = -fastest;
+                        c[21 + (10 - k)] = fastest - own[k - 1];
+                        if k == 10 {
+                            c[31] = fastest;
+                        }
+                    }
                 }
                 LEAF_VEC.with(|l| l.set(Some((choice.actor.0, c))));
             }

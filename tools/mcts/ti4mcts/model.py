@@ -72,6 +72,9 @@ class Config:
     time2: bool = False
     #: The VP-milestone hazard head (tensors `m1`, `m2`): for levels 1..9, hazards over the same slot grid as `time` (MILE_OUT = 9 * TIME_SLOTS logits); level 10 is the main time hazard.
     mile: bool = False
+    #: The seat-general time head: the same `t1`/`t2`/`m1`/`m2` applied to EVERY seat's token (relative seats 0..3), trained with labels for all four seats; the
+    #: weights then carry the marker tensor `rivals_flag` and the Rust forward pass also returns the rivals' outputs.
+    time_all: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -86,6 +89,7 @@ class Config:
         d.setdefault("time", False)
         d.setdefault("time2", False)
         d.setdefault("mile", False)
+        d.setdefault("time_all", False)
         return cls(**d)
 
     def __post_init__(self):
@@ -170,6 +174,8 @@ class Net(nn.Module):
         if cfg.time2:
             self.u1 = nn.Linear(3 * d, cfg.head_hidden)
             self.u2 = nn.Linear(cfg.head_hidden, TIME_OUT)
+        if cfg.time_all:
+            self.rivals_flag = nn.Parameter(torch.zeros(1), requires_grad=False)
         if cfg.mile:
             self.m1 = nn.Linear(3 * d, cfg.head_hidden)
             self.m2 = nn.Linear(cfg.head_hidden, MILE_OUT)
@@ -247,6 +253,8 @@ class Net(nn.Module):
                 res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
             if cfg.mile:
                 res["mile"] = self.m2(F.relu(self.m1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+            if cfg.time_all:
+                res.update(self._time_all(h, tokens))
             return res
         # Policy.
         k = b["opt"].shape[1]
@@ -269,7 +277,19 @@ class Net(nn.Module):
             res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
         if cfg.mile:
             res["mile"] = self.m2(F.relu(self.m1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+        if cfg.time_all:
+            res.update(self._time_all(h, tokens))
         return res
+
+    def _time_all(self, h: torch.Tensor, tokens: torch.Tensor) -> dict:
+        """The time and milestone heads on every relative seat's token: `time_s` [n, seats, TIME_OUT], `mile_s` [n, seats, MILE_OUT]."""
+        s, n = self.schema, h.shape[0]
+        seat_tok = tokens[:, s.max_sys : s.max_sys + s.seats]
+        x = torch.cat([h[:, None].expand(n, s.seats, h.shape[-1]), seat_tok], dim=-1)
+        out = {"time_s": self.t2(F.relu(self.t1(x)))}
+        if self.cfg.mile:
+            out["mile_s"] = self.m2(F.relu(self.m1(x)))
+        return out
 
     def _gain(self, h: torch.Tensor, tokens: torch.Tensor, second: bool = False) -> torch.Tensor:
         """[n, seats, 6] class logits of the gain of each (actor-relative) seat."""

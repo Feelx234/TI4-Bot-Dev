@@ -121,6 +121,10 @@ def write_fixtures(net: Net, shard: Shard, out_dir: str | Path, n: int = 200, se
         np.save(out_dir / "out_gain.npy", out["gain"].numpy().astype("<f4"))
     if "time" in out:
         np.save(out_dir / "out_time.npy", out["time"].numpy().astype("<f4"))
+    if "time_s" in out:
+        np.save(out_dir / "out_time_s.npy", out["time_s"].numpy().astype("<f4"))
+    if "mile_s" in out:
+        np.save(out_dir / "out_mile_s.npy", out["mile_s"].numpy().astype("<f4"))
     if "mile" in out:
         np.save(out_dir / "out_mile.npy", out["mile"].numpy().astype("<f4"))
     if "time2" in out:

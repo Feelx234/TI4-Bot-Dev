@@ -63,7 +63,7 @@ def load_game(shard_dir: Path, result: dict):
         for k in range(4):
             vp_abs[i, rel[i, k]] = vp_rel[i, k]
     order = np.argsort(dec, kind="stable")
-    return {"order": order, "round": rnd[order], "phase": phase[order], "actor": actor[order], "vp": np.rint(vp_abs[order]).astype(np.int64), "n": len(dec)}
+    return {"order": order, "round": rnd[order], "phase": phase[order], "actor": actor[order], "vp": np.rint(vp_abs[order]).astype(np.int64), "n": len(dec), "rel": rel[order]}
 
 
 _TABLE = None

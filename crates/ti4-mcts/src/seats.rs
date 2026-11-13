@@ -400,6 +400,7 @@ impl SeatSpec {
                 "tscale" => time_scale = v.parse().map_err(|e| bad(&e))?,
                 "fb" => cfg.fb = v.parse().map_err(|e| bad(&e))?,
                 "fbz" => cfg.fbz = v.parse().map_err(|e| bad(&e))?,
+                "fbopp" => cfg.fbopp = match v { "off" => 0, "rel" => 1, "lead" => 2, "both" => 3, _ => return Err(bad(&"want off, rel, lead or both")) },
                 "fbstart" => cfg.fbstart = v.parse().map_err(|e| bad(&e))?,
                 "fbtol" => cfg.fbtol = v.parse().map_err(|e| bad(&e))?,
                 "tw2" => time_w2 = v.parse().map_err(|e| bad(&e))?,

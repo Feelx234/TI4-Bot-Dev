@@ -592,6 +592,10 @@ pub struct Out {
     pub time2: Vec<f32>,
     /// The VP-milestone hazard head (nets with `m1`/`m2`): `MILE_OUT` logits, levels 1..=9 times [`TIME_SLOTS`] slots (level 10 is [`Out::time`]'s hazard).
     pub mile: Vec<f32>,
+    /// The seat-general head (nets with the marker tensor `rivals_flag`): the time head on the tokens of the relative seats 1..3 (the actor's rivals), `3 * TIME_OUT`
+    /// numbers, and the milestone head the same way (`3 * MILE_OUT`). Empty without the marker.
+    pub time_r: Vec<f32>,
+    pub mile_r: Vec<f32>,
 }
 
 /// Slots of the time head: A1, A2, the current status phase, then action and status of the next seven rounds.
@@ -669,6 +673,8 @@ pub struct Net {
     time: Option<TimeHead>,
     time2: Option<TimeHead>,
     mile: Option<TimeHead>,
+    /// The marker of a seat-general head.
+    rivals: bool,
 }
 
 /// The time head: `t2(relu(t1([h, actor seat token])))`.
@@ -857,6 +863,7 @@ impl Net {
             None
         };
         Ok(Self {
+            rivals: t.names.iter().any(|(n, _, _)| n == "rivals_flag"),
             gain,
             gain2,
             time,
@@ -1093,6 +1100,28 @@ impl Net {
         let time = time_head(&self.time);
         let time2 = time_head(&self.time2);
         let mile = time_head(&self.mile);
+        // The rivals' readings: the same heads on the tokens of the relative seats 1..seats-1.
+        let (mut time_r, mut mile_r) = (Vec::new(), Vec::new());
+        if self.rivals {
+            let seat_head = |head: &Option<TimeHead>, r: usize, outv: &mut Vec<f32>| {
+                if let Some(th) = head {
+                    let mut hid = vec![0.0; hh];
+                    th.h.row(&h, &mut hid);
+                    let at = ns + r;
+                    th.seat.add_row(&tokens[at * d..(at + 1) * d], &mut hid);
+                    for v in &mut hid {
+                        *v = v.max(0.0);
+                    }
+                    let mut o = vec![0.0; th.out.n_out];
+                    th.out.row(&hid, &mut o);
+                    outv.extend_from_slice(&o);
+                }
+            };
+            for r in 1..dm.seats {
+                seat_head(&self.time, r, &mut time_r);
+                seat_head(&self.mile, r, &mut mile_r);
+            }
+        }
         // 4. The policy head.
         let k = if policy { e.mask.len() } else { 0 };
         let mut base = vec![0.0; hh];
@@ -1150,7 +1179,7 @@ impl Net {
         s.tokens = tokens;
         s.valid = valid;
         s.row = row;
-        Out { win, vp, logits, gain, gain2, time, time2, mile }
+        Out { win, vp, logits, gain, gain2, time, time2, mile, time_r, mile_r }
     }
 
     /// The index of the best kept option (`mask`), the net's greedy answer; `None` for a record without a kept option.

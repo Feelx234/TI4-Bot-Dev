@@ -22,6 +22,8 @@ fn check(dir: &Path) -> (usize, f32) {
     let time = npy::read(&dir.join("out_time.npy")).ok();
     let time2 = npy::read(&dir.join("out_time2.npy")).ok();
     let mile = npy::read(&dir.join("out_mile.npy")).ok();
+    let time_s = npy::read(&dir.join("out_time_s.npy")).ok();
+    let mile_s = npy::read(&dir.join("out_mile_s.npy")).ok();
     let mut s = Scratch::default();
     let (mut at, mut worst) = (0usize, 0f32);
     for (i, e) in recs.iter().enumerate() {
@@ -52,6 +54,19 @@ fn check(dir: &Path) -> (usize, f32) {
             assert_eq!(out.time, value.time);
             for (k, v) in out.time.iter().enumerate() {
                 worst = worst.max((v - g.f[i * out.time.len() + k]).abs());
+            }
+        }
+        if let (Some(g), Some(m)) = (&time_s, &mile_s) {
+            // the seat-general head: [seats][TIME_OUT] / [seats][MILE_OUT] per record; the rivals are seats 1..
+            let (tn, mn) = (ti4_mcts_net::TIME_OUT, ti4_mcts_net::MILE_OUT);
+            assert_eq!(out.time_r.len(), (seats - 1) * tn, "{}: rivals' time readings", dir.display());
+            for r in 1..seats {
+                for k in 0..tn {
+                    worst = worst.max((out.time_r[(r - 1) * tn + k] - g.f[(i * seats + r) * tn + k]).abs());
+                }
+                for k in 0..mn {
+                    worst = worst.max((out.mile_r[(r - 1) * mn + k] - m.f[(i * seats + r) * mn + k]).abs());
+                }
             }
         }
         if let Some(g) = &mile {
