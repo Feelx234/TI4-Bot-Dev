@@ -11,6 +11,7 @@ def heavy():
     out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
     for line in out.splitlines():
         if CURRENT[0] and CURRENT[0] in line: continue  # this script's own job
+        if line.startswith("/bin/bash") or "extras.py" in line: continue  # shell wrappers that merely mention a path
         if "selfplay_train" in line or any(f"{L}/{x}" in line for x in ("eval-", "big-", "b960-", "arm")) or f"{D}/eval-rot" in line: return True
     return False
 def tables_b960(name, net, sims):
