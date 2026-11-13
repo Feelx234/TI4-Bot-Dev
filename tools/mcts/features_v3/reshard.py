@@ -31,6 +31,8 @@ def load(p: Path) -> dict:
     zo = p / "zo.npy.gz"
     if zo.exists() or (p / "zo.npy").exists():
         out["zo"] = np.asarray(read_array(p / "zo"))
+    if (p / "tl.npy.gz").exists() or (p / "tl.npy").exists():  # the solo line's time labels
+        out["tl"] = np.asarray(read_array(p / "tl"))
     return out
 
 
