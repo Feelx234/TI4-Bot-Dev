@@ -34,6 +34,8 @@ NEG = -1e9
 #: Outputs of the time head: 17 hazard logits, 17 slot offsets, 10 milestone remainders.
 TIME_SLOTS = 17
 TIME_OUT = 2 * TIME_SLOTS + 10
+MILE_LEVELS = 9
+MILE_OUT = MILE_LEVELS * TIME_SLOTS
 
 #: Classes of the greedy head: the gain 0, 1, 2, 3, 4 and 5 or more.
 GAIN_CLASSES = 6
@@ -68,6 +70,8 @@ class Config:
     time: bool = False
     #: The first-win head of the two-seat setup (tensors `u1`, `u2`): the same layout as `time`, labels = the first win of ANY seat.
     time2: bool = False
+    #: The VP-milestone hazard head (tensors `m1`, `m2`): for levels 1..9, hazards over the same slot grid as `time` (MILE_OUT = 9 * TIME_SLOTS logits); level 10 is the main time hazard.
+    mile: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -81,6 +85,7 @@ class Config:
         d.setdefault("gain2", False)
         d.setdefault("time", False)
         d.setdefault("time2", False)
+        d.setdefault("mile", False)
         return cls(**d)
 
     def __post_init__(self):
@@ -165,6 +170,9 @@ class Net(nn.Module):
         if cfg.time2:
             self.u1 = nn.Linear(3 * d, cfg.head_hidden)
             self.u2 = nn.Linear(cfg.head_hidden, TIME_OUT)
+        if cfg.mile:
+            self.m1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.m2 = nn.Linear(cfg.head_hidden, MILE_OUT)
         self.kind_emb = nn.Embedding(schema.kind_buckets, cfg.kind_dim)
         self.p1 = nn.Linear(2 * d + d + d + cfg.kind_dim + schema.fa, cfg.head_hidden)
         self.p2 = nn.Linear(cfg.head_hidden, 1)
@@ -237,6 +245,8 @@ class Net(nn.Module):
                 res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
             if cfg.time2:
                 res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+            if cfg.mile:
+                res["mile"] = self.m2(F.relu(self.m1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
             return res
         # Policy.
         k = b["opt"].shape[1]
@@ -257,6 +267,8 @@ class Net(nn.Module):
             res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
         if cfg.time2:
             res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+        if cfg.mile:
+            res["mile"] = self.m2(F.relu(self.m1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
         return res
 
     def _gain(self, h: torch.Tensor, tokens: torch.Tensor, second: bool = False) -> torch.Tensor:

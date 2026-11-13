@@ -111,7 +111,7 @@ def nll(z: torch.Tensor, tl: torch.Tensor, mode: str = "aware") -> torch.Tensor:
     out = torch.where(win_in, -(lh[idx, s_c] + excl[idx, s_c]), out)
     out = torch.where(event & (slot >= S), -incl[:, -1], out)
     if mode == "aware":
-        out = torch.where(~event, -incl[idx, s_c], out)
+        out = torch.where(~event & (slot >= 0), -incl[idx, s_c.clamp(min=0)], out)
     return out
 
 

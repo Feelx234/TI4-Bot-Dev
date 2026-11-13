@@ -21,6 +21,7 @@ fn check(dir: &Path) -> (usize, f32) {
     let gain2 = npy::read(&dir.join("out_gain2.npy")).ok();
     let time = npy::read(&dir.join("out_time.npy")).ok();
     let time2 = npy::read(&dir.join("out_time2.npy")).ok();
+    let mile = npy::read(&dir.join("out_mile.npy")).ok();
     let mut s = Scratch::default();
     let (mut at, mut worst) = (0usize, 0f32);
     for (i, e) in recs.iter().enumerate() {
@@ -51,6 +52,12 @@ fn check(dir: &Path) -> (usize, f32) {
             assert_eq!(out.time, value.time);
             for (k, v) in out.time.iter().enumerate() {
                 worst = worst.max((v - g.f[i * out.time.len() + k]).abs());
+            }
+        }
+        if let Some(g) = &mile {
+            assert_eq!(out.mile.len(), ti4_mcts_net::MILE_OUT, "{}: the net has the milestone head", dir.display());
+            for (k, v) in out.mile.iter().enumerate() {
+                worst = worst.max((v - g.f[i * out.mile.len() + k]).abs());
             }
         }
         if let Some(g) = &time2 {

@@ -590,12 +590,17 @@ pub struct Out {
     pub time: Vec<f32>,
     /// The first-win head of the two-seat setup (nets with `u1`/`u2`): the same layout as [`Out::time`] for the time until ANY seat wins (`docs/MCTS_SOLO.md`).
     pub time2: Vec<f32>,
+    /// The VP-milestone hazard head (nets with `m1`/`m2`): `MILE_OUT` logits, levels 1..=9 times [`TIME_SLOTS`] slots (level 10 is [`Out::time`]'s hazard).
+    pub mile: Vec<f32>,
 }
 
 /// Slots of the time head: A1, A2, the current status phase, then action and status of the next seven rounds.
 pub const TIME_SLOTS: usize = 17;
 /// Numbers the time head outputs.
 pub const TIME_OUT: usize = 2 * TIME_SLOTS + 10;
+/// Levels with their own hazards in the milestone head, and its outputs.
+pub const MILE_LEVELS: usize = 9;
+pub const MILE_OUT: usize = MILE_LEVELS * TIME_SLOTS;
 
 /// Classes of the greedy head: the gain 0, 1, 2, 3, 4 and 5 or more.
 pub const GAIN_CLASSES: usize = 6;
@@ -663,6 +668,7 @@ pub struct Net {
     gain2: Option<GainHead>,
     time: Option<TimeHead>,
     time2: Option<TimeHead>,
+    mile: Option<TimeHead>,
 }
 
 /// The time head: `t2(relu(t1([h, actor seat token])))`.
@@ -842,11 +848,20 @@ impl Net {
         } else {
             None
         };
+        let mile = if t.names.iter().any(|(n, _, _)| n == "m1.weight") {
+            let m1 = t.linear("m1", hh, 3 * d)?;
+            let mut h = m1.columns(0, 2 * d);
+            h.b.clone_from(&m1.b);
+            Some(TimeHead { h, seat: m1.columns(2 * d, 3 * d), out: t.linear("m2", MILE_OUT, hh)? })
+        } else {
+            None
+        };
         Ok(Self {
             gain,
             gain2,
             time,
             time2,
+            mile,
             sys_in: t.linear("sys_in", d, dims.fs)?,
             adj_bias: t.get("adj_bias", &[cfg.heads])?.to_vec(),
             self_bias: t.get("self_bias", &[cfg.heads])?.to_vec(),
@@ -1071,12 +1086,13 @@ impl Net {
             for v in &mut hid {
                 *v = v.max(0.0);
             }
-            let mut o = vec![0.0; TIME_OUT];
+            let mut o = vec![0.0; th.out.n_out];
             th.out.row(&hid, &mut o);
             o
         });
         let time = time_head(&self.time);
         let time2 = time_head(&self.time2);
+        let mile = time_head(&self.mile);
         // 4. The policy head.
         let k = if policy { e.mask.len() } else { 0 };
         let mut base = vec![0.0; hh];
@@ -1134,7 +1150,7 @@ impl Net {
         s.tokens = tokens;
         s.valid = valid;
         s.row = row;
-        Out { win, vp, logits, gain, gain2, time, time2 }
+        Out { win, vp, logits, gain, gain2, time, time2, mile }
     }
 
     /// The index of the best kept option (`mask`), the net's greedy answer; `None` for a record without a kept option.

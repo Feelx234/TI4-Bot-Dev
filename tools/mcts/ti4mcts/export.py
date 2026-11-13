@@ -121,6 +121,8 @@ def write_fixtures(net: Net, shard: Shard, out_dir: str | Path, n: int = 200, se
         np.save(out_dir / "out_gain.npy", out["gain"].numpy().astype("<f4"))
     if "time" in out:
         np.save(out_dir / "out_time.npy", out["time"].numpy().astype("<f4"))
+    if "mile" in out:
+        np.save(out_dir / "out_mile.npy", out["mile"].numpy().astype("<f4"))
     if "time2" in out:
         np.save(out_dir / "out_time2.npy", out["time2"].numpy().astype("<f4"))
     write_weights(net, out_dir / "weights.t4w")
