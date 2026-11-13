@@ -225,15 +225,13 @@ impl DiversityAgent {
             Ask::Production(PAsk::Purchase(a)) => (a.min, a.max),
             _ => return None,
         };
-        // Modes of the purchase question: zero 10 % (only where 0 is allowed and differs from the rule), minimum 15 %, the product's count 20 %,
-        // uniform 0..max 20 %, the rule's answer shifted by -2..+3 tokens 35 % (symmetric around the rule answer except the +3).
+        // Modes of the purchase question (user 2026-11-13: no flip, no min): zero 5 % (only where 0 is allowed and differs from the rule), the product's
+        // count 30 %, uniform 0..max 30 %, the rule's answer shifted by -2..+3 tokens 35 % (never equal to the rule's answer).
         let pick = r % 100;
         let shift = [-2i64, -1, 1, 2, 3, 1][(self.h(pos, 555) % 6) as usize];
-        let (mode, mut n) = if pick < 10 && amin == 0 && rule != 0 {
+        let (mode, mut n) = if pick < 5 && amin == 0 && rule != 0 {
             ("zero", 0i64)
-        } else if pick < 25 {
-            ("min", i64::from(amin))
-        } else if pick < 45 {
+        } else if pick < 35 {
             ("product", i64::from(crate::choose::product_tokens(pos).unwrap_or(amin)))
         } else if pick < 65 {
             ("random", (self.h(pos, 4242) % (u64::from(amax) + 1)) as i64)
