@@ -49,6 +49,9 @@ pub struct WasteCfg {
     /// Leaf shaping (seat key `tokv=C`, 0: off): the own seat's leaf value gains `C` per tactical + strategy token it holds there
     /// (taken from the other seats equally): the tree compares the states' token stocks instead of per-scenario detectors.
     pub tokv: f32,
+    /// `wmove=1`: at the own seat's movement step, "done moving" is dropped while nothing of mine stands in the active system and the
+    /// system has no live reason but movement ([`done_moving_dead`]): ending the movement then wastes the activation.
+    pub wmove: bool,
 }
 
 impl WasteCfg {
@@ -226,6 +229,23 @@ pub fn live_reasons(seen: &Seen<'_>, me: Seat, system: System, cx: &ActCx) -> u8
     why
 }
 
+/// At a movement step of `me`: ending the movement now leaves the activation dead. Nothing of `me` stands in the active system (so
+/// nothing moved in and nothing there can land, bombard, fight or produce) and the system has no other live reason: no dock of mine
+/// (PRODUCE needs a unit there), no target for my SPACE CANNON (my PDS there or a DEEP SPACE CANNON next door, and an enemy ship), no
+/// action card of my hand the activation enables. Command tokens deny nothing to the other players (a token blocks only its owner's
+/// later moves out of the system), so no blocking use is lost.
+#[must_use]
+pub fn done_moving_dead(pos: &Position, me: Seat) -> bool {
+    let seen = pos.seen_for(me);
+    let Some(system) = seen.active_system() else { return false };
+    let p = present(&seen, me, system);
+    if p.mine > 0 {
+        return false;
+    }
+    let cx = ActCx::of(&seen, me);
+    live_reasons(&seen, me, system, &cx) & (PRODUCE | SHOOT | INVADE | CARD) == 0
+}
+
 /// Some system `me` could activate (no command token of `me` in it) has a live reason ([`live_reasons`]): a tactical action can do
 /// something. `false` means every activation would be dead (taking the tactical action only stalls, at the price of a token).
 #[must_use]
@@ -293,6 +313,9 @@ pub struct Ctr {
     /// Own action menus looked at, and tactical actions dropped (no system to activate has a live reason).
     pub menu_q: u64,
     pub menu_pruned: u64,
+    /// Own movement questions looked at, and "done moving" dropped.
+    pub move_q: u64,
+    pub move_pruned: u64,
     /// Own `Secondary` questions looked at and follows dropped.
     pub fol_q: u64,
     pub fol_pruned: u64,
@@ -304,7 +327,7 @@ pub struct Ctr {
 }
 
 thread_local! {
-    static CTR: RefCell<[Ctr; SEATS]> = const { RefCell::new([Ctr { act_q: 0, act_pruned: 0, act_added: 0, act_forced: 0, menu_q: 0, menu_pruned: 0, fol_q: 0, fol_pruned: 0, root_pruned: 0, pen_act: 0, pen_fol: 0 }; SEATS]) };
+    static CTR: RefCell<[Ctr; SEATS]> = const { RefCell::new([Ctr { act_q: 0, act_pruned: 0, act_added: 0, act_forced: 0, menu_q: 0, menu_pruned: 0, move_q: 0, move_pruned: 0, fol_q: 0, fol_pruned: 0, root_pruned: 0, pen_act: 0, pen_fol: 0 }; SEATS]) };
 }
 
 fn ctr(seat: u8, f: impl FnOnce(&mut Ctr)) {
@@ -324,7 +347,7 @@ pub fn take_counters() -> Option<Value> {
     }
     Some(json!(c
         .iter()
-        .map(|x| json!({"act_q": x.act_q, "act_pruned": x.act_pruned, "act_added": x.act_added, "act_forced": x.act_forced, "menu_q": x.menu_q, "menu_pruned": x.menu_pruned, "fol_q": x.fol_q, "fol_pruned": x.fol_pruned, "root_pruned": x.root_pruned, "pen_act": x.pen_act, "pen_fol": x.pen_fol}))
+        .map(|x| json!({"act_q": x.act_q, "act_pruned": x.act_pruned, "act_added": x.act_added, "act_forced": x.act_forced, "menu_q": x.menu_q, "menu_pruned": x.menu_pruned, "move_q": x.move_q, "move_pruned": x.move_pruned, "fol_q": x.fol_q, "fol_pruned": x.fol_pruned, "root_pruned": x.root_pruned, "pen_act": x.pen_act, "pen_fol": x.pen_fol}))
         .collect::<Vec<_>>()))
 }
 
@@ -339,7 +362,24 @@ pub fn clear_counters() {
 /// reason ([`any_live_activation`]; only when another option stays). Every other question, and every question of another seat: `base`.
 #[must_use]
 pub fn candidates(pos: &Position, choice: &Choice, base: Vec<usize>, cfg: &WasteCfg, own: u8, root: bool) -> Vec<usize> {
-    if !cfg.prune || choice.actor.0 != own {
+    if !(cfg.prune || cfg.wmove) || choice.actor.0 != own {
+        return base;
+    }
+    if cfg.wmove && matches!(choice.ask, Ask::Tactical(tactical::Ask::Move { .. })) {
+        let done = |i: &usize| matches!(choice.opts.as_slice().get(*i), Some(Opt::Tactical(tactical::Opt::DoneMoving)));
+        if base.iter().any(done) && base.len() > 1 {
+            ctr(own, |c| c.move_q += 1);
+            if done_moving_dead(pos, choice.actor) {
+                ctr(own, |c| {
+                    c.move_pruned += 1;
+                    c.root_pruned += u64::from(root);
+                });
+                return base.iter().copied().filter(|i| !done(i)).collect();
+            }
+        }
+        return base;
+    }
+    if !cfg.prune {
         return base;
     }
     if filter::is_activation(&choice.ask) {

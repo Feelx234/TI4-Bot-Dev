@@ -32,6 +32,7 @@
 //! | `diag` | `1`: at every greedy decision also ask the rule bot and this seat's search; count the agreements (slow) | `0` |
 //! | `waste` | `prune`, `pen`, `both` or `off`: the waste pruning / penalty of the own seat ([`crate::waste`]) | `off` |
 //! | `wpen` | the waste penalty in win share (after `waste=`) | `0.02` |
+//! | `wmove` | `1`: drop "done moving" at the own seat's movement step while the activation would stay dead (`crate::waste::done_moving_dead`) | `0` |
 //! | `tokv` | leaf shaping: win share per tactical + strategy token the own seat holds at the leaf | `0` (off) |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
@@ -340,6 +341,7 @@ impl SeatSpec {
                 "waste" => cfg.waste.set_mode(v).map_err(|e| bad(&e))?,
                 "wpen" => cfg.waste.pen = v.parse().map_err(|e| bad(&e))?,
                 "tokv" => cfg.waste.tokv = v.parse().map_err(|e| bad(&e))?,
+                "wmove" => cfg.waste.wmove = v == "1",
                 "mode" => match v {
                     "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
                     "default" => cfg.round = None,

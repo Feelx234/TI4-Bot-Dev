@@ -265,3 +265,40 @@ fn the_menu_drops_the_tactical_action_only_when_every_activation_is_dead() {
     assert!(kept > 20, "kept {kept}");
     let _ = pruned;
 }
+
+#[test]
+fn done_moving_is_dropped_only_when_the_activation_would_stay_dead() {
+    let cfg = WasteCfg { wmove: true, ..WasteCfg::default() };
+    let (mut dropped, mut bot_done_dead, mut kept) = (0, 0, 0);
+    for seed in SEEDS.iter().copied().chain([1_000_003, 1_000_004, 1_000_005]) {
+        walk(seed, |pos, choice| {
+            if !matches!(choice.ask, Ask::Tactical(ti4_engine_core::choice::tactical::Ask::Move { .. })) {
+                return;
+            }
+            let Some(done) = (0..choice.opts.len()).find(|i| matches!(choice.opts.as_slice()[*i], Opt::Tactical(ti4_engine_core::choice::tactical::Opt::DoneMoving))) else { return };
+            let base: Vec<usize> = (0..choice.opts.len()).collect();
+            let c = waste::candidates(pos, choice, base.clone(), &cfg, choice.actor.0, false);
+            assert!(!c.is_empty());
+            if c.contains(&done) {
+                kept += 1;
+                return;
+            }
+            dropped += 1;
+            // Ending the movement here (what the dropped option does) leaves the activation without any effect.
+            let mut p = pos.fork();
+            let pre = Snap::of(&p);
+            p.answer(choice.pick(done).unwrap()).unwrap();
+            finish(&mut p, pos.round());
+            let mut post = Snap::of(&p);
+            let s = usize::from(choice.actor.0);
+            post.vp[s] = post.vp[s].max(pre.vp[s]);
+            post.hand[s] = post.hand[s].max(pre.hand[s]);
+            assert!(pre.same_for(&post, s), "seed {seed}: ending the movement was useful\n{pre:?}\n{post:?}");
+            bot_done_dead += 1;
+            // Another seat's question is never touched.
+            assert_eq!(waste::candidates(pos, choice, base.clone(), &cfg, (choice.actor.0 + 1) % 4, false), base);
+        });
+    }
+    eprintln!("done moving dropped {dropped} (all dead when played: {bot_done_dead}), kept {kept}");
+    assert!(dropped > 0 && kept > 0);
+}
