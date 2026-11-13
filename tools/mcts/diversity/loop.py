@@ -32,7 +32,7 @@ def start_gen(w):
     global gen, gen_workers
     if gen and gen.poll() is None and gen_workers == w: return
     stop_gen()
-    if w == 0 or free_gb() < 28: return
+    if w == 0 or free_gb() < 40: return
     d = qdir(st["queue"]); os.makedirs(f"{d}/shards", exist_ok=True)
     env = dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="3")
     gen = subprocess.Popen(["nice", "-n", "3", BIN, "--tables", f"{d}/tables.jsonl", "--out", f"{d}/results.jsonl", "--workers", str(w), "--bot-version", "7", "--no-support-trade", "--record", f"{d}/shards"],
@@ -54,9 +54,9 @@ def run(cmd, out, env=None):
 def evaluate(name, net, prev):
     tb = f"{L}/eval-{name}.tables.jsonl"; res = f"{L}/eval-{name}.jsonl"
     if os.path.exists(f"{L}/eval-{name}.done"): return json.loads(open(f"{L}/eval-{name}.summary").read())
-    subprocess.run(["python3", f"{T}/diversity/make_eval.py", tb, net, prev], check=True)
+    subprocess.run(["python3", f"{T}/diversity/make_eval.py", tb, net, prev, "6000000", "120", "ev", "b:240,c:240,d:120"], check=True)
     # resumable: done ids are skipped by the harness
-    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "3", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/eval-{name}.log", "a"))
     s = subprocess.run(["python3", f"{T}/diversity/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
     open(f"{L}/eval-{name}.summary", "w").write(s); open(f"{L}/eval-{name}.done", "w").write("1"); return json.loads(s)
@@ -65,7 +65,7 @@ def evaluate_rot(k, net, prev):
     d = f"{D}/eval-rot/ck{k}"; os.makedirs(f"{d}/shards", exist_ok=True); tb = f"{d}/tables.jsonl"; res = f"{d}/results.jsonl"
     if os.path.exists(f"{d}/done"): return json.loads(open(f"{d}/summary").read())
     subprocess.run(["python3", f"{T}/diversity/make_eval.py", tb, net, prev, str(7000000 + 10000 * k), "60", f"evr{k}"], check=True)
-    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "3", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi", "--record", f"{d}/shards"],
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi", "--record", f"{d}/shards"],
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="3"), stderr=open(f"{d}/log", "a"))
     s = subprocess.run(["python3", f"{T}/diversity/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
     open(f"{d}/summary", "w").write(s); open(f"{d}/done", "w").write("1"); return json.loads(s)
@@ -78,13 +78,31 @@ def evaluate_big(name, net):
         p = i % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product"
         rows.append({"id": f"big-{name}-{i}", "seed": 6100000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows)
-    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "3", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/big-{name}.log", "a"))
     open(f"{L}/big-{name}.done", "w").write("1"); return res
 def big_suite(k, new, prev, prev_name):
     rn, rp, rt = evaluate_big(f"ck{k}", new), evaluate_big(prev_name, prev), evaluate_big("te", st["nets"][0]["path"])
     out = {}
     for lab, (x, y) in {"ck_vs_prev": (rp, rn), "ck_vs_te": (rt, rn), "prev_vs_te": (rt, rp)}.items():
+        out[lab] = json.loads(subprocess.run(["python3", f"{T}/diversity/paired_diff.py", x, y], capture_output=True, text=True).stdout)
+    return out
+def evaluate_960(name, net):
+    # standard bench seeds 1,000,000-1,000,959, place = (i/24)%4, net at 64/16 lead=product vs 3 rule bots (leadership_multi on); cached per net
+    res = f"{L}/b960-{name}.jsonl"; tb = f"{L}/b960-{name}.tables.jsonl"
+    if os.path.exists(f"{L}/b960-{name}.done"): return res
+    rows = []
+    for i in range(960):
+        p = (i // 24) % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product"
+        rows.append({"id": f"b960-{name}-{i}", "seed": 1000000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
+    open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows)
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
+                   env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/b960-{name}.log", "a"))
+    open(f"{L}/b960-{name}.done", "w").write("1"); return res
+def bench_suite(k, new, prev, prev_name):
+    rn, rp, rt = evaluate_960(f"ck{k}", new), evaluate_960(prev_name, prev), evaluate_960("te", st["nets"][0]["path"])
+    out = {}
+    for lab, (x, y) in {"ck_vs_te": (rt, rn), "ck_vs_prev": (rp, rn)}.items():
         out[lab] = json.loads(subprocess.run(["python3", f"{T}/diversity/paired_diff.py", x, y], capture_output=True, text=True).stdout)
     return out
 def reshard():
@@ -110,12 +128,12 @@ make_queue(st["queue"]); save()
 base_eval_done = False
 while True:
     if past_deadline(): log("deadline"); stop_gen(); break
-    if free_gb() < 28:
+    if free_gb() < 40:
         log("DISK LOW", free_gb()); stop_gen(); open(f"{L}/DISK_LOW", "w").write(str(free_gb())); time.sleep(300); continue
     start_gen(max_w())
     n = recorded() - st["consumed"]
     if not base_eval_done and st["ck"] == 0 and not os.path.exists(f"{L}/eval-te.done"):
-        start_gen(2); r = evaluate("te", st["nets"][0]["path"], st["nets"][0]["path"]); log("baseline eval te-s3", r); base_eval_done = True
+        start_gen(3); r = evaluate("te", st["nets"][0]["path"], st["nets"][0]["path"]); log("baseline eval te-s3", r); base_eval_done = True
         st["curve"].append({"ck": 0, "net": "te-s3", "eval": r}); save(); continue
     pending = st["ck"] > len(st["nets"]) - 1  # a checkpoint whose training did not finish (resume)
     if n < CK and not pending: time.sleep(60); continue
@@ -123,7 +141,7 @@ while True:
         st["ck"] += 1; log("checkpoint", st["ck"], "games in queue", recorded())
         st["consumed"] = recorded()  # games of this queue consumed by the checkpoint
     k = st["ck"]; log("checkpoint", k, "resume" if pending else "start")
-    start_gen(2)
+    start_gen(3)
     init = st["nets"][-1]["path"]; prev = init; new = f"{D}/nets/ck{k}/weights.t4w"
     for attempt in (1, 2):
         reshard()
@@ -135,10 +153,11 @@ while True:
     ev = evaluate(f"ck{k}", new, prev)
     evr = evaluate_rot(k, new, prev)
     prev_name = st["nets"][-1]["name"]
-    big = big_suite(k, new, prev, prev_name) if k >= 3 else None  # from checkpoint 3: 480-game paired group (a) for the new net, the previous net, te-s3
+    big = big_suite(k, new, prev, prev_name) if k >= 3 else None
+    b960 = bench_suite(k, new, prev, prev_name) if k % 2 == 0 else None  # every second checkpoint: the standard 960-seed paired bench  # from checkpoint 3: 480-game paired group (a) for the new net, the previous net, te-s3
     held = None
     try: held = json.load(open(f"{D}/nets/ck{k}/train.json")).get("before"), json.load(open(f"{D}/nets/ck{k}/train.json")).get("after")
     except Exception: pass
-    st["curve"].append({"ck": k, "net": f"ck{k}", "games": st["consumed"], "queue": st["queue"], "eval": ev, "eval_rotating": evr, "big_a": big, "train": held, "mix": open(f"{D}/nets/ck{k}.mix").read().strip()})
+    st["curve"].append({"ck": k, "net": f"ck{k}", "games": st["consumed"], "queue": st["queue"], "eval": ev, "eval_rotating": evr, "big_a": big, "bench960": b960, "train": held, "mix": open(f"{D}/nets/ck{k}.mix").read().strip()})
     st["nets"].append({"name": f"ck{k}", "path": new}); st["queue"] += 1; st["consumed"] = 0
     stop_gen(); make_queue(st["queue"]); save(); log("checkpoint", k, "done", ev)

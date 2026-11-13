@@ -17,9 +17,10 @@ S2 = f"mcts:net={S3},greedy={G1},leaf=greedy,early=search,sims=64/16,m=8,gumbel=
 BASE = int(sys.argv[4]) if len(sys.argv) > 4 else 6000000
 PER = int(sys.argv[5]) if len(sys.argv) > 5 else 120
 TAG = sys.argv[6] if len(sys.argv) > 6 else "ev"
+GROUPS = dict((x.split(":")[0], int(x.split(":")[1])) for x in sys.argv[7].split(",")) if len(sys.argv) > 7 else {g: PER for g in "abcd"}
 rows = []
 for g, grp in enumerate("abcd"):
-    for i in range(PER):
+    for i in range(GROUPS.get(grp, 0)):
         p = i % 4
         if grp == "a": seats, mine = ["rule"] * 4, [p]; seats[p] = sp(net)
         elif grp == "b": o = [sp(TE), sp(S3), sp(GB)]; seats = o[:p] + [sp(net)] + o[p:]; mine = [p]
