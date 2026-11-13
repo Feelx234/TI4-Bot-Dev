@@ -1,7 +1,7 @@
 //! The data-diversity lane (`docs/MCTS_DIVERSITY.md`): per-seat exploration of the non-tree answers and rule-bot variants as seats.
 //!
 //! Every seat of a table may carry a [`SeatXp`] (the table line's `"xp"` and `"knobs"` fields, default off): with probability `eps` per
-//! question of a class the seat answers with another legal answer instead of the rule bot's own (Leadership purchases, token splits,
+
 //! payments, retreat announcements, votes; production bundles through [`crate::prodplan::ProdAgent`]), and a rule seat may play with
 //! other rule-bot knobs than the harness's. The draws are hashes of (game seed, seat, decision, class), so a replay from the seed and the
 //! table line reproduces them. Every explored answer is logged (`xp` of the game's result line) with the rule bot's answer and the chosen
@@ -219,21 +219,7 @@ impl DiversityAgent {
         let max = u8::try_from(max.clamp(0, 7)).unwrap_or(0);
         let r = self.h(pos, 977);
         if yesno {
-            // The follow question: a flip in 20 % of its explored draws (about 10 % of all explored Leadership draws); else the purchase question
-            // that follows is explored instead.
-            if r % 100 >= 20 {
-                return None;
-            }
-            if rule >= 1 {
-                let (dec, _) = crate::choose::lead_decision(pos, choice, q, 0).ok()?;
-                return Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": 0, "mode": "flip"})));
-            }
-            if max == 0 {
-                return None;
-            }
-            self.lead_pending = Some(1 + (r / 100 % u64::from(max)) as u8);
-            let (dec, _) = crate::choose::lead_decision(pos, choice, q, 1).ok()?;
-            return Some((Decision { answer: dec.answer, memory: d.memory.clone() }, json!({"rule": rule, "tokens": self.lead_pending, "mode": "flip_yes"})));
+            return None; // no flip / toggle mode (user 2026-11-13): the follow question keeps the bot's answer, the purchase question that follows is explored
         }
         let (amin, amax) = match choice.ask {
             Ask::Production(PAsk::Purchase(a)) => (a.min, a.max),
