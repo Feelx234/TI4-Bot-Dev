@@ -113,9 +113,15 @@ def seat(r, kind):
         waste_was, WASTE["on"] = WASTE["on"], False  # goal seats stay unchanged
         gk = ""
         if u < 0.25: base, bcell, bcost, gk = "rule", "rule", 0.0, "leadership_multi=true"
-        elif u < 0.75: base, bcell, bcost, _ = seat(r, "multi")
+        elif u < 0.75:
+            WASTE["on"] = waste_was and r.random() < 0.30  # 30 % of the goal seats over a net play the waste flag in the inner net spec
+            base, bcell, bcost, _ = seat(r, "multi")
+            WASTE["on"] = False
         elif u < 0.90: base, bcell, bcost, _ = seat(r, "greedy")
-        else: base, bcell, bcost, _ = seat(r, "net")
+        else:
+            WASTE["on"] = waste_was and r.random() < 0.30
+            base, bcell, bcost, _ = seat(r, "net")
+            WASTE["on"] = False
         WASTE["on"] = waste_was
         w1, c1 = wrapper(g, base == "rule")
         spec, cell = f"{w1}:{base}", c1
@@ -174,7 +180,7 @@ def build(seed):
         xp.append(x or None)
     cost = BASE + sum(costs)
     return {"id": f"dv-{seed}", "seed": seed, "place": 0, "seats": seats, "players": ["x"] * 4, "xp": xp, "type": typ, "sub": sub,
-            "cells": cells, "xprof": prof, "est": round(cost, 1), "waste": WASTE["on"]}
+            "cells": cells, "xprof": prof, "est": round(cost, 1), "waste": [("waste=both" in x) for x in seats]}
 
 def main():
     out = sys.argv[1]
