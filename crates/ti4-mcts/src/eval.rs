@@ -248,6 +248,60 @@ pub struct TimeMix {
     pub scale: f32,
     /// Weight of the first-win term `1 - E[T_first] / scale` (the two-seat head `u1`/`u2`; 0: off).
     pub w2: f32,
+    /// `twr=r0:r1:W`: the weight of the time term by the round of the decision: 0 up to round `r0`, a linear ramp to `W` at round `r1`, `W` after (`None`: `w` always).
+    pub ramp: Option<(f32, f32, f32)>,
+}
+
+impl TimeMix {
+    /// The weight of the time term at `round`.
+    #[must_use]
+    pub fn weight_at(&self, round: u32) -> f32 {
+        match self.ramp {
+            None => self.w,
+            Some((r0, r1, w)) => {
+                let r = round as f32;
+                if r <= r0 {
+                    0.0
+                } else if r >= r1 || r1 <= r0 {
+                    w
+                } else {
+                    w * (r - r0) / (r1 - r0)
+                }
+            }
+        }
+    }
+}
+
+/// The leaf's component vector for the own-seat fallback comparison (`fb=`): `[leaf value, -E[T_10], -E[T_9], ..., -E[T_1]]` of the actor of the last
+/// evaluated leaf (`seat`), set by [`NetEvaluator`] when the time head and the milestone head exist; taken by the search after each simulation.
+pub const LEAF_COMPONENTS: usize = 11;
+
+thread_local! {
+    static LEAF_VEC: std::cell::Cell<Option<(u8, [f32; LEAF_COMPONENTS])>> = const { std::cell::Cell::new(None) };
+}
+
+/// Take (and clear) the last leaf's component vector.
+pub fn take_leaf_vec() -> Option<(u8, [f32; LEAF_COMPONENTS])> {
+    LEAF_VEC.with(std::cell::Cell::take)
+}
+
+/// Expected time to VP level `k` (1..=9) from the milestone head's hazards and the shared offsets (the phase masks A1/A2 as in [`time_summary`]).
+#[must_use]
+pub fn level_time(out: &ti4_mcts_net::Out, phase: u8, k: usize) -> f32 {
+    let slots = ti4_mcts_net::TIME_SLOTS;
+    if out.mile.len() < ti4_mcts_net::MILE_OUT || out.time.len() < 2 * slots {
+        return 0.0;
+    }
+    let (mut surv, mut et) = (1.0f32, 0.0f32);
+    for s in 0..slots {
+        if s < 2 && phase >= 2 {
+            continue;
+        }
+        let h = 1.0 / (1.0 + (-out.mile[(k - 1) * slots + s]).exp());
+        et += surv * h * out.time[slots + s].max(0.0);
+        surv *= 1.0 - h;
+    }
+    et + surv * 9.0
 }
 
 thread_local! {
@@ -383,12 +437,23 @@ impl Evaluator for NetEvaluator {
             let (eg, et) = time_summary(&out.time, pos.phase_ix(), m.gamma);
             let tv = if m.gamma_mode { eg } else { (1.0 - et / m.scale).clamp(0.0, 1.0) };
             let tv2 = if m.w2 > 0.0 && !out.time2.is_empty() { (1.0 - time_summary(&out.time2, pos.phase_ix(), m.gamma).1 / m.scale).clamp(0.0, 1.0) } else { 0.0 };
-            let v0 = ((1.0 - m.w - m.w2) * value[0] + m.w * tv + m.w2 * tv2).clamp(0.0, 1.0);
+            let tw = m.weight_at(pos.round());
+            let v0 = ((1.0 - tw - m.w2) * value[0] + tw * tv + m.w2 * tv2).clamp(0.0, 1.0);
             let rest: f32 = value[1..].iter().sum();
             for v in &mut value[1..] {
                 *v = if rest > 0.0 { (1.0 - v0) * *v / rest } else { (1.0 - v0) / 3.0 };
             }
             value[0] = v0;
+            if !out.mile.is_empty() {
+                let ph = pos.phase_ix();
+                let mut c = [0.0f32; LEAF_COMPONENTS];
+                c[0] = v0;
+                c[1] = -time_summary(&out.time, ph, m.gamma).1;
+                for k in 1..=9 {
+                    c[1 + (10 - k)] = -level_time(&out, ph, k);
+                }
+                LEAF_VEC.with(|l| l.set(Some((choice.actor.0, c))));
+            }
         }
         Ok(Evaluation { logits, value })
     }

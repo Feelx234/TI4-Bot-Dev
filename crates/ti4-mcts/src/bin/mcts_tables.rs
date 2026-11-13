@@ -169,6 +169,12 @@ fn main() {
                                         m.insert("trace".into(), json!(g.trace));
                                     }
                                 }
+                                {
+                                    let fb = ti4_mcts::search::take_fb_counts();
+                                    if fb.iter().any(|x| *x > 0) {
+                                        m.insert("fb".into(), json!(fb));
+                                    }
+                                }
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
                                 m.insert("error".into(), json!(g.error));

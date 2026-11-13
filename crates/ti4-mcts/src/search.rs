@@ -74,6 +74,13 @@ pub struct Config {
     /// Bit `TreeKind::index()` set: the root question of this kind goes to the rule bot, not to the search (seat key `rule=draft+secondary`;
     /// docs/MCTS_TE_CARDS.md: the strategy-card decisions on a table whose card set the net never saw).
     pub rule_kinds: u32,
+    /// Own-seat fallback comparison at the root (`fb=N`, `fbz`, `fbtol`; `docs/MCTS_SOLO.md`): when the two best candidates are not told apart by the leaf value
+    /// (gap below `fbz` standard errors + `fbtol`), the next components decide: -E[T_10], -E[T_9], ..., up to `fb` of them (0: off).
+    pub fb: u8,
+    pub fbz: f32,
+    pub fbtol: f32,
+    /// First component compared (0: the leaf value first; 1: skip it and decide by the time components straight away, the "always fall back" extreme).
+    pub fbstart: u8,
 }
 
 impl Default for Config {
@@ -98,6 +105,10 @@ impl Default for Config {
             max_segment: 20_000,
             round: None,
             rule_kinds: 0,
+            fb: 0,
+            fbz: 1.0,
+            fbtol: 0.0,
+            fbstart: 0,
         }
     }
 }
@@ -966,6 +977,8 @@ impl<'a> Searcher<'a> {
         let mut used = 0usize;
         let mut stop = false;
         let mut sims = 0usize;
+        let mut fbs: Vec<FbStat> = vec![FbStat::default(); k];
+        let root_actor = self.tree.node(root).dec().map_or(0, |d| d.actor);
         let over = |s: &Self, used: usize| used >= budget || s.cfg.max_time.is_some_and(|t| started.elapsed() >= t);
         'phases: for (phase, &(_, per)) in plan.iter().enumerate() {
             for &a in &remaining.clone() {
@@ -974,8 +987,17 @@ impl<'a> Searcher<'a> {
                         break 'phases;
                     }
                     used += 1;
+                    let _ = crate::eval::take_leaf_vec();
                     match self.simulate(Some(a)) {
-                        Sim::Backed => sims += 1,
+                        Sim::Backed => {
+                            sims += 1;
+                            if self.cfg.fb > 0 {
+                                if let Some((seat, c)) = crate::eval::take_leaf_vec().filter(|(seat, _)| *seat == root_actor) {
+                                    let _ = seat;
+                                    fbs[a].add(&c);
+                                }
+                            }
+                        }
                         Sim::Dropped => {}
                         Sim::Full => {
                             stop = true;
@@ -996,8 +1018,16 @@ impl<'a> Searcher<'a> {
             let a = remaining[i % remaining.len()];
             i += 1;
             used += 1;
+            let _ = crate::eval::take_leaf_vec();
             match self.simulate(Some(a)) {
-                Sim::Backed => sims += 1,
+                Sim::Backed => {
+                    sims += 1;
+                    if self.cfg.fb > 0 {
+                        if let Some((_, c)) = crate::eval::take_leaf_vec().filter(|(seat, _)| *seat == root_actor) {
+                            fbs[a].add(&c);
+                        }
+                    }
+                }
                 Sim::Dropped => {}
                 Sim::Full => stop = true,
             }
@@ -1011,7 +1041,13 @@ impl<'a> Searcher<'a> {
         let s = self.root_scores(&g);
         let alive: Vec<usize> = remaining.iter().copied().filter(|a| !d.dead[*a]).collect();
         let pool = if alive.is_empty() { (0..k).filter(|a| !d.dead[*a]).collect::<Vec<_>>() } else { alive };
-        let chosen = pool.iter().copied().max_by(|a, b| s[*a].total_cmp(&s[*b]).then(b.cmp(a))).unwrap_or(0);
+        let mut chosen = pool.iter().copied().max_by(|a, b| s[*a].total_cmp(&s[*b]).then(b.cmp(a))).unwrap_or(0);
+        if self.cfg.fb > 0 && pool.len() > 1 {
+            let second = pool.iter().copied().filter(|a| *a != chosen).max_by(|a, b| s[*a].total_cmp(&s[*b]).then(b.cmp(a)));
+            if let Some(b) = second {
+                chosen = fallback_pick(&fbs[chosen], &fbs[b], chosen, b, self.cfg.fb, self.cfg.fbz, self.cfg.fbtol, self.cfg.fbstart);
+            }
+        }
         let actor = usize::from(d.actor) % SEATS;
         let (n, q) = self.child_stats(&d, actor);
         let prior = softmax(&d.logits);
@@ -1059,4 +1095,62 @@ impl<'a> Searcher<'a> {
             stats: self.stats,
         })
     }
+}
+
+
+/// Per root candidate: the leaf component vectors of the simulations through it (own-seat leaves only): count, sum and sum of squares per component.
+#[derive(Debug, Clone, Copy, Default)]
+struct FbStat {
+    n: u32,
+    sum: [f64; crate::eval::LEAF_COMPONENTS],
+    sq: [f64; crate::eval::LEAF_COMPONENTS],
+}
+
+impl FbStat {
+    fn add(&mut self, c: &[f32; crate::eval::LEAF_COMPONENTS]) {
+        self.n += 1;
+        for (i, x) in c.iter().enumerate() {
+            self.sum[i] += f64::from(*x);
+            self.sq[i] += f64::from(*x) * f64::from(*x);
+        }
+    }
+
+    fn mean_var(&self, i: usize) -> (f64, f64) {
+        let n = f64::from(self.n.max(1));
+        let m = self.sum[i] / n;
+        (m, (self.sq[i] / n - m * m).max(0.0))
+    }
+}
+
+thread_local! {
+    /// How often each comparison level decided the root pick of this thread's game: index 0 the leaf value (distinguishable: the usual pick), 1..=10 the
+    /// fallback components (-E[T_10] .. -E[T_1]), 11 none decisive (the usual pick), 12 too few samples.
+    static FB_COUNTS: std::cell::RefCell<[u64; 13]> = const { std::cell::RefCell::new([0; 13]) };
+}
+
+/// Take the fallback counters of this thread.
+pub fn take_fb_counts() -> [u64; 13] {
+    FB_COUNTS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+/// The own-seat fallback: `a` is the usual pick, `b` the runner-up. Components in order (leaf value, -E[T_10], -E[T_9], ...); the first that tells the two apart
+/// (|gap| >= z x SE + tol) decides: the usual pick when it is the leaf value, else the better of the two by that component. None decisive: the usual pick.
+#[allow(clippy::too_many_arguments)]
+fn fallback_pick(sa: &FbStat, sb: &FbStat, a: usize, b: usize, levels: u8, z: f32, tol: f32, start: u8) -> usize {
+    let bump = |i: usize| FB_COUNTS.with(|c| c.borrow_mut()[i] += 1);
+    if sa.n < 2 || sb.n < 2 {
+        bump(12);
+        return a;
+    }
+    for i in usize::from(start)..=usize::from(levels).min(crate::eval::LEAF_COMPONENTS - 1) {
+        let ((ma, va), (mb, vb)) = (sa.mean_var(i), sb.mean_var(i));
+        let se = (va / f64::from(sa.n) + vb / f64::from(sb.n)).sqrt();
+        let gap = ma - mb;
+        if gap.abs() >= f64::from(z) * se + f64::from(tol) && gap != 0.0 {
+            bump(i);
+            return if (i == 0 && start == 0) || gap > 0.0 { a } else { b };
+        }
+    }
+    bump(11);
+    a
 }

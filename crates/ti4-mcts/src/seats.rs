@@ -297,6 +297,7 @@ impl SeatSpec {
         let mut ch = crate::choose::ChooseSpec::default();
         let (mut jointwin, mut hr) = (false, 1u32);
         let (mut time_mode, mut time_w, mut time_gamma, mut time_scale, mut time_w2) = (None::<bool>, 0.5f32, 0.67f32, 8.0f32, 0.0f32);
+        let mut time_ramp: Option<(f32, f32, f32)> = None;
         let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
@@ -397,7 +398,18 @@ impl SeatSpec {
                 "tw" => time_w = v.parse().map_err(|e| bad(&e))?,
                 "tgamma" => time_gamma = v.parse().map_err(|e| bad(&e))?,
                 "tscale" => time_scale = v.parse().map_err(|e| bad(&e))?,
+                "fb" => cfg.fb = v.parse().map_err(|e| bad(&e))?,
+                "fbz" => cfg.fbz = v.parse().map_err(|e| bad(&e))?,
+                "fbstart" => cfg.fbstart = v.parse().map_err(|e| bad(&e))?,
+                "fbtol" => cfg.fbtol = v.parse().map_err(|e| bad(&e))?,
                 "tw2" => time_w2 = v.parse().map_err(|e| bad(&e))?,
+                "twr" => {
+                    let p: Vec<f32> = v.split(':').map(|x| x.parse::<f32>().map_err(|e| bad(&e))).collect::<Result<_, _>>()?;
+                    if p.len() != 3 {
+                        return Err(bad(&"want r0:r1:W"));
+                    }
+                    time_ramp = Some((p[0], p[1], p[2]));
+                }
                 "reuse" => cfg.reuse = v == "1",
                 "mode" => match v {
                     "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
@@ -432,7 +444,7 @@ impl SeatSpec {
             };
         }
         let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale, joint_win: jointwin, hrounds: hr });
-        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale, w2: time_w2 }) })))
+        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale, w2: time_w2, ramp: time_ramp }) })))
     }
 
     #[must_use]
