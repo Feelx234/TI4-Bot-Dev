@@ -79,3 +79,19 @@ Natural Leadership buying (48 probe tables, no exploration, `leadlog`): zero sha
 
 `selfplay_train.py` writes an atomic checkpoint (temp file, then rename; the last two `ckpt-<step>.pt` kept; removed at the end) about every 12 minutes (`--ckpt-minutes`, 0 = off): model, optimiser and scheduler state, step and pass counters, the shuffle order of the interrupted pass and the next chunk, the numpy and torch RNG state, the running loss sums, the held-out `before` report. `--resume` continues from the latest one (no checkpoint: starts). The chunk after the checkpoint is replayed with the saved RNG state, so the data order is the same; the weights are equal in distribution, not bit-exact (thread-order float sums). Tested on one thread: SIGTERM at step 1,719 of 4,687, resume from `ckpt-1337` (the loop continued at step 1,399 with the running loss 2.127, finished at step 4,687, checkpoints removed). `loop.py` and `arm.py` pass `--resume --ckpt-minutes 12` and skip a training whose `weights.t4w` and `train.json` exist.
 Restart of the loop after a reboot: `cd /root/TI4-Bot-Dev/.claude/worktrees/diversity-1 && nohup python3 tools/mcts/diversity/loop.py 0700 1250 >> /root/deploytmp/diversity/loop.out 2>&1 &` (deadline UTC HHMM; checkpoint every 1,250 games). State: `/root/deploytmp/diversity/loop/state.json` (checkpoint number, queue, games consumed, teacher nets, the learning curve). Resumed: generation (the resumable `mcts_tables` queue skips finished table ids; in-flight games are lost, at most the workers' current games), a checkpoint training in progress (from its last 12-minute checkpoint, loss at most about 12 minutes of work), a finished evaluation (its `.done` files; an interrupted evaluation resumes by table id), the retrain of a checkpoint whose weights exist is skipped. The from-scratch arm: `python3 tools/mcts/diversity/arm.py scratchA 10 0.30 0.10` resumes the same way. Not resumed: a training started by an OLD process (before this commit) restarts from its init; `GEN_WORKERS` (cap file) is read only by a restarted loop.
+
+## Curve update: ck3 and the from-scratch arm (scratchA)
+
+Fixed suite (120 games per group, SE about 4.3 points; net seat 64/16 `lead=product`; group d = per-seat share against te-s3 for scratchA, against ck2 for ck3):
+
+| net | a: 3 rule bots (lm on) | b: te-s3 + s3 + gb | c: hybrid + stage 2 + rule | d: head to head |
+|---|---|---|---|---|
+| te-s3 (ck0) | 66.7 % / 8.97 | 32.5 % / 7.46 | 50.8 % / 8.32 | 28.8 % / 7.40 (vs itself) |
+| ck1 | 70.0 % / 9.12 | 33.3 % / 7.69 | 52.5 % / 8.06 | 28.3 % / 7.25 (vs te-s3) |
+| ck2 | 65.8 % / 8.93 | 35.0 % / 7.85 | 50.0 % / 8.27 | 25.4 % / 7.30 (vs ck1) |
+| ck3 | 76.7 % / 9.28 | 41.7 % / 8.06 | 52.5 % / 8.28 | 26.2 % / 7.38 (vs ck2) |
+| scratchA (random init, 10 passes, imitation 0.30/0.10, 58,719 steps) | 57.5 % / 8.53 | 38.3 % / 7.91 | 40.0 % / 7.92 | 23.8 % / 7.29 (vs te-s3) |
+
+Paired group (a), 480 games, seeds 6,100,000+ (paired difference in win share points, SE; VP difference):
+ck1 -> not run; ck2 vs te-s3 -2.5 +- 3.0 (-0.15 VP); ck3 vs te-s3 +2.1 +- 2.8 (+0.08), ck3 vs ck2 +4.6 +- 2.9 (+0.22); scratchA vs te-s3 -2.7 +- 3.0 (-0.18), scratchA vs ck2 -0.2 +- 2.9 (-0.04), scratchA vs ck3 -4.8 +- 2.9 (-0.26). Absolute shares: te-s3 66.5 %, ck2 64.0 %, ck3 68.5 %, scratchA 63.8 %.
+scratchA training: held-out policy CE 1.426 -> 1.169, top-1 0.507, value CE vs outcome 1.040 (te-s3 line: 1.15 / 1.035): the from-scratch net reaches the same held-out numbers as the warm line, and plays slightly below on the fixed and paired groups (point estimates negative, within about 1.7 SE of te-s3).
