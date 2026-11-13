@@ -52,6 +52,17 @@ if os.environ.get("DIV_TEACHERS"):  # [{"name","path","scale"}]: retrained nets 
         for b, w in (("16/4", 3), ("64/16", 12), ("256/64", 8)):
             W_SOLO[(t["name"], b)] = w * t["scale"]
             W_MULTI[(t["name"], b)] = w * t["scale"]
+# ck4 is the default teacher / reference net of the generation seats (user 2026-11-13: +8.76 +- 2.11 win points vs te-s3 on 960 seeds); te-s3 stays a minor cell
+CK4 = "/root/deploytmp/diversity/nets/ck4/weights.t4w"
+NET["ck4"] = CK4
+for _b, _w in (("16/4", 3), ("64/16", 12), ("256/64", 8)):
+    for _d in (W_SOLO, W_MULTI):
+        if ("te", _b) in _d:
+            _d[("ck4", _b)] = _w
+            _d[("te", _b)] = _d[("te", _b)] * 0.25
+if ("te", "r256/64") in W_SOLO:
+    W_SOLO[("ck4", "r256/64")] = W_SOLO.pop(("te", "r256/64"))
+GREEDY["hyb"] = GREEDY["hyb"].replace(NET["te"], CK4)
 W_GREEDY = {"g1ply": 4, "hyb": 4, "s2": 3}
 LM = "leadership_multi=true"
 VARIANTS = {  # rule-bot variants (v7 + no_support_trade is the base; user 2026-11-12: leadership_multi is the DEFAULT, off in about 22 % of the rule seats)
