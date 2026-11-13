@@ -71,7 +71,7 @@ PROFILES = {  # exploration rates per class
     "heavy": {"prod": 0.50, "lead": 0.60, "split": 0.50, "pay": 0.20, "retreat": 0.20, "vote": 0.50},
 }
 W_PROF = {"off": 40, "light": 30, "med": 20, "heavy": 10}
-GOAL_SHARE = 0.18  # share of the non-rule seats that play a goal head (when GOALS is given)
+GOAL_SHARE = 0.25  # share of the non-rule seats that play a goal head (when GOALS is given)
 TYPES = {"allnet": 35, "twoplus": 30, "solo": 28, "rule": 7}
 
 def pick(r, d):
