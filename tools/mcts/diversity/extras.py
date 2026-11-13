@@ -6,38 +6,46 @@ a training or an evaluation. Results: loop/extras-results.json."""
 import json, math, os, subprocess, sys, time
 D = "/root/deploytmp/diversity"; L = f"{D}/loop"; T = "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts"; BIN = f"{D}/bin/mcts_tables"
 TE = "/root/deploytmp/te-redo/nets/te-s3/weights.t4w"; CK4 = f"{D}/nets/ck4/weights.t4w"
+CURRENT = [None]
 def heavy():
     out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
-    return "selfplay_train" in out or any(f"{L}/{x}" in out for x in ("eval-", "big-", "b960-", "arm", "eval-rot")) or f"{D}/eval-rot" in out
+    for line in out.splitlines():
+        if CURRENT[0] and CURRENT[0] in line: continue  # this script's own job
+        if "selfplay_train" in line or any(f"{L}/{x}" in line for x in ("eval-", "big-", "b960-", "arm")) or f"{D}/eval-rot" in line: return True
+    return False
 def tables_b960(name, net, sims):
-    tb = f"{L}/x-{name}.tables.jsonl"
+    pre = "" if name.startswith("b960-") else "x-"
+    tb = f"{L}/{pre}{name}.tables.jsonl"
     rows = []
     for i in range(960):
         p = (i // 24) % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims={sims},m=8,gumbel=0,lead=product"
-        rows.append({"id": f"x-{name}-{i}", "seed": 1000000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
+        rows.append({"id": f"{pre}{name}-{i}", "seed": 1000000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows); return tb
-JOBS = [("var-te", None), ("b256-ck4", (CK4, "256/64")), ("b256-te", (TE, "256/64"))]
+CK5 = f"{D}/nets/ck5/weights.t4w"
+JOBS = [("b960-ck5", (CK5, "64/16")), ("var-te", None), ("b256-ck4", (CK4, "256/64")), ("b256-te", (TE, "256/64"))]  # b960-ck5: the loop's own file names (the loop would only bench even checkpoints)
 def run_job(name, spec):
-    res = f"{L}/x-{name}.jsonl"
-    if os.path.exists(f"{L}/x-{name}.done"): return True
+    pre = "" if name.startswith("b960-") else "x-"
+    res = f"{L}/{pre}{name}.jsonl"
+    if os.path.exists(f"{L}/{pre}{name}.done"): return True
     if spec is None:
         tb = f"{L}/x-{name}.tables.jsonl"
         subprocess.run(["python3", f"{T}/diversity/make_eval.py", tb, TE, TE, "6000000", "120", "ev", "b:240,c:240"], check=True)
     else:
-        tb = tables_b960(name, spec[0], spec[1].replace("/", "/"))
+        tb = tables_b960(name, spec[0], spec[1])
+    CURRENT[0] = tb
     p = subprocess.Popen(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "3", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
                          env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/x-{name}.log", "a"))
     while p.poll() is None:
         time.sleep(30)
         if heavy():
             p.terminate(); p.wait(60); return False
-    open(f"{L}/x-{name}.done", "w").write("1"); return True
+    open(f"{L}/{pre}{name}.done", "w").write("1"); return True
 def pd(a, b):
     return json.loads(subprocess.run(["python3", f"{T}/diversity/paired_diff.py", a, b], capture_output=True, text=True).stdout)
 def p_improve(d):
     m, se = d["win"]; return round(0.5 * (1 + math.erf(m / se / math.sqrt(2))), 3) if se else None
 while True:
-    pending = [j for j in JOBS if not os.path.exists(f"{L}/x-{j[0]}.done")]
+    pending = [j for j in JOBS if not os.path.exists(f"{L}/{'' if j[0].startswith('b960-') else 'x-'}{j[0]}.done")]
     if not pending: break
     if heavy(): time.sleep(60); continue
     run_job(*pending[0])
