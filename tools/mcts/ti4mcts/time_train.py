@@ -28,15 +28,16 @@ S = TIME_SLOTS
 BEYOND_OFFSET = 9.0
 
 
-def load_net_time(path: str | Path, schema) -> Net:
-    """The net of `path` with a fresh time head (`t1`, `t2`) on top; every other tensor as saved."""
+def load_net_time(path: str | Path, schema, two: bool = False) -> Net:
+    """The net of `path` with a fresh time head (`t1`, `t2`; with `two` also the first-win head `u1`, `u2`) on top; every other tensor as saved."""
     header, weights = read_weights(path)
     cfg = Config.from_dict(header["config"])
     cfg.time = True
+    cfg.time2 = two or cfg.time2
     net = Net(schema, cfg)
     state = {k: torch.from_numpy(np.array(v)) for k, v in weights.items()}
     missing, unexpected = net.load_state_dict(state, strict=False)
-    assert not unexpected and all(m.startswith("t1.") or m.startswith("t2.") for m in missing), (missing, unexpected)
+    assert not unexpected and all(m.startswith(("t1.", "t2.", "u1.", "u2.")) for m in missing), (missing, unexpected)
     return net.eval()
 
 
@@ -66,8 +67,20 @@ def features(net: Net, shards: list[Shard], batch: int = 512) -> dict:
     return {"x": x, "tl": tl, "game": g, "w": w, "fac": np.concatenate(facs), "actor": np.concatenate(acts)}
 
 
-def head_forward(net: Net, x: torch.Tensor) -> torch.Tensor:
+def head_forward(net: Net, x: torch.Tensor, which: str = "time") -> torch.Tensor:
+    if which == "time2":
+        return net.u2(F.relu(net.u1(x)))
     return net.t2(F.relu(net.t1(x)))
+
+
+def first_win_labels(tl: torch.Tensor) -> torch.Tensor:
+    """The labels of the first-win head: the game-end slot and offset (columns 18, 19), always an event (a capped game survives every slot)."""
+    t2 = tl.clone()
+    t2[:, 0] = tl[:, 18]
+    t2[:, 1] = 1.0
+    t2[:, 2] = tl[:, 19]
+    t2[:, 8:18] = float("nan")
+    return t2
 
 
 def valid_mask(phase: torch.Tensor) -> torch.Tensor:
@@ -102,8 +115,8 @@ def nll(z: torch.Tensor, tl: torch.Tensor, mode: str = "aware") -> torch.Tensor:
     return out
 
 
-def losses(net: Net, x: torch.Tensor, tl: torch.Tensor, w: torch.Tensor, mode: str = "aware"):
-    z = head_forward(net, x)
+def losses(net: Net, x: torch.Tensor, tl: torch.Tensor, w: torch.Tensor, mode: str = "aware", which: str = "time"):
+    z = head_forward(net, x, which)
     keep = torch.ones_like(w, dtype=torch.bool) if mode != "drop" else tl[:, 1] > 0.5
     l_nll = nll(z, tl, mode)
     slot, event = tl[:, 0].long(), tl[:, 1] > 0.5
@@ -144,9 +157,9 @@ def apply_cut(tl: torch.Tensor, cut: float, mode: str) -> torch.Tensor:
     return tl
 
 
-def evaluate(net: Net, d: dict, rows: torch.Tensor, tl_true: torch.Tensor) -> dict:
+def evaluate(net: Net, d: dict, rows: torch.Tensor, tl_true: torch.Tensor, which: str = "time") -> dict:
     with torch.no_grad():
-        z = head_forward(net, d["x"][rows])
+        z = head_forward(net, d["x"][rows], which)
         tl = tl_true[rows]
         p, beyond, et = derived(z, tl[:, 3])
         l = nll(z, tl, "aware")
@@ -182,6 +195,7 @@ def main(argv=None) -> None:
     ap.add_argument("--held-upto", type=int, default=None, help="held-out = every held-mod-th game among the first N games only (a fixed held set across the stages; later games all train)")
     ap.add_argument("--games", type=int, default=None, help="train on the first N games by seed order (the held-out games stay the same: the learning curve)")
     ap.add_argument("--threads", type=int, default=3)
+    ap.add_argument("--two", action="store_true", help="the two-seat setup: also train the first-win head (u1, u2) on the game-end labels (columns 18, 19)")
     ap.add_argument("--fixtures", action="store_true")
     ap.add_argument("--cache", default=None, help="a .pt file: the features are computed once and kept there")
     args = ap.parse_args(argv)
@@ -199,7 +213,7 @@ def main(argv=None) -> None:
         return out
 
     shards = load_shards(args.shards)
-    net = load_net_time(args.init, shards[0].schema)
+    net = load_net_time(args.init, shards[0].schema, args.two)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     cache = Path(args.cache) if args.cache else None
@@ -223,7 +237,8 @@ def main(argv=None) -> None:
         sd = game // 1_000_003
         gn = (sd - 50_000_016) // 24  # the distillation batch (seeds 50,000,016+24i): every held-mod-th game held out as well
         held_game = held_game | ((sd >= 50_000_000) & (sd < 60_000_000) & (gn % args.held_mod == args.held_mod - 1))
-        held_game = held_game | ((sd >= 60_000_000) & ((sd - 60_000_000) % args.held_mod == args.held_mod - 1))  # the faction/place batch (seeds 60,000,000+i)
+        held_game = held_game | ((sd >= 60_000_000) & (sd < 70_000_000) & ((sd - 60_000_000) % args.held_mod == args.held_mod - 1))  # the faction/place batch (seeds 60,000,000+i)
+        held_game = held_game | ((sd >= 70_000_000) & ((sd - 70_000_000) % args.held_mod == args.held_mod - 1))  # the two-seat batch (seeds 70,000,000+i)
     if args.eval_shards:
         held_game = np.arange(len(game)) >= n_train
     held = torch.from_numpy(np.nonzero(held_game)[0])
@@ -233,7 +248,7 @@ def main(argv=None) -> None:
     tl_true = d["tl"]
     tl_train = tl_true if args.cut is None else apply_cut(tl_true, args.cut, "cutoff" if args.naive == "cutoff" else "aware")
     print(f"records {len(tl_true)}: train {len(train)} held {len(held)}" + (f", cut at {args.cut} ({'%.0f' % float((tl_train[:, 1] < .5).float().mean() * 100)} % censored)" if args.cut else ""))
-    params = list(net.t1.parameters()) + list(net.t2.parameters())
+    params = list(net.t1.parameters()) + list(net.t2.parameters()) + (list(net.u1.parameters()) + list(net.u2.parameters()) if args.two else [])
     for p in net.parameters():
         p.requires_grad_(False)
     for p in params:
@@ -246,14 +261,18 @@ def main(argv=None) -> None:
         for lo in range(0, len(perm), 512):
             r = perm[lo:lo + 512]
             loss, _ = losses(net, d["x"][r], tl_train[r], d["w"][r], args.naive if args.naive != "cutoff" else "aware")
+            if args.two:
+                loss = loss + losses(net, d["x"][r], first_win_labels(tl_train[r]), d["w"][r], "aware", "time2")[0]
             opt.zero_grad()
             loss.backward()
             opt.step()
         with torch.no_grad():
             z = head_forward(net, d["x"][held])
             hl = float(nll(z, tl_true[held], "aware").mean())
+            if args.two:
+                hl += float(nll(head_forward(net, d["x"][held], "time2"), first_win_labels(tl_true[held]), "aware").mean())
         if hl < best:
-            best, best_state = hl, {k: v.clone() for k, v in net.state_dict().items() if k.startswith(("t1.", "t2."))}
+            best, best_state = hl, {k: v.clone() for k, v in net.state_dict().items() if k.startswith(("t1.", "t2.", "u1.", "u2."))}
         if ep % 10 == 0 or ep == args.epochs - 1:
             print(f"epoch {ep}: train loss {float(loss):.4f}, held nll {hl:.4f}")
     net.load_state_dict(best_state, strict=False)
@@ -267,6 +286,9 @@ def main(argv=None) -> None:
             by[int(f)] = {"records": r["records"], "nll": r["nll"], "pred_mean_remaining": r["pred_mean_remaining"], "true_mean_remaining": r["true_mean_remaining"], "mae": r["mae_remaining"], "calib_err_slots_2_10": sum(errs) / max(1, len(errs))}
     rep["by_faction"] = by
     print("by faction", json.dumps(by))
+    if args.two:
+        rep["first_win"] = {"train": evaluate(net, d, train, first_win_labels(tl_true), "time2"), "held": evaluate(net, d, held, first_win_labels(tl_true), "time2")}
+        print("first-win head held", json.dumps({k: v for k, v in rep["first_win"]["held"].items() if k != "calibration"}))
     (out / "report.json").write_text(json.dumps(rep, indent=1))
     print(json.dumps({k: v for k, v in rep["held"].items() if k != "calibration"}))
     if args.naive == "aware" and args.cut is None:

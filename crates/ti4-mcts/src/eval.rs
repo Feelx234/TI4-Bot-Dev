@@ -246,6 +246,8 @@ pub struct TimeMix {
     pub gamma_mode: bool,
     pub gamma: f32,
     pub scale: f32,
+    /// Weight of the first-win term `1 - E[T_first] / scale` (the two-seat head `u1`/`u2`; 0: off).
+    pub w2: f32,
 }
 
 thread_local! {
@@ -380,7 +382,8 @@ impl Evaluator for NetEvaluator {
         if let (Some(m), false) = (self.time, out.time.is_empty()) {
             let (eg, et) = time_summary(&out.time, pos.phase_ix(), m.gamma);
             let tv = if m.gamma_mode { eg } else { (1.0 - et / m.scale).clamp(0.0, 1.0) };
-            let v0 = ((1.0 - m.w) * value[0] + m.w * tv).clamp(0.0, 1.0);
+            let tv2 = if m.w2 > 0.0 && !out.time2.is_empty() { (1.0 - time_summary(&out.time2, pos.phase_ix(), m.gamma).1 / m.scale).clamp(0.0, 1.0) } else { 0.0 };
+            let v0 = ((1.0 - m.w - m.w2) * value[0] + m.w * tv + m.w2 * tv2).clamp(0.0, 1.0);
             let rest: f32 = value[1..].iter().sum();
             for v in &mut value[1..] {
                 *v = if rest > 0.0 { (1.0 - v0) * *v / rest } else { (1.0 - v0) / 3.0 };

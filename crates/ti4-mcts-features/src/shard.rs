@@ -101,8 +101,9 @@ pub struct ShardWriter {
     tl: Vec<[f32; TL_WIDTH]>,
 }
 
-/// Width of a `tl` row: slot, event, offset, phase, vp, t, round, actions, then the 10 milestone remainders (`docs/MCTS_SOLO.md`).
-pub const TL_WIDTH: usize = 18;
+/// Width of a `tl` row: slot, event, offset, phase, vp, t, round, actions, the 10 milestone remainders, then the game-end slot and offset (the first win
+/// of ANY seat, `docs/MCTS_SOLO.md`).
+pub const TL_WIDTH: usize = 20;
 
 impl ShardWriter {
     #[must_use]

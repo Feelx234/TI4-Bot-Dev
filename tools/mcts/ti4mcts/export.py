@@ -121,6 +121,8 @@ def write_fixtures(net: Net, shard: Shard, out_dir: str | Path, n: int = 200, se
         np.save(out_dir / "out_gain.npy", out["gain"].numpy().astype("<f4"))
     if "time" in out:
         np.save(out_dir / "out_time.npy", out["time"].numpy().astype("<f4"))
+    if "time2" in out:
+        np.save(out_dir / "out_time2.npy", out["time2"].numpy().astype("<f4"))
     write_weights(net, out_dir / "weights.t4w")
     manifest = {"records": int(len(inputs)), "options": int(logits.shape[0]), "tolerance": 1e-4, "feature_version": shard.schema.feature_version,
                 "weights": "weights.t4w", "outputs": ["out_win.npy", "out_vp.npy", "out_logits.npy"] + (["out_gain.npy"] if "gain" in out else []) + (["out_time.npy"] if "time" in out else []), "inputs": "inputs"}

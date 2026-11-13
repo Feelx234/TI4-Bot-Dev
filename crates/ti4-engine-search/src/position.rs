@@ -877,6 +877,12 @@ impl Position {
                 }
                 Some((seat, 2))
             }
+            (Ask::Combat(_), _) => {
+                if real {
+                    crate::dummy::trace(serde_json::json!({"k":"cq","r":self.round(),"s":seat}));
+                }
+                Some((seat, 0))
+            }
             (_, Pick::Opt(o)) => {
                 if real
                     && let ti4_engine_core::choice::Origin::StrategyCard { card, secondary: true } = a.choice.ctx.origin
@@ -902,7 +908,9 @@ impl Position {
                     self.clock.vp_end[prev as usize - 1][i] = *v;
                 }
                 if real {
-                    crate::dummy::trace(serde_json::json!({"k":"round_end","r":prev,"acts":self.clock.acts,"turns":self.clock.turns,"vp":vp}));
+                    let ix = self.core.board().planet_index();
+                    let planets: Vec<usize> = (0..self.table.seats.len().min(8)).map(|s| ix.controlled[s].iter().count()).collect();
+                    crate::dummy::trace(serde_json::json!({"k":"round_end","r":prev,"acts":self.clock.acts,"turns":self.clock.turns,"vp":vp,"planets":planets}));
                 }
             }
             self.clock.reset_round(round);

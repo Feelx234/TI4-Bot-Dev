@@ -179,7 +179,7 @@ fn main() {
                                     for (seat, mut rec) in std::mem::take(&mut g.recorders) {
                                         if time_labels {
                                             let c = &g.clock;
-                                            let tg = ti4_mcts::selfplay::TlGame { win: c.win.filter(|x| x.seat == seat && g.outcome.finished), vp_t: c.vp_t[usize::from(seat).min(3)], vp_seen: c.vp_seen[usize::from(seat).min(3)], end_round: g.outcome.round };
+                                            let tg = ti4_mcts::selfplay::TlGame { win: c.win.filter(|x| x.seat == seat && g.outcome.finished), vp_t: c.vp_t[usize::from(seat).min(3)], vp_seen: c.vp_seen[usize::from(seat).min(3)], end_round: g.outcome.round, any_win: c.win.filter(|_| g.outcome.finished) };
                                             recs += rec.finish_tl(&zv, &vp, lambda, &mut w, &tg).0;
                                         } else if time_gamma > 0.0 {
                                             let tw = g.clock.win.filter(|x| x.seat == seat && g.outcome.finished).map(|x| x.t);

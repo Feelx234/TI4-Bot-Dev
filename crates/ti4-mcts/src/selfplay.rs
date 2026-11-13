@@ -151,6 +151,8 @@ pub struct TlGame {
     pub vp_seen: i8,
     /// The round at which the game ended (censoring slot).
     pub end_round: u32,
+    /// The game's first win by ANY seat (the two-seat setup's first-win time): `None` for a game stopped at the cap.
+    pub any_win: Option<ti4_engine_search::dummy::Win>,
 }
 
 /// The hazard slots of the time head (`docs/MCTS_SOLO.md`): A1 (my next action), A2 (my following actions this round), S_cur (the current
@@ -200,6 +202,13 @@ impl Recorder {
                 for k in 0..10 {
                     row[8 + k] = if (k as i8) < g.vp_seen && i16::try_from(k + 1).unwrap_or(0) > vp_now { g.vp_t[k] - s.t } else { f32::NAN };
                 }
+                // The game-end label (first win of any seat): the slot seen from this seat (another seat's win counts as this seat's next action).
+                let (gs, go) = match g.any_win {
+                    Some(aw) => (tl_slot(s.round, p, a, aw.round, aw.phase, if g.win.is_some() { aw.acts_round } else { a.saturating_add(1) }), aw.t - s.t),
+                    None => (TL_SLOTS as usize, 0.0),
+                };
+                row[18] = gs as f32;
+                row[19] = go;
                 w.push_finished(r, &gt, vp, Some(z));
                 w.push_tl(row);
                 n += 1;

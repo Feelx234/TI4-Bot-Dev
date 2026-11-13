@@ -20,6 +20,7 @@ fn check(dir: &Path) -> (usize, f32) {
     let gain = npy::read(&dir.join("out_gain.npy")).ok();
     let gain2 = npy::read(&dir.join("out_gain2.npy")).ok();
     let time = npy::read(&dir.join("out_time.npy")).ok();
+    let time2 = npy::read(&dir.join("out_time2.npy")).ok();
     let mut s = Scratch::default();
     let (mut at, mut worst) = (0usize, 0f32);
     for (i, e) in recs.iter().enumerate() {
@@ -50,6 +51,12 @@ fn check(dir: &Path) -> (usize, f32) {
             assert_eq!(out.time, value.time);
             for (k, v) in out.time.iter().enumerate() {
                 worst = worst.max((v - g.f[i * out.time.len() + k]).abs());
+            }
+        }
+        if let Some(g) = &time2 {
+            assert_eq!(out.time2.len(), ti4_mcts_net::TIME_OUT, "{}: the net has the first-win head", dir.display());
+            for (k, v) in out.time2.iter().enumerate() {
+                worst = worst.max((v - g.f[i * out.time2.len() + k]).abs());
             }
         }
         for (j, l) in out.logits.iter().enumerate() {

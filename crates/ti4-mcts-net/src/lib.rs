@@ -588,6 +588,8 @@ pub struct Out {
     /// The solo line's time head (nets with `t1`/`t2`, `docs/MCTS_SOLO.md`): `TIME_OUT` numbers for the actor's seat: [`TIME_SLOTS`] hazard logits over the
     /// phase-aligned slots, [`TIME_SLOTS`] expected clock offsets of a win in each slot, 10 VP-milestone remaining times. Empty without the head.
     pub time: Vec<f32>,
+    /// The first-win head of the two-seat setup (nets with `u1`/`u2`): the same layout as [`Out::time`] for the time until ANY seat wins (`docs/MCTS_SOLO.md`).
+    pub time2: Vec<f32>,
 }
 
 /// Slots of the time head: A1, A2, the current status phase, then action and status of the next seven rounds.
@@ -660,6 +662,7 @@ pub struct Net {
     gain: Option<GainHead>,
     gain2: Option<GainHead>,
     time: Option<TimeHead>,
+    time2: Option<TimeHead>,
 }
 
 /// The time head: `t2(relu(t1([h, actor seat token])))`.
@@ -831,10 +834,19 @@ impl Net {
         } else {
             None
         };
+        let time2 = if t.names.iter().any(|(n, _, _)| n == "u1.weight") {
+            let u1 = t.linear("u1", hh, 3 * d)?;
+            let mut h = u1.columns(0, 2 * d);
+            h.b.clone_from(&u1.b);
+            Some(TimeHead { h, seat: u1.columns(2 * d, 3 * d), out: t.linear("u2", TIME_OUT, hh)? })
+        } else {
+            None
+        };
         Ok(Self {
             gain,
             gain2,
             time,
+            time2,
             sys_in: t.linear("sys_in", d, dims.fs)?,
             adj_bias: t.get("adj_bias", &[cfg.heads])?.to_vec(),
             self_bias: t.get("self_bias", &[cfg.heads])?.to_vec(),
@@ -1052,7 +1064,7 @@ impl Net {
         };
         let gain = self.gain.as_ref().map(head).unwrap_or_default();
         let gain2 = self.gain2.as_ref().map(head).unwrap_or_default();
-        let time = self.time.as_ref().map_or_else(Vec::new, |th| {
+        let time_head = |head: &Option<TimeHead>| head.as_ref().map_or_else(Vec::new, |th| {
             let mut hid = vec![0.0; hh];
             th.h.row(&h, &mut hid);
             th.seat.add_row(&tokens[ns * d..(ns + 1) * d], &mut hid);
@@ -1063,6 +1075,8 @@ impl Net {
             th.out.row(&hid, &mut o);
             o
         });
+        let time = time_head(&self.time);
+        let time2 = time_head(&self.time2);
         // 4. The policy head.
         let k = if policy { e.mask.len() } else { 0 };
         let mut base = vec![0.0; hh];
@@ -1120,7 +1134,7 @@ impl Net {
         s.tokens = tokens;
         s.valid = valid;
         s.row = row;
-        Out { win, vp, logits, gain, gain2, time }
+        Out { win, vp, logits, gain, gain2, time, time2 }
     }
 
     /// The index of the best kept option (`mask`), the net's greedy answer; `None` for a record without a kept option.

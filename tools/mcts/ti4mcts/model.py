@@ -66,6 +66,8 @@ class Config:
     #: The solo line's time head (docs/MCTS_SOLO.md): from `[readout h, actor seat token]`, `TIME_OUT` numbers: 17 hazard logits over the phase-aligned
     #: slots, 17 expected clock offsets of a win in each slot, 10 VP-milestone remaining times (tensors `t1`, `t2`; the weights format is unchanged).
     time: bool = False
+    #: The first-win head of the two-seat setup (tensors `u1`, `u2`): the same layout as `time`, labels = the first win of ANY seat.
+    time2: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -78,6 +80,7 @@ class Config:
         d.setdefault("gain", False)
         d.setdefault("gain2", False)
         d.setdefault("time", False)
+        d.setdefault("time2", False)
         return cls(**d)
 
     def __post_init__(self):
@@ -159,6 +162,9 @@ class Net(nn.Module):
         if cfg.time:
             self.t1 = nn.Linear(3 * d, cfg.head_hidden)
             self.t2 = nn.Linear(cfg.head_hidden, TIME_OUT)
+        if cfg.time2:
+            self.u1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.u2 = nn.Linear(cfg.head_hidden, TIME_OUT)
         self.kind_emb = nn.Embedding(schema.kind_buckets, cfg.kind_dim)
         self.p1 = nn.Linear(2 * d + d + d + cfg.kind_dim + schema.fa, cfg.head_hidden)
         self.p2 = nn.Linear(cfg.head_hidden, 1)
@@ -229,6 +235,8 @@ class Net(nn.Module):
                 res["gain2"] = self._gain(h, tokens, second=True)
             if cfg.time:
                 res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+            if cfg.time2:
+                res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
             return res
         # Policy.
         k = b["opt"].shape[1]
@@ -247,6 +255,8 @@ class Net(nn.Module):
             res["gain2"] = self._gain(h, tokens, second=True)
         if cfg.time:
             res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+        if cfg.time2:
+            res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
         return res
 
     def _gain(self, h: torch.Tensor, tokens: torch.Tensor, second: bool = False) -> torch.Tensor:
