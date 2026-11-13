@@ -40,12 +40,12 @@ def r2(rs, keys):
 if __name__ == "__main__":
     rs = rows(sys.argv[1]); y = np.array([r["t"] for r in rs])
     print(f"n={len(rs)} mean {y.mean():.3f} SD {y.std(ddof=1):.3f}  games for SE 0.1: {(y.var(ddof=1) / 0.01):.0f}")
-    F = {"faction": lambda r: r["fac"], "home": lambda r: r["home"], "speaker offset": lambda r: r["spk"]}
+    F = {"faction": lambda r: r["fac"], "place (map slot)": lambda r: r["place"], "speaker offset": lambda r: r["spk"]}
     for name, k in F.items():
         print(f"\n{name}:", {a: f"{m:.2f}+-{s:.2f} (n {n})" for a, (n, m, s) in table(rs, k).items()})
-    print("\nfaction x home (mean, n):")
-    for a, (n, m, s) in table(rs, lambda r: (r["fac"], r["home"])).items(): print(f"  {a}: {m:.2f}+-{s:.2f} (n {n})")
+    print("\nfaction x place (mean, n):")
+    for a, (n, m, s) in table(rs, lambda r: (r["fac"], r["place"])).items(): print(f"  {a}: {m:.2f}+-{s:.2f} (n {n})")
     print("\nR^2 per factor alone / joint (residual SD):")
     for name, k in F.items(): print(f"  {name}: {r2(rs, [k])[0]:.3f}")
     a, s = r2(rs, list(F.values())); print(f"  all three: R^2 {a:.3f}, residual SD {s:.3f}, games for SE 0.1 on the residual {s*s/0.01:.0f}")
-    a, s = r2(rs, [F['faction'], F['home']]); print(f"  faction+home: R^2 {a:.3f}")
+    a, s = r2(rs, [F['faction'], F['place (map slot)']]); print(f"  faction+place: R^2 {a:.3f}")

@@ -176,21 +176,27 @@ def main(argv=None) -> None:
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--cut", type=float, default=None)
     ap.add_argument("--naive", default="aware", choices=["aware", "drop", "cutoff"])
+    ap.add_argument("--eval-shards", nargs="*", default=None, help="held-out games from ANOTHER generator (e.g. the strong player): the shards of --shards are all training then")
+    ap.add_argument("--held-upto", type=int, default=None, help="held-out = every held-mod-th game among the first N games only (a fixed held set across the stages; later games all train)")
+    ap.add_argument("--games", type=int, default=None, help="train on the first N games by seed order (the held-out games stay the same: the learning curve)")
     ap.add_argument("--threads", type=int, default=3)
     ap.add_argument("--fixtures", action="store_true")
     ap.add_argument("--cache", default=None, help="a .pt file: the features are computed once and kept there")
     args = ap.parse_args(argv)
     torch.set_num_threads(args.threads)
-    paths = find_shards(args.shards)
-    shards = [Shard(p) for p in paths]
-    for s, p in zip(shards, paths):
-        tlp = Path(p) / "tl"
-        s.a["tl"] = None
-        from .data import read_array
-        try:
-            s.a["tl"] = read_array(Path(p) / "tl")
-        except Exception:
-            del s.a["tl"]
+    from .data import read_array
+
+    def load_shards(dirs):
+        paths = find_shards(dirs)
+        out = [Shard(p) for p in paths]
+        for sh, p in zip(out, paths):
+            try:
+                sh.a["tl"] = read_array(Path(p) / "tl")
+            except Exception:
+                pass
+        return out
+
+    shards = load_shards(args.shards)
     net = load_net_time(args.init, shards[0].schema)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -203,10 +209,24 @@ def main(argv=None) -> None:
         print(f"features {tuple(d['x'].shape)} in {time.time() - t0:.0f} s")
         if cache:
             torch.save(d, cache)
+    if args.eval_shards:
+        de = features(net, load_shards(args.eval_shards))
+        d = {"x": torch.cat([d["x"], de["x"]]), "tl": torch.cat([d["tl"], de["tl"]]), "game": np.concatenate([d["game"], de["game"]]), "w": torch.cat([d["w"], de["w"]])}
+        n_train = len(d["x"]) - len(de["x"])
     game = d["game"]
     held_game = ((game // 1_000_003) // 24) % args.held_mod == args.held_mod - 1  # by seed, whole games
+    if args.held_upto:
+        gi = ((game // 1_000_003) - 20_000_016) // 24
+        held_game = (gi < args.held_upto) & (gi % args.held_mod == args.held_mod - 1)
+        sd = game // 1_000_003
+        gn = (sd - 50_000_016) // 24  # the distillation batch (seeds 50,000,016+24i): every held-mod-th game held out as well
+        held_game = held_game | ((sd >= 50_000_000) & (gn % args.held_mod == args.held_mod - 1))
+    if args.eval_shards:
+        held_game = np.arange(len(game)) >= n_train
     held = torch.from_numpy(np.nonzero(held_game)[0])
-    train = torch.from_numpy(np.nonzero(~held_game)[0])
+    gidx = ((game // 1_000_003) - 20_000_016) // 24
+    keep = ~held_game if args.games is None else (~held_game) & (gidx < args.games)
+    train = torch.from_numpy(np.nonzero(keep)[0])
     tl_true = d["tl"]
     tl_train = tl_true if args.cut is None else apply_cut(tl_true, args.cut, "cutoff" if args.naive == "cutoff" else "aware")
     print(f"records {len(tl_true)}: train {len(train)} held {len(held)}" + (f", cut at {args.cut} ({'%.0f' % float((tl_train[:, 1] < .5).float().mean() * 100)} % censored)" if args.cut else ""))

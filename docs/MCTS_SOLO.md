@@ -165,6 +165,35 @@ Search bench (te-s3 with the time head, 64/16 `lead=product`, the same 200 paire
 
 The time head with weight 0 reproduces the old net's games exactly (40 of 40). The time term helps as an ADDITIONAL leaf (win value kept), mixed in about half, and hurts as the only leaf (the old value is a better position judge, the time head only tells how fast it ends): the lesson of phase 2 holds. The negative-expected-time variant is the fastest so far. Learning curve of the heads on the frozen trunk (held NLL): 509 games 1.610, 1,595 games 1.574.
 
+### Scaling the data (Sol place 0 cell), the distillation round, and the 4 x 4 widening
+
+Generation rate: te-s3 64/16 solo with recording, 6 workers beside the diversity loop: about 47-50 games/min (2,800-3,000 per hour); the shards are 107 KB per game (0.17 GB per 1,600 games). Bulk data are 64/16 games because the time labels describe the speed of the PLAYER that generated them. A transfer test showed the head carries over to a faster player: the head trained on the 3,000 old games (te-s3) was scored on 1,190 games of the later time-leaf player (mean t 5.56): predicted mean remaining time 2.67 vs true 2.60 rounds, per-slot P(win by slot) within 0.00-0.03 (slot 6: .529 / .535, slot 9: .763 / .790, slot 11: .899 / .925: it is conservative, the faster player wins a little earlier than the head expects).
+
+Learning curve of the frozen-trunk heads (fixed held set = every 10th of the first 3,000 games, 300 games, 11,249 decisions; the first row is a different 160-game held set):
+
+| training games | held NLL | MAE of the remaining time | bench (200 paired seeds, win + 0.5 x (1 - E[T]/8)) |
+|---|---|---|---|
+| 509 | 1.610 | 0.548 | not run |
+| 1,500 | 1.591 | 0.541 | 5.507 (1,595 games; -0.540, SE 0.067) |
+| 3,000 | 1.570 | 0.535 | 5.536 (-0.512, SE 0.070); gamma 0.5: 5.560 (-0.488); neg 0.75: 5.615 (-0.433, SE 0.077) |
+
+The held NLL improves slowly with the data (a trunk frozen on win-probability training limits the heads) and the bench does not move (differences of 0.03 against a paired SE of 0.07). So stages B (10,000) and C (25,000 games, about 3 and 8.5 hours of generation) were NOT run: the curve is flat in the bench, and what is left to gain needs a tuned trunk, not more labels for the same trunk. Calibration of the 3,000-game head on its 300 held games: every slot within 0.004 of the empirical share (slot 4: .289 / .286, slot 8: .652 / .651, slot 12: .936 / .936).
+
+One distillation round (the user's step 4): 1,176 games with the best search (A3000 heads, `time=neg,tw=0.5`, 64/16, `gumbel=1`; mean t 5.56, quartiles 4.86 / 5.36 / 5.86, 0 errors, 36 actions to win). Retrained: (1) heads on old + new games: 5.554 (-0.494, SE 0.067), no change; (2) the policy fine-tuned on the new games' search targets (value and VP weights 0, 4 passes, 87 s: `TI4_W_VALUE=0 TI4_W_VP=0`, net P1) and the heads retrained on its trunk (held NLL 1.529, mean remaining 2.85 vs 2.85): P1 WITHOUT the time term 5.875 (-0.173, SE 0.076, P(faster) 0.99; the search's distilled speed alone), P1 WITH `time=neg,tw=0.5` **5.473 (-0.574, SE 0.075, P(faster) 1.00)**, quartiles 4.86 / 5.36 / 5.86, by 6.0 / 6.5 / 7.0 = .88 / .92 / .98, 29.6 actions to win (old 35.7), win slot status 115 / action 79 / agenda 6. The best variant is P1 + negative expected time with weight 0.5; its advantage over the one-stage heads (5.51-5.55) is inside the noise, the advantage over te-s3 is 0.5-0.57 rounds in the cell.
+
+Widening to the 24 seatings x 4 places (480 paired games, seeds 9,500,000+i, 30 per faction x place cell, the same net P1 + `time=neg,tw=0.5` whose heads were trained on the Sol place-0 cell only): te-s3 6.024 -> 5.643, **-0.381 (SE 0.052, P(faster) 1.00)**, by 6.0 / 6.5 / 7.0 .59 / .68 / .88 -> .76 / .81 / .94, quartiles 5.36 / 5.86 / 6.86 -> 4.86 / 5.49 / 5.86, actions to win 32.2 -> 29.6. Paired difference by faction: Sol -0.62 (0.10), Letnev -0.55 (0.09), Jol-Nar -0.27 (0.11), Xxcha -0.09 (0.11); by place 0 / 1 / 2 / 3: -0.29 / -0.53 / -0.40 / -0.31 (SE 0.10-0.11). The net generalises to the other seats but gains least where it was not trained (Xxcha, Jol-Nar): the heads would need cells of their own.
+
+Variance breakdown (OLS on dummies, 480 games each; the home tile follows the faction, so "position" is the map slot = the place index):
+
+| factor | te-s3 (R^2) | P1 + time (R^2) |
+|---|---|---|
+| faction | 0.007 (Jol-Nar 5.88, Letnev 6.08, Sol 6.07, Xxcha 6.07) | 0.042 (Sol 5.45, Letnev 5.53, Jol-Nar 5.61, Xxcha 5.98) |
+| place (map slot) | 0.013 (0: 6.08, 1: 6.18, 2: 5.94, 3: 5.90) | 0.009 (5.79 / 5.65 / 5.54 / 5.59) |
+| speaker offset (place minus speaker) | 0.008 (5.91 / 5.99 / 6.12 / 6.10) | 0.007 (5.59 / 5.77 / 5.69 / 5.57) |
+| all three | 0.028, residual SD 0.99 | 0.060, residual SD 0.96 |
+
+The time-to-victory of one game is almost all noise (R^2 3-6 %, SD 0.96-0.99, about 95 games for an SE of 0.1 unpaired); with the time term Xxcha is the slowest faction (5.98 against 5.45-5.61, R^2 0.042). The faction x place cells (30 games, SE 0.15-0.25) are too thin to read (Xxcha at place 2: 6.41, Sol at place 1: 6.57 for te-s3). Stratification: the seed cycle gives every (seating, place) the same number of games already; for a bench of two nets on the same seeds nothing more is needed, and 480 paired games resolve a difference of 0.15 (SE 0.05).
+
 ## What the first cell says
 
 * One Sol game against three realistic dummies ends at t = 6.05 +- 0.07 (200 paired games; SD 1.0): status-phase win 63-66 %, action phase 30-34 % (mostly the first action of a round), 3-4 % agenda. 100 % of 509+ games finish by round 9 (no cap).
