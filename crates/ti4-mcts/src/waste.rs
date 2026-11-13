@@ -46,6 +46,9 @@ pub struct WasteCfg {
     pub prune: bool,
     /// The penalty in win-share units (0: off).
     pub pen: f32,
+    /// Leaf shaping (seat key `tokv=C`, 0: off): the own seat's leaf value gains `C` per tactical + strategy token it holds there
+    /// (taken from the other seats equally): the tree compares the states' token stocks instead of per-scenario detectors.
+    pub tokv: f32,
 }
 
 impl WasteCfg {
@@ -581,6 +584,12 @@ pub fn child_waste(cfg: &WasteCfg, own: u8, parent: Option<(&Position, &Choice, 
     } else {
         (NodeWaste::default(), None)
     }
+}
+
+/// The tactical + strategy command tokens `own` holds at `pos` (for the `tokv` shaping).
+#[must_use]
+pub fn own_tokens(pos: &Position, own: u8) -> f32 {
+    pos.seen_for(Seat(own)).seat(Seat(own)).map_or(0.0, |v| (v.tactic_tokens + v.strategic_tokens) as f32)
 }
 
 /// `v` with `pen` of `own`'s share moved to the other seats equally (the vector keeps its sum).

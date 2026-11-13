@@ -155,7 +155,7 @@ fn a_useful_real_activation_was_live() {
 
 #[test]
 fn a_dead_follow_yields_nothing_and_the_decline_stays() {
-    let cfg = WasteCfg { prune: true, pen: 0.0 };
+    let cfg = WasteCfg { prune: true, ..WasteCfg::default() };
     let mut follows = 0;
     for seed in SEEDS.iter().chain(&[1_000_003, 1_000_004]) {
         walk(*seed, |pos, choice| {
@@ -192,7 +192,7 @@ fn the_penalty_keeps_the_sum_and_marks_a_dead_activation() {
     assert!((p.iter().sum::<f32>() - 1.0).abs() < 1e-6);
     assert!((p[1] - 0.27).abs() < 1e-6 && (p[0] - 0.41).abs() < 1e-6);
     assert_eq!(waste::penalised(&v, 1, 0.0), v);
-    let cfg = WasteCfg { prune: false, pen: 0.03 };
+    let cfg = WasteCfg { pen: 0.03, ..WasteCfg::default() };
     let mut marked = 0;
     let mut kept_alive = 0;
     walk(SEEDS[0], |pos, choice| {
@@ -230,7 +230,7 @@ fn the_penalty_keeps_the_sum_and_marks_a_dead_activation() {
 
 #[test]
 fn the_menu_drops_the_tactical_action_only_when_every_activation_is_dead() {
-    let cfg = WasteCfg { prune: true, pen: 0.0 };
+    let cfg = WasteCfg { prune: true, ..WasteCfg::default() };
     let (mut pruned, mut kept) = (0, 0);
     for seed in SEEDS {
         walk(seed, |pos, choice| {
