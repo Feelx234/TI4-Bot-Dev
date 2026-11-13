@@ -16,6 +16,9 @@ def log(*a):
 def free_gb(): return shutil.disk_usage("/root").free / 1e9
 def past_deadline():
     h, m = int(DEADLINE[:2]), int(DEADLINE[2:]); n = datetime.datetime.utcnow(); return (n.hour, n.minute) >= (h, m) and n.hour < 12
+def max_w(default=5):
+    try: return min(default, int(open(f"{L}/GEN_WORKERS").read()))  # cap set by hand while a from-scratch arm trains
+    except Exception: return default
 def qdir(q): return f"{D}/gen" if q == 0 else f"{D}/gen-q{q}"
 gen = None; gen_workers = 0
 def stop_gen():
@@ -108,7 +111,7 @@ while True:
     if past_deadline(): log("deadline"); stop_gen(); break
     if free_gb() < 28:
         log("DISK LOW", free_gb()); stop_gen(); open(f"{L}/DISK_LOW", "w").write(str(free_gb())); time.sleep(300); continue
-    start_gen(5)
+    start_gen(max_w())
     n = recorded() - st["consumed"]
     if not base_eval_done and st["ck"] == 0 and not os.path.exists(f"{L}/eval-te.done"):
         start_gen(2); r = evaluate("te", st["nets"][0]["path"], st["nets"][0]["path"]); log("baseline eval te-s3", r); base_eval_done = True
@@ -127,7 +130,7 @@ while True:
         if os.path.exists(new): break
         log("TRAIN FAILED", k, "attempt", attempt); open(f"{L}/ALERT", "a").write(f"train ck{k} attempt {attempt} failed {datetime.datetime.utcnow()}\n")
     if not os.path.exists(new):
-        log("TRAIN FAILED TWICE", k, "- ALERT file written; generation continues"); st["ck"] -= 1; save(); start_gen(5); continue
+        log("TRAIN FAILED TWICE", k, "- ALERT file written; generation continues"); st["ck"] -= 1; save(); start_gen(max_w()); continue
     ev = evaluate(f"ck{k}", new, prev)
     evr = evaluate_rot(k, new, prev)
     prev_name = st["nets"][-1]["name"]
