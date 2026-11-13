@@ -240,6 +240,26 @@ Bench, 480 paired games on the 16 cells (seeds 9,500,000+i, 30 per cell), time-l
 
 **4-player time leaf** (net seat 64/16 `lead=product` against three rule bots, Support off, 240 paired seeds 1,000,000+i with the place rotating, te cards; the heads M4 on the te-s3 trunk, the leaf `win + tw x (1 - E[T]/8)`): te-s3 win share 0.562 (SE 0.032, own win clock 6.57, game end 6.76); **tw 0.25: 0.650 (SE 0.031), paired +0.087 (SE 0.044)**, own win clock 6.73 (156 wins against 135), game end 6.81; tw 0.5: 0.446 (SE 0.032), paired -0.117 (SE 0.044). So a small time term raises the win share in the 4-player game and a large one costs it (speed against rule bots is not free: the seat rushes and gets beaten); the game's end clock barely moves (the rule bots set the pace). Second seed set (240 seeds 2,000,000+i, te-s3 win share 0.554, SE 0.032, own win clock 6.71, game end 6.85): tw 0.25: **0.608** (paired +0.054, SE 0.044, own win clock 6.63, game end 6.77); tw 0.15: 0.562 (paired +0.008, SE 0.045, game end 6.62, own win clock 6.52). Over the 480 seeds tw 0.25 gives a win share of 0.629 against 0.558 for te-s3 (+0.071, SE about 0.031, P(better) about 0.99); tw 0.15 does nothing measurable and tw 0.5 hurts (-0.117): a narrow useful band around 0.25 (positive point estimate, adopted as the 4-player time-leaf default for further tests, not shipped; BOT_VERSION unchanged). Not yet tested: a 4-player time head trained on more games or with the trunk tuned, and the time leaf against net opponents.
 
+### Sharpness of the 4-player time-leaf optimum, waste, other opponents, heads on all diversity games
+
+Win share of the net seat (te-s3 trunk, M4 heads, 64/16 `lead=product`, 3 rule bots, Support off, te cards), paired by seed against te-s3 without the time term; P(improve) is the normal-theory probability that the true paired difference is positive (`tools/mcts/solo/solo4_cmp.py`):
+
+| arm | seeds | base | new | paired diff (SE) | P(improve) |
+|---|---|---|---|---|---|
+| tw 0.15 | 240 (block 2M) | 0.554 | 0.562 | +0.008 (0.045) | 0.57 |
+| tw 0.20 | 480 (blocks 1M + 2M) | 0.558 | 0.592 | +0.033 (0.030) | 0.87 |
+| tw 0.25 | 480 (blocks 1M + 2M, the blocks it was chosen on) | 0.558 | 0.629 | +0.071 (0.031) | 0.99 |
+| tw 0.25 | 480 NEW block (seeds 3,000,000+) | 0.633 | 0.598 | -0.035 (0.031) | 0.12 |
+| tw 0.30 | 480 (blocks 1M + 2M) | 0.558 | 0.548 | -0.010 (0.033) | 0.38 |
+| tw 0.50 | 240 (block 1M) | 0.562 | 0.446 | -0.117 (0.044) | 0.00 |
+| tw 0.25 + waste=both,wpen=0.02 | 480 (1M + 2M) | 0.558 | 0.583 | +0.025 (0.032) | 0.78 |
+| tw 0.25 + waste vs tw 0.25 alone | 480 | 0.629 | 0.583 | -0.046 (0.029) | 0.06 |
+| tw 0.25, opponents net-d1 + scratch-v3 + rule | 240 (block 4M) | 0.338 | 0.275 | -0.062 (0.041) | 0.07 |
+
+Reading: the +0.071 of tw 0.25 was found on the blocks the weight was picked on and did NOT replicate on a fresh block (-0.035); over both 480-seed blocks the mean effect of tw 0.25 is +0.018 (SE about 0.022). Only tw 0.5 is clearly harmful. So the 4-player time leaf is, at best, a small effect with an unreliable sign; no weight is established. The waste penalty (merged branch `scratch-solo-waste` = core-mcts-solo-1 + core-mcts-waste-1) does not add to it, and against stronger opponents (two nets and a rule bot) the time leaf is not better either. The "game end clock" in all rows stays within 6.6-7.0: the 4-player pace is set by the opponents.
+
+Heads on ALL diversity games (11,553 relabelled games of gen to gen-q4, 1,317,061 records, 137k held; te redo / gen-a / gen-b are resharded multi-game shards that the relabeller does not take, gen-q5 with 462 games was not included), frozen te-s3 trunk (M4all): held main NLL 0.816, milestone NLL 1.393, no-crossing 0.0004; main hazard per slot 2 / 4 / 6 / 8 / 10 / 12 .032 / .051 / .069 / .090 / .108 / .176 predicted against .031 / .050 / .065 / .085 / .116 / .178 empirical; level 3 .106 / .134 / .205 / .259 / .283 vs .108 / .147 / .207 / .284 / .316; level 6 .050 / .066 / .086 / .105 / .159 vs .053 / .063 / .084 / .117 / .157; level 9 .024 / .037 / .050 / .070 / .090 vs .025 / .035 / .044 / .058 / .081 (`docs/mcts_data/solo/M4all_report.json`). With the ck5 trunk (C5, same data, 1,325,239 records, 137,660 held): main NLL 0.807, milestone NLL 1.3825, no-crossing 0.0002; main hazard .031 / .047 / .067 / .084 / .119 / .171 against .031 / .050 / .065 / .085 / .116 / .177; level 3 .105 / .138 / .200 / .249 / .344 vs .108 / .147 / .207 / .284 / .316; level 6 .053 / .061 / .084 / .101 / .167 vs .053 / .063 / .084 / .117 / .158; level 9 .025 / .034 / .056 / .065 / .099 vs .025 / .035 / .043 / .058 / .081 (`C5_report.json`).
+
 ## What the first cell says
 
 * One Sol game against three realistic dummies ends at t = 6.05 +- 0.07 (200 paired games; SD 1.0): status-phase win 63-66 %, action phase 30-34 % (mostly the first action of a round), 3-4 % agenda. 100 % of 509+ games finish by round 9 (no cap).

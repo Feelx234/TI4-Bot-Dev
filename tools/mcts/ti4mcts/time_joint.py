@@ -29,7 +29,7 @@ def tl_losses(z: torch.Tensor, tl: torch.Tensor, w: torch.Tensor):
     l_nll = nll(z, tl, "aware")
     slot, event = tl[:, 0].long(), tl[:, 1] > 0.5
     win_in = event & (slot < S)
-    off = z[:, S:2 * S].gather(1, slot.clamp(max=S - 1)[:, None])[:, 0]
+    off = z[:, S:2 * S].gather(1, slot.clamp(min=0, max=S - 1)[:, None])[:, 0]
     l_off = torch.where(win_in, F.huber_loss(off, tl[:, 2], reduction="none"), torch.zeros_like(off))
     ms = tl[:, 8:18]
     ok = ~torch.isnan(ms)
