@@ -12,7 +12,7 @@ use crate::position::{Node, Position, SearchError};
 /// two legal answers, and never a question an action card asks (the search plays on past action cards without branching).
 #[must_use]
 pub fn default_tree(pos: &Position, choice: &Choice) -> bool {
-    ti4_mcts_features::kind::tree_kind_of(choice).is_some() && !matches!(choice.ctx.origin, Origin::ActionCard(_)) && pos.legal().len() >= 2
+    !crate::dummy::is_dummy(choice.actor.0) && ti4_mcts_features::kind::tree_kind_of(choice).is_some() && !matches!(choice.ctx.origin, Origin::ActionCard(_)) && pos.legal().len() >= 2
 }
 
 /// Where [`advance_to_tree_decision`] stopped.

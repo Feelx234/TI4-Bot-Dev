@@ -102,6 +102,8 @@ fn main() {
         for wid in 0..workers {
             let (tables, next, sink, finished, record) = (&tables, &next, &sink, &finished, &record);
             let lead_log = args.iter().any(|a| a == "--lead-log");
+            let trace_play = args.iter().any(|a| a == "--trace-play");
+            let time_gamma: f32 = get("--time-gamma").and_then(|v| v.parse().ok()).unwrap_or(0.0);
             std::thread::Builder::new()
                 .stack_size(64 << 20)
                 .spawn_scoped(s, move || {
@@ -116,6 +118,7 @@ fn main() {
                         ti4_engine_search::agent::set_lead_log(lead_log);
                         ti4_mcts::diversity::set_table_xp(t.xp.clone());
                         let _ = ti4_mcts::diversity::take_log();
+                        ti4_engine_search::dummy::set_trace(trace_play);
                         match play_table_recording(t.seed, &t.specs, limits, record.as_ref().map(|_| 0), None) {
                             Err(e) => {
                                 m.insert("error".into(), json!(e));
@@ -148,6 +151,23 @@ fn main() {
                                 if let Some(mon) = &g.monitor {
                                     m.insert("monitor".into(), ti4_mcts::goals::monitor_json(mon));
                                 }
+                                {
+                                    // The solo line: the exact moment of the win (fractional-round clock), per-round points, the dummies' counters.
+                                    let c = &g.clock;
+                                    let vp_end: Vec<Value> = (0..16).take_while(|r| *r < g.outcome.round.min(16) as usize).map(|r| json!(c.vp_end[r])).collect();
+                                    m.insert("win".into(), c.win.map_or(Value::Null, |w| json!({"seat": w.seat, "round": w.round, "phase": ti4_engine_search::dummy::PHASE_NAMES[usize::from(w.phase)], "acts_round": w.acts_round, "acts_total": w.acts_total, "t": w.t})));
+                                    m.insert("vp_end".into(), json!(vp_end));
+                                    m.insert("speaker".into(), json!(c.speaker0));
+                                    m.insert("vp_t".into(), json!(c.vp_t.iter().zip(&c.vp_seen).map(|(t, n)| t[..usize::try_from(*n).unwrap_or(0)].to_vec()).collect::<Vec<_>>()));
+                                    m.insert("homes".into(), json!(g.homes));
+                                    m.insert("acts_total".into(), json!(&c.total[..t.specs.len().min(8)]));
+                                    if !g.dummy_counters.is_empty() {
+                                        m.insert("dummy".into(), json!(g.dummy_counters));
+                                    }
+                                    if !g.trace.is_empty() {
+                                        m.insert("trace".into(), json!(g.trace));
+                                    }
+                                }
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
                                 m.insert("error".into(), json!(g.error));
@@ -155,8 +175,13 @@ fn main() {
                                     let zv = [z[0], z[1], z[2], z[3]];
                                     let mut w = ShardWriter::new();
                                     let mut recs = 0usize;
-                                    for (_, mut rec) in std::mem::take(&mut g.recorders) {
-                                        recs += rec.finish(&zv, &vp, lambda, &mut w).0;
+                                    for (seat, mut rec) in std::mem::take(&mut g.recorders) {
+                                        if time_gamma > 0.0 {
+                                            let tw = g.clock.win.filter(|x| x.seat == seat && g.outcome.finished).map(|x| x.t);
+                                            recs += rec.finish_time(time_gamma, tw, f32::from(limits.max_rounds as u16), seat, &vp, &mut w);
+                                        } else {
+                                            recs += rec.finish(&zv, &vp, lambda, &mut w).0;
+                                        }
                                     }
                                     let d = dir.join(format!("s{:08}-w{wid:02}", t.seed));
                                     match w.write(&d) {

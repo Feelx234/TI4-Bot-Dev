@@ -31,6 +31,8 @@ pub struct Sample {
     /// The root's value (absolute seats, normalised to sum 1).
     pub root_value: Value,
     pub full: bool,
+    /// The fractional-round clock of the seat at the search (`Position::clock_t`).
+    pub t: f32,
     /// The training record of a full search (features, policy target, meta; outcome columns filled at the end).
     pub record: Option<Record>,
 }
@@ -66,7 +68,7 @@ impl Recorder {
     pub fn note(&mut self, pos: &Position, choice: &Choice, r: &SearchResult) {
         let sum: f32 = r.root_value.iter().sum();
         let root_value = if sum > 0.0 { r.root_value.map(|v| v / sum) } else { [0.25; SEATS] };
-        let mut sample = Sample { decisions: pos.decisions(), round: pos.round(), root_value, full: r.full, record: None };
+        let mut sample = Sample { decisions: pos.decisions(), round: pos.round(), root_value, full: r.full, t: pos.clock_t(usize::from(choice.actor.0)), record: None };
         if (r.full || self.record_fast)
             && let Some(seen) = pos.seen()
         {
@@ -134,6 +136,32 @@ impl Recorder {
             }
         }
         (n, if n > 0 { gap / n as f64 } else { 0.0 })
+    }
+}
+
+impl Recorder {
+    /// The game of a SOLO seat ended (`docs/MCTS_SOLO.md`): the value target of every record is the discounted victory `gamma^(t_win - t)` for the
+    /// seat (the fractional-round clock; `t_win` `None`: the seat did not win, censored at the cap: `gamma^(cap + 2 - t)`), the other seats share the
+    /// rest. Maximising it minimises the expected time to victory (a risk-seeking discount: exp utility of the remaining time). Outcome only
+    /// (no bootstrap). Returns the records written.
+    pub fn finish_time(&mut self, gamma: f32, t_win: Option<f32>, cap: f32, seat: u8, vp: &[f32], w: &mut ShardWriter) -> usize {
+        if w.names.is_none() {
+            w.names.clone_from(&self.names);
+        }
+        let mut n = 0;
+        let mut zo = [0.0; SEATS];
+        zo[usize::from(seat).min(SEATS - 1)] = f32::from(t_win.is_some());
+        for s in self.samples.drain(..) {
+            if let Some(r) = s.record {
+                let rem = t_win.map_or(cap + 2.0 - s.t, |tw| tw - s.t).max(0.0);
+                let za = gamma.powf(rem);
+                let mut g = [(1.0 - za) / (SEATS as f32 - 1.0); SEATS];
+                g[usize::from(seat).min(SEATS - 1)] = za;
+                w.push_finished(r, &g, vp, Some(&zo));
+                n += 1;
+            }
+        }
+        n
     }
 }
 

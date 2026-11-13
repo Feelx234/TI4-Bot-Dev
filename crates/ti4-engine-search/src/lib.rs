@@ -34,6 +34,7 @@ pub mod agent;
 pub mod chance;
 pub mod determinize;
 pub mod driver;
+pub mod dummy;
 mod position;
 mod table;
 #[cfg(test)]

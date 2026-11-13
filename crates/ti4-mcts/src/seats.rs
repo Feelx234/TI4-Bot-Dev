@@ -215,6 +215,60 @@ pub enum SeatSpec {
     Mcts(Box<MctsSpec>),
     /// `goal(HEAD,gp=..):INNER`: the goal wrapper (`crate::goals`) around any other seat spec.
     Goal(Box<crate::goals::GoalSeat>),
+    /// `dummy(KEY=VALUE,..)`: the solo line's passive seat (`docs/MCTS_SOLO.md`, `ti4_engine_search::dummy`).
+    Dummy(Box<DummySpec>),
+}
+
+/// A dummy seat's settings: `dummy` or `dummy(src=net|rule,tables=PATH,timing=table|flat|asap,tokmin=N,tok=+N,follow=0|1)`.
+#[derive(Debug, Clone)]
+pub struct DummySpec {
+    /// The tables' JSON text (`tables=PATH`, else the committed `tools/mcts/solo/tables_<src>.json`).
+    pub json: Arc<String>,
+    pub timing: ti4_engine_search::dummy::Timing,
+    pub tok_add: i32,
+    pub tok_min: i32,
+    pub follow: bool,
+    pub dseed: Option<u64>,
+}
+
+impl DummySpec {
+    /// # Errors
+    /// An unknown key, a bad value or unreadable tables.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let inner = text.strip_prefix("dummy").unwrap_or(text);
+        let inner = inner.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or("");
+        let (mut src, mut path, mut spec) = ("net".to_owned(), None, Self { json: Arc::new(String::new()), timing: ti4_engine_search::dummy::Timing::Table, tok_add: 0, tok_min: 10, follow: false, dseed: None });
+        for part in inner.split(',').filter(|p| !p.is_empty()) {
+            let (k, v) = part.split_once('=').ok_or_else(|| format!("seat {text}: {part} is not KEY=VALUE"))?;
+            let bad = |e: &dyn std::fmt::Display| format!("seat {text}: {k}={v}: {e}");
+            match k {
+                "src" => src = v.to_owned(),
+                "tables" => path = Some(v.to_owned()),
+                "timing" => {
+                    spec.timing = match v {
+                        "table" => ti4_engine_search::dummy::Timing::Table,
+                        "flat" => ti4_engine_search::dummy::Timing::Flat,
+                        "asap" => ti4_engine_search::dummy::Timing::Asap,
+                        _ => return Err(bad(&"want table, flat or asap")),
+                    }
+                }
+                "tok" => spec.tok_add = v.trim_start_matches('+').parse().map_err(|e| bad(&e))?,
+                "tokmin" => spec.tok_min = v.parse().map_err(|e| bad(&e))?,
+                "follow" => spec.follow = v == "1",
+                "dseed" => spec.dseed = Some(v.parse().map_err(|e| bad(&e))?),
+                _ => return Err(format!("seat {text}: unknown key {k}")),
+            }
+        }
+        spec.json = Arc::new(match path {
+            Some(p) => std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?,
+            None => match src.as_str() {
+                "net" => include_str!("../../../tools/mcts/solo/tables_net.json").to_owned(),
+                "rule" => include_str!("../../../tools/mcts/solo/tables_rule.json").to_owned(),
+                _ => return Err(format!("seat {text}: src={src}: want net or rule")),
+            },
+        });
+        Ok(spec)
+    }
 }
 
 impl SeatSpec {
@@ -225,6 +279,9 @@ impl SeatSpec {
     pub fn parse(text: &str, nets: &mut NetCache) -> Result<Self, String> {
         if text == "rule" {
             return Ok(Self::Rule);
+        }
+        if text == "dummy" || text.starts_with("dummy(") {
+            return DummySpec::parse(text).map(|d| Self::Dummy(Box::new(d)));
         }
         if text.starts_with("goal(") {
             return crate::goals::GoalSeat::parse(text, |inner| Self::parse(inner, nets)).map(|g| Self::Goal(Box::new(g)));
@@ -375,7 +432,7 @@ impl SeatSpec {
         match self {
             Self::Mcts(_) => true,
             Self::Goal(g) => g.inner.is_mcts(),
-            Self::Rule => false,
+            Self::Rule | Self::Dummy(_) => false,
         }
     }
 
@@ -421,6 +478,12 @@ pub struct TableGame {
     pub recorders: Vec<(u8, Recorder)>,
     /// `--goal-monitor`: the head's per-seat numbers at the first decision of each round, and at the end.
     pub monitor: Option<crate::goals::MonitorLog>,
+    /// The solo line (`ti4_engine_search::dummy`): the position's clock at the end, the dummies' counters, the trace of real-play events.
+    pub clock: ti4_engine_search::dummy::Clock,
+    pub dummy_counters: BTreeMap<String, u64>,
+    pub trace: Vec<serde_json::Value>,
+    /// The home system of every seat (the map position).
+    pub homes: Vec<String>,
 }
 
 /// Play the MCTS game of `seed` with `specs[seat]` at each seat. `record`: give each MCTS seat a [`Recorder`] (game `seed`, net
@@ -441,11 +504,13 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
     if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) != 0 {
         install_tuning();
     }
+    install_dummies(specs)?;
     let mut pos = start(&mcts_spec(seed))?;
     if specs.len() != pos.table().seats.len() {
         return Err(format!("{} specs for {} seats", specs.len(), pos.table().seats.len()));
     }
     let factions = pos.table().factions.clone();
+    let homes: Vec<String> = pos.table().base.players.iter().map(|p| p.home_system.as_ref().map_or(String::new(), ToString::to_string)).collect();
     let mut handles: Vec<(u8, Rc<RefCell<MctsAgent>>)> = Vec::new();
     let mut agents: Vec<Box<dyn SeatAgent>> = Vec::new();
     let mut goal_handles: Vec<(u8, crate::goals::SharedReport)> = Vec::new();
@@ -491,7 +556,21 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
             recorders.push((seat, rec));
         }
     }
-    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders, monitor })
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders, monitor, clock: *pos.clock(), dummy_counters: ti4_engine_search::dummy::take_counters(), trace: ti4_engine_search::dummy::take_trace(), homes })
+}
+
+/// Install the dummy configuration of a table on this thread (none when no seat is a dummy).
+fn install_dummies(specs: &[SeatSpec]) -> Result<(), String> {
+    let mut mask = 0u8;
+    let mut first: Option<&DummySpec> = None;
+    for (s, sp) in specs.iter().enumerate() {
+        if let SeatSpec::Dummy(d) = sp {
+            mask |= 1 << s;
+            first.get_or_insert(d);
+        }
+    }
+    ti4_engine_search::dummy::set_cfg(first.map(|d| ti4_engine_search::dummy::DummyCfg { mask, tables: Rc::new(ti4_engine_search::dummy::Tables::from_json(&d.json).unwrap_or_default()), timing: d.timing, tok_add: d.tok_add, tok_min: d.tok_min, follow: d.follow, dseed: d.dseed }));
+    Ok(())
 }
 
 /// What building the agents of a table shares.
@@ -508,7 +587,7 @@ struct BuildCx<'a> {
 fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>, cx: &mut BuildCx<'_>) -> Box<dyn SeatAgent> {
     let seed = cx.seed;
     match spec {
-        SeatSpec::Rule => Box::new(RuleBotAgent::seeing()),
+        SeatSpec::Rule | SeatSpec::Dummy(_) => Box::new(RuleBotAgent::seeing()),
         SeatSpec::Goal(g) => {
             let inner = build_seat(&g.inner, seat, if g.spec.gw > 0.0 { Some(&g.spec) } else { bonus }, cx);
             let (agent, handle) = crate::goals::wrap(&g.spec, seed, seat, inner);
@@ -580,7 +659,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
     for (s, spec) in specs.iter().enumerate() {
         let seat = u8::try_from(s).unwrap_or(u8::MAX);
         match spec.base() {
-            SeatSpec::Rule | SeatSpec::Goal(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
+            SeatSpec::Rule | SeatSpec::Goal(_) | SeatSpec::Dummy(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
             SeatSpec::Mcts(m) => {
                 let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
                 let mut agent = MctsAgent::new(cfg, m.eval.build());
@@ -615,7 +694,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
             recorders.push((seat, rec));
         }
     }
-    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders, monitor: None })
+    Ok(TableGame { seed, factions, outcome: ended.outcome, steps: ended.steps, decisions: ended.decisions, error: ended.error, support_vp, secs, seats, recorders, monitor: None, clock: *pos.clock(), dummy_counters: BTreeMap::new(), trace: Vec::new(), homes: Vec::new() })
 }
 
 /// Fresh agents for every seat of a table (the continuation of a forked position): the search seeds mix `salt`. `wrap` may wrap the
@@ -626,7 +705,7 @@ pub fn build_agents(seed: u64, specs: &[SeatSpec], salt: u64, mut wrap: impl FnM
     for (s, spec) in specs.iter().enumerate() {
         let seat = u8::try_from(s).unwrap_or(u8::MAX);
         match spec.base() {
-            SeatSpec::Rule | SeatSpec::Goal(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
+            SeatSpec::Rule | SeatSpec::Goal(_) | SeatSpec::Dummy(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
             SeatSpec::Mcts(m) => {
                 any = true;
                 let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56) ^ salt.wrapping_mul(0xc2b2_ae3d_27d4_eb4f), ..m.cfg.clone() };
