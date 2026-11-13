@@ -23,7 +23,13 @@ Source: the 960-seed bench, seeds 1,000,000-1,000,959, place (i/24)%4, te cards,
   followed to the end of the action phase (spent = exhausted again).
 * component actions: the only token-costing one in scope is Sol's Orbital Drop (always places 2 infantry: never dead).
 
-Per seat-game (net = 960 seat-games, rule = 2,880):
+Meter versions: the table below is the first meter (row `base`). The final meter (row `base2`, the same 960 games replayed by the
+final binary: all 960 games identical, so replay is exact) counts more systems as live (an anomaly with a ship within three steps,
+the action cards, see section 2) and ends an activation at Thunder's Edge Warfare's redistribution: dead activations net 3.32 (rule
+1.12), of them provably dead 1.70 (rule 0.41), "every system dead" 0.006, random pick of a provably dead system 12.6 % vs the net's
+6.2 % (rule 0.1 %). The bench rows of section 3 use the final meter.
+
+Per seat-game (net = 960 seat-games, rule = 2,880), first meter:
 
 | | net (te-s3 64/16) | rule bot v7 |
 |---|---|---|
@@ -162,32 +168,36 @@ bot's capacity removal), dropped from its pairs.
 
 | row | win % (95 %) | VP | d win vs base (SE) | P(improve) | d VP (SE) | P(improve) | s/game | dead activations /game | provably dead /game | dead token follows /game |
 |---|---|---|---|---|---|---|---|---|---|---|
-| base (flags off) | 58.5 (+-3.1) | 8.58 | | | | | 9.4 | 3.29 | 2.32 | 0.05 (+0.14 Imperial swaps) |
+| base (flags off; base2 = the same games, final meter) | 58.5 (+-3.1) | 8.58 | | | | | 9.4 / 6.4 | 3.32 | 1.70 | 0.05 (+0.14 Imperial swaps) |
 | prune | 58.8 (+-3.1) | 8.71 | +0.3 (1.9) | 57 % | +0.13 (0.07) | 97 % | 6.5 | 2.98 | 0.36 | 0.06 (+0.14) |
 | pen 0.02 | 60.6 (+-3.1) | 8.76 | +2.1 (2.0) | 85 % | +0.18 (0.08) | 99 % | 7.9 | 1.15 | 1.15 | 0.01 (+0.03) |
+| pen 0.05 | 62.6 (+-3.1) | 8.76 | +4.1 (2.0) | 98 % | +0.18 (0.09) | 98 % | 6.4 | 0.55 | 0.79 | 0.02 (+0.03) |
 | **both (prune + pen 0.02)** | **62.2 (+-3.1)** | **8.81** | **+3.6 (2.1)** | **96 %** | **+0.23 (0.08)** | **100 %** | 6.7 | **0.99** | 0.21 | 0.01 (+0.04) |
 
-both vs pen: +1.6 win (SE 1.9, P 79 %), +0.05 VP; both vs prune: +3.3 win (SE 2.0, P 95 %), +0.10 VP.
+both vs pen: +1.6 win (SE 1.9, P 79 %), +0.05 VP; both vs prune: +3.3 win (SE 2.0, P 95 %), +0.10 VP; pen 0.05 vs pen 0.02:
++2.0 win (SE 2.0, P 84 %), +0.00 VP (the stronger penalty halves the dead activations again, 1.15 -> 0.55, and takes about 1 tactical
+action a game less). `both` with `wpen=0.05` was not run (box time): the next row to try.
 
 What each part does (meter, net seat, per game):
 
-* **prune** removes the provable waste (provably dead activations 2.32 -> 0.36; the rest are the passed-through questions where
-  nothing was live) but the net substitutes another empty activation: "a unit could move in, nothing moved" rises 1.49 -> 2.52, so
-  dead activations only fall 3.29 -> 2.98. The searches are smaller (about 1.7 own `Activate` candidates fewer per question, 4.5
+* **prune** removes the provable waste (provably dead activations 1.70 -> 0.36; the rest are the passed-through questions where
+  nothing was live) but the net substitutes another empty activation: "a unit could move in, nothing moved" rises 1.95 -> 2.52, so
+  dead activations only fall 3.32 -> 2.98. The searches are smaller (about 1.7 own `Activate` candidates fewer per question, 4.5
   questions a game left with one candidate) and the games faster.
 * **pen** is what changes behaviour: the search sees, through the rule bot's continuation, that the action did nothing and the
-  node loses 0.02; dead activations 3.29 -> 1.15, "moved nothing" 1.49 -> 0.47, the net takes about 0.3 fewer tactical actions a
+  node loses 0.02; dead activations 3.32 -> 1.15, "moved nothing" 1.95 -> 0.47, the net takes about 0.3 fewer tactical actions a
   game. It also cuts the paid follows that yielded nothing (0.05 -> 0.01) and the Imperial swaps (0.14 -> 0.03).
-* **both** combines them: dead activations 0.99 per game (from 3.29: -70 %, the rule bot's level is 0.98), 0.21 provably dead.
+* **both** combines them: dead activations 0.99 per game (from 3.32: -70 %, below the rule bot's 1.12), 0.21 provably dead.
   The remaining net waste is mostly Diplomacy's unspent readied planets (0.65 per game, not addressed) and activations with movers
   that did not move (0.72).
 * The menu prune almost never fires (0.1 per game): with the extra live reasons (an anomaly with a ship within three steps) a
-  completely dead map is rare, and the penalty removes the stalls anyway ("every system dead" 0.74 -> 0.00).
+  completely dead map is rare, and the penalty removes the stalls anyway.
 * Speed: the rows ran on a box at load 13-18 (other lanes), so seconds per game compare only roughly; the detectors cost no
-  measurable time (prune and both are faster than base: fewer candidates).
+  measurable time (base2, flags off, ran at 6.4 s/game in the same queue as prune 6.5, pen 7.9, both 6.7).
 
 Game length is unchanged (7.0 rounds in every row).
 
-**Recommendation: adopt `waste=both,wpen=0.02` for the net seat** (+3.6 points of win share, +0.23 VP, P(improve) 96 % / 100 %,
-cheap, own seat only). Feature data: the flags change the searched policy targets (fewer dead activations in the improved policy),
+**Recommendation: adopt `waste=both` for the net seat** (`wpen=0.02`: +3.6 points of win share, +0.23 VP, P(improve) 96 % / 100 %;
+`pen` at 0.05 is as good, +4.1 / +0.18, so the penalty can go to 0.03-0.05; run `waste=both,wpen=0.05` to choose; cheap, own seat
+only). Solo bench (docs/MCTS_SOLO.md, `dummy(...)` seats): not run, the solo line is not merged into this branch. Feature data: the flags change the searched policy targets (fewer dead activations in the improved policy),
 which is what the user wants the net to learn; turn them on in the generator when adopting.
