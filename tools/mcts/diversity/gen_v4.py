@@ -23,7 +23,7 @@ load = lambda: float(open("/proc/loadavg").read().split()[0])
 while True:
     while load() > 22: time.sleep(60)
     p = subprocess.Popen(["nice", "-n", "3", f"{D}/bin/mcts_tables", "--tables", f"{V}/tables.jsonl", "--out", f"{V}/results.jsonl", "--workers", W, "--bot-version", "7", "--no-support-trade",
-                          "--record", f"{V}/shards"], env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="5"), stderr=open(f"{V}/gen.log", "a"))
+                          "--record", f"{V}/shards"] + (["--answer-log", f"{V}/answers.jsonl"] if os.environ.get("ANSWER_LOG") == "1" else []), env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="5"), stderr=open(f"{V}/gen.log", "a"))
     while p.poll() is None:
         time.sleep(30)
         if load() > 26: p.terminate(); p.wait(60); break
