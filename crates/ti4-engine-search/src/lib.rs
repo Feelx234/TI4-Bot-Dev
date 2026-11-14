@@ -30,6 +30,7 @@
 //! `tools/engine_core/check_layers.py search` checks its rules (no stream read, no draw, no legacy crate).
 
 pub mod advance;
+pub mod answerlog;
 pub mod agent;
 pub mod chance;
 pub mod determinize;

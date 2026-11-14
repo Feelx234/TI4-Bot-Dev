@@ -31,6 +31,10 @@ name = "forkeval"
 path = "src/bin/forkeval.rs"
 
 [[bin]]
+name = "replay_extract"
+path = "src/bin/replay_extract.rs"
+
+[[bin]]
 name = "playlog"
 path = "src/bin/playlog.rs"
 
@@ -57,6 +61,7 @@ ti4-rule-bot-typed.workspace = true
 ti4-model.workspace = true
 ti4-chance = { workspace = true, features = ["search"] }
 serde_json.workspace = true
+flate2.workspace = true
 # The bench's counting allocator (live heap per tree node).
 ti4-perf-alloc = { path = "../ti4-perf-alloc", optional = true }
 # The self-play generator's allocator (as the lab's binaries).

@@ -180,7 +180,34 @@ pub struct Array {
 /// # Errors
 /// I/O, or a header this reader does not understand.
 pub fn read(path: &Path) -> std::io::Result<Array> {
-    let raw = std::fs::read(path)?;
+    parse(std::fs::read(path)?, path)
+}
+
+/// The decompressed bytes of a `.npy.gz` (or the plain bytes of a `.npy`).
+///
+/// # Errors
+/// I/O or a bad gzip stream.
+pub fn raw_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let bytes = std::fs::read(path)?;
+    if path.extension().is_some_and(|e| e == "gz") {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut out)?;
+        Ok(out)
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// [`read`] of a `.npy` or `.npy.gz` file.
+///
+/// # Errors
+/// As [`read`].
+pub fn read_any(path: &Path) -> std::io::Result<Array> {
+    parse(raw_bytes(path)?, path)
+}
+
+fn parse(raw: Vec<u8>, path: &Path) -> std::io::Result<Array> {
     let bad = |what: &str| std::io::Error::other(format!("{}: {what}", path.display()));
     if raw.len() < 10 || &raw[..6] != b"\x93NUMPY" {
         return Err(bad("not an .npy file"));
