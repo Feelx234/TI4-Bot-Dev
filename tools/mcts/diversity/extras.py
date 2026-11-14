@@ -18,8 +18,8 @@ def tables_b960(name, net, sims):
         p = (i // 24) % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims={sims},m=8,gumbel=0,lead=product"
         rows.append({"id": f"{pre}{name}-{i}", "seed": 1000000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows); return tb
-CK5 = f"{D}/nets/ck5/weights.t4w"
-JOBS = [("b960-ck5", (CK5, "64/16")), ("var-te", None), ("b256-ck4", (CK4, "256/64")), ("b256-te", (TE, "256/64"))]  # b960-ck5: the loop's own file names (the loop would only bench even checkpoints)
+CK5 = f"{D}/nets/ck5/weights.t4w"; CK7 = f"{D}/nets/ck7/weights.t4w"
+JOBS = [("b960-ck7", (CK7, "64/16")), ("b960-ck5", (CK5, "64/16")), ("var-te", None), ("b256-ck4", (CK4, "256/64")), ("b256-te", (TE, "256/64"))]  # b960-ck5: the loop's own file names (the loop would only bench even checkpoints)
 def run_job(name, spec):
     pre = "" if name.startswith("b960-") else "x-"
     res = f"{L}/{pre}{name}.jsonl"
