@@ -298,6 +298,28 @@ Reading: no threshold has an established effect (largest +0.033, SE 0.04); only 
 
 So with the fallback actually running at nearly every decision, the paired point estimates are NEGATIVE (-0.02 to -0.03, SE 0.04), the opponent-aware readings do not help either, and levels 8 and below decide in 1-2 % of the cases each: the hypothesis that states indistinguishable by 10-VP speed separate by 9-, 8-, ... VP speed is not borne out at these budgets, no variant has a positive estimate worth a merge. Not run yet (queued, results will appear as `/root/deploytmp/solo/solo/{fB1b,fB05b,big0,bigA,bigB}.out.jsonl`, read with `tools/mcts/solo/solo4_sweep.py`): the second block (seeds 2,000,000+) for z 1.0 / 0.5 and the 256/64 budget (baseline, z 1.0, z 0.5; 240 seeds); the tw-by-round benches (solo and 4-player). Unfrozen-trunk arm (U5, ck5 trunk + C5 heads fine-tuned for 2 epochs on 10,361 relabelled games with policy CE + win/VP anchored to ck5 (weight 2) + hazards + milestone hazards + no-crossing; 93,696 held decisions): held main NLL 0.795 against 0.804 frozen, milestone NLL 1.357 against 1.382, win-head KL to ck5 0.0011, policy CE vs the search 1.1071 against 1.1091, top-1 0.5418 against 0.5430, value CE vs outcome 1.0613 against 1.0624: the trunk did not drift and the hazards gain a little (-0.009 main, -0.025 milestone NLL). Its benches (U5 at tw 0 as the strength check, and at tw 0.25, 240 seeds each on block 1M, baseline ck5 c0a) are queued after the fallback runs (`/root/deploytmp/solo/solo/u0a`, `u25a`, `u0b`, `u25b`) and were not measured when this was written.
 
+**Status and measured rows of the queued runs** (checked 2026-11-14 05:17 UTC: nothing of this line is running any more; all queues finished; results in `docs/mcts_data/solo/` and `/root/deploytmp/solo/solo/`; paired by seed against ck5 without the time term, `solo4_sweep.py`; 3 rule bots, Support off, ck5 trunk, `time=neg,tw=0.0` for the fallback rows):
+
+| run | seeds | win | paired diff (SE) | P(improve) | s/game |
+|---|---|---|---|---|---|
+| fbopp=both, any leaf, z 1.0 (rvE) | 240 block 1M, base 0.650 | 0.588 | -0.062 (0.042) | 0.07 | 6.5 |
+| own-seat fallback z 1.0 (fB1b) | 240 block 2M, base 0.700 | 0.621 | -0.079 (0.038) | 0.02 | 6.8 |
+| own-seat fallback z 0.5 (fB05b) | 240 block 2M | 0.642 | -0.058 (0.039) | 0.07 | 6.0 |
+| own-seat z 1.0, blocks 1M + 2M pooled | 480, base 0.675 | 0.652 | -0.023 (0.027) | 0.20 | 7.1 |
+| own-seat z 0.5, blocks 1M + 2M pooled | 480 | 0.656 | -0.019 (0.026) | 0.24 | 8.0 |
+| 256/64, no fallback (big0) | 240 block 1M | 0.733 | | | 22.1 |
+| 256/64, z 1.0 (bigA) | 240 | 0.754 | +0.021 (0.038) | 0.71 | 22.1 |
+| 256/64, z 0.5 (bigB) | 240 | 0.775 | +0.042 (0.036) | 0.88 | 22.4 |
+| U5 (unfrozen trunk), tw 0, block 1M (u0a) | 240 | 0.633 | -0.017 (0.041) | 0.34 | 6.0 |
+| U5, tw 0.25, block 1M (u25a) | 239 | 0.649 | -0.004 (0.043) | 0.46 | 6.2 |
+| U5, tw 0, block 2M (u0b) | 240 | 0.629 | -0.071 (0.041) | 0.04 | 5.9 |
+| U5, tw 0.25, block 2M (u25b) | 240 | 0.625 | -0.075 (0.041) | 0.03 | 6.2 |
+| U5 tw 0, 480 pooled | 480 | 0.631 | -0.044 (0.029) | 0.07 | 5.9 |
+| U5 tw 0.25, 480 pooled | 479 | 0.637 | -0.040 (0.029) | 0.09 | 6.2 |
+| ck5 + C5 heads, constant tw 0.25 (partial c25a) | 227, block 1M | 0.590 | -0.048 (0.044) | 0.13 | 8.1 |
+
+Reading: on the second block the own-seat fallback is negative (-0.06 to -0.08), pooled over 480 seeds it is -0.02 (SE 0.027): no setting has a positive estimate at 64/16. At 256/64 the point estimates are positive (+0.021 at z 1.0, +0.042 at z 0.5, SE 0.036-0.038, 240 seeds, ck5 baseline 0.733, about 22 s/game for all three) with the fallback running at about 60 % of the decisions (value 41-50 %, -E[T_10] 6-7 %, 38-39 % too few samples): a hint, not an established effect (P 0.71 / 0.88; not repeated on a second block). The unfrozen-trunk net U5 is not stronger: with the time term off it scores -0.044 (SE 0.029) against ck5 over 480 seeds (the policy fine-tune on solo-style search targets moves it off ck5 slightly), and the time term adds nothing on top (-0.040). The constant-weight ck5 time leaf was stopped at 227 of 240 games: -0.048 (SE 0.044). NOT RUN (the queue that held them was stopped when the fallback was prioritised, no outputs exist): the tw-by-round benches (`twr`: (2,4,0.5), (3,5,0.5), (3,5,0.25), (4,6,0.75)) on the solo cell and on the 4-player blocks, the solo-cell fallback checks (sB1-3), ck5 tw 0.20 / 0.30 sweeps beyond the partial 0.25.
+
 **Retrain script for a new checkpoint** (the loop's teacher changes with each checkpoint): `tools/mcts/solo/retrain_time_heads.sh CKPT_WEIGHTS OUT_DIR [GEN_DIR ...]` (frozen trunk, relabelled diversity games, about 40 min on 3 threads; writes `OUT_DIR/weights.t4w` and `report.json`; features cached in `OUT_DIR/cache.pt`). Seat string with it: `mcts:net=OUT_DIR/weights.t4w,sims=64/16,m=8,gumbel=0,lead=product,time=neg,tw=0.0,fb=10,fbz=1.0`. Cost: about +0-30 % wall time per game (the heads add a small forward cost; the fallback needs no extra simulations).
 
 ## What the first cell says
