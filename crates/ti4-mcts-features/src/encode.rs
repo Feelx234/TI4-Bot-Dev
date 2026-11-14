@@ -18,6 +18,7 @@ use ti4_engine_core::Seat;
 use crate::filter;
 use crate::kind::{self, TreeKind};
 use crate::v3::{self, Acc, V3Frame};
+use crate::v4::{self, V4Frame};
 
 /// Bump on any change of the layout or the meaning of a column. 2: the Xxcha tree kinds (Peace Accords, Ggrocuto Rinn's planet and
 /// infantry questions; the secondaries, the research and Construction's placement) in the global block and the planet / agent / secondary
@@ -26,6 +27,9 @@ use crate::v3::{self, Acc, V3Frame};
 /// resource block, leader state; the objective deficit; tempo); the option columns are those of version 2. A version-3 record starts with
 /// the version-2 columns of the same state, unchanged.
 pub const FEATURE_VERSION: u32 = 3;
+/// Version 4: v3 plus the real movement reach of all four seats (docs/MCTS_REACH_FEATURES.md), appended to the system, seat and global
+/// columns. Opt-in (`reach=1` seat key, env `TI4_REACH=1`, `MCTS_RECORD_FEATURES=4`, or a net whose header says 4); [`FEATURE_VERSION`] stays 3.
+pub const FEATURE_VERSION_4: u32 = 4;
 /// The first version (the columns of every net before the cheap feature block).
 pub const FEATURE_VERSION_2: u32 = 2;
 /// System slots (the map's placed systems in hex order; Learn to Play 4p has 37).
@@ -67,6 +71,17 @@ pub const FO: usize = FO_V2 + v3::XO;
 /// Global columns (the latest version).
 pub const FG: usize = FG_V2 + v3::XG;
 
+/// Columns per system / seat / objective / global token, version 4 (lite: seat summaries for the homes and Mecatol).
+pub const FS_V4: usize = FS;
+pub const FP_V4: usize = FP + v4::XP_LITE;
+pub const FO_V4: usize = FO;
+pub const FG_V4: usize = FG + v4::XG;
+/// The same for version 5 (the full variant: the reach of all four seats into every system).
+pub const FS_V5: usize = FS + v4::XS;
+pub const FP_V5: usize = FP + v4::XP;
+pub const FO_V5: usize = FO;
+pub const FG_V5: usize = FG + v4::XG;
+
 /// The widths of the five blocks of one feature version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
@@ -85,6 +100,8 @@ impl Layout {
         match version {
             2 => Some(Self { version, fs: FS_V2, fp: FP_V2, fo: FO_V2, fg: FG_V2, fa: FA }),
             3 => Some(Self { version, fs: FS, fp: FP, fo: FO, fg: FG, fa: FA }),
+            4 => Some(Self { version, fs: FS_V4, fp: FP_V4, fo: FO_V4, fg: FG_V4, fa: FA }),
+            5 => Some(Self { version, fs: FS_V5, fp: FP_V5, fo: FO_V5, fg: FG_V5, fa: FA }),
             _ => None,
         }
     }
@@ -209,6 +226,8 @@ pub struct Frame {
     slot_of: Vec<i16>,
     /// What the version-3 columns need beyond the version-2 frame (`None` for a version-2 encoding).
     pub v3: Option<V3Frame>,
+    /// The version-4 reach of all four seats (`None` below version 4).
+    pub v4: Option<V4Frame>,
     /// The home gate (`docs/MCTS_HOMEGATE.md`): the objective progress of a seat that cannot score (61.16) is zeroed.
     pub hgate: bool,
 }
@@ -236,6 +255,28 @@ pub fn take_gate_counters() -> [u64; 3] {
 pub fn home_gate() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     HGATE.with(std::cell::Cell::get) || *ENV.get_or_init(|| std::env::var_os("TI4_HGATE").is_some_and(|v| v == "1"))
+}
+
+thread_local! {
+    static REACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The reach features (version 4) for the next default-version encoder of this thread; the default is the env `TI4_REACH=1` (off when unset).
+pub fn set_reach(on: bool) {
+    REACH.with(|g| g.set(on));
+}
+
+/// Whether the reach features are asked for on this thread: [`set_reach`], else the env `TI4_REACH`.
+#[must_use]
+pub fn reach_on() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    REACH.with(std::cell::Cell::get) || *ENV.get_or_init(|| std::env::var_os("TI4_REACH").is_some_and(|v| v == "1"))
+}
+
+/// The feature version `encode`, `Encoder::default` and the recorders write when no version is named: [`FEATURE_VERSION`] (3), or 4 with the reach flag.
+#[must_use]
+pub fn default_version() -> u32 {
+    if reach_on() { FEATURE_VERSION_4 } else { FEATURE_VERSION }
 }
 
 /// What a [`Frame`] keeps of the map between the decisions of one table: valid while the map's systems and their adjacency
@@ -309,7 +350,7 @@ impl Frame {
     /// The reference frame of the latest version: everything computed from `seen`, the reach by `movable_into` per system.
     #[must_use]
     pub fn new(seen: &Seen<'_>, actor: Seat) -> Self {
-        Self::new_v(seen, actor, FEATURE_VERSION)
+        Self::new_v(seen, actor, default_version())
     }
 
     /// [`Frame::new`] for a feature version (2 or 3).
@@ -323,13 +364,16 @@ impl Frame {
         if version >= 3 {
             f.v3 = Some(V3Frame::new(seen, &f));
         }
+        if version >= 4 {
+            f.v4 = Some(V4Frame::new(seen, &f, version >= 5));
+        }
         f
     }
 
     /// The same frame from a cache of the map, the reach counted for all systems at once (`Seen::movable_counts`).
     #[must_use]
     pub fn cached(seen: &Seen<'_>, actor: Seat, cache: &mut MapCache) -> Self {
-        Self::cached_v(seen, actor, cache, FEATURE_VERSION)
+        Self::cached_v(seen, actor, cache, default_version())
     }
 
     /// [`Frame::cached`] for a feature version (2 or 3).
@@ -345,6 +389,9 @@ impl Frame {
         if version >= 3 {
             f.v3 = Some(V3Frame::new(seen, &f));
         }
+        if version >= 4 {
+            f.v4 = Some(V4Frame::new(seen, &f, version >= 5));
+        }
         f
     }
 
@@ -354,7 +401,14 @@ impl Frame {
         let mut systems = cache.systems.clone();
         systems.truncate(MAX_SYS);
         let homes = seats.iter().map(|seat| seen.seat(*seat).map(|v| v.faction).and_then(|f| cache.home(f))).collect();
-        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone(), v3: None, hgate: home_gate() }
+        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone(), v3: None, v4: None, hgate: home_gate() }
+    }
+
+    /// The widths of this frame's version.
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        let v = if let Some(v4) = &self.v4 { if v4.is_full() { 5 } else { 4 } } else if self.v3.is_some() { 3 } else { 2 };
+        Layout::of(v).expect("a known version")
     }
 
     /// The block of a seat (0 = the actor); `None` for a seat not at the table.
@@ -382,7 +436,7 @@ fn mecatol(system: System) -> bool {
 /// Write the system token of `system` (or an empty slot).
 fn system_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, slot: usize, system: Option<System>, onboard: &mut [[u32; 11]; SEATS], acc: &mut Acc) {
     let Some(system) = system else {
-        for _ in 0..if f.v3.is_some() { FS } else { FS_V2 } {
+        for _ in 0..f.layout().fs {
             s.put(0.0, &|| "empty".into());
         }
         return;
@@ -497,12 +551,15 @@ fn system_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, slot: usize, syst
     s.put(b(seen.active_system() == Some(system)), &|| "active".into());
     if let Some(v) = &f.v3 {
         v3::system_extras(s, seen, f, v, slot, system, acc);
+        if let Some(v4) = f.v4.as_ref().filter(|v| v.is_full()) {
+            v4::system_extras(s, v4, slot);
+        }
     }
 }
 
 fn seat_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, r: usize, onboard: &[u32; 11], acc: &Acc) {
     let Some(v) = f.seats.get(r).and_then(|seat| seen.seat(*seat)) else {
-        for _ in 0..if f.v3.is_some() { FP } else { FP_V2 } {
+        for _ in 0..f.layout().fp {
             s.put(0.0, &|| format!("empty_p{r}"));
         }
         return;
@@ -557,13 +614,16 @@ fn seat_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, r: usize, onboard: 
     s.put(v.exploration_cards.len() as f32 / 3.0, &|| "exploration_cards".into());
     if f.v3.is_some() {
         v3::seat_extras(s, seen, f, r, &v, acc);
+        if let Some(v4) = &f.v4 {
+            v4::seat_extras(s, v4, f, r, seen);
+        }
     }
 }
 
 /// One objective slot: `(objective, mine-secret)`.
 fn objective_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, obj: Option<ObjectiveRef>, progress: &[Vec<Progress>]) {
     let Some(o) = obj else {
-        for _ in 0..if f.v3.is_some() { FO } else { FO_V2 } {
+        for _ in 0..f.layout().fo {
             s.put(0.0, &|| "empty".into());
         }
         return;
@@ -614,6 +674,9 @@ fn global_block(s: &mut impl Sink, seen: &Seen<'_>, f: Option<&Frame>, choice: &
     s.put(b(seen.active() == Some(choice.actor)), &|| "actor_is_active".into());
     if let Some(f) = f.filter(|f| f.v3.is_some()) {
         v3::global_extras(s, seen, f);
+        if f.v4.is_some() {
+            v4::global_extras(s);
+        }
     }
 }
 
@@ -915,7 +978,7 @@ pub struct Encoder {
 impl Default for Encoder {
     /// An encoder of the latest feature version.
     fn default() -> Self {
-        Self::with_version(FEATURE_VERSION)
+        Self::with_version(default_version())
     }
 }
 
@@ -958,7 +1021,7 @@ impl Encoder {
 /// Encode `choice` for its actor, in the latest feature version. `seen` must be bound to `choice.actor`.
 #[must_use]
 pub fn encode(seen: &Seen<'_>, choice: &Choice) -> Encoded {
-    encode_v(seen, choice, FEATURE_VERSION)
+    encode_v(seen, choice, default_version())
 }
 
 /// [`encode`] in a given feature version (2 or 3).
@@ -971,7 +1034,7 @@ pub fn encode_v(seen: &Seen<'_>, choice: &Choice, version: u32) -> Encoded {
 
 /// [`encode`] into reused buffers.
 pub fn encode_into(seen: &Seen<'_>, choice: &Choice, e: &mut Encoded) {
-    encode_into_v(seen, choice, e, FEATURE_VERSION);
+    encode_into_v(seen, choice, e, default_version());
 }
 
 /// [`encode_into`] in a given feature version.
@@ -1038,7 +1101,7 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
 /// The column names of the five blocks (latest version), from an encoding of a real decision: `(system, seat, objective, global, option)`.
 #[must_use]
 pub fn column_names(seen: &Seen<'_>, choice: &Choice) -> [Vec<String>; 5] {
-    column_names_v(seen, choice, FEATURE_VERSION)
+    column_names_v(seen, choice, default_version())
 }
 
 /// [`column_names`] of a feature version.

@@ -47,7 +47,8 @@ fn main() {
         let mut c = Collect(Vec::new());
         let _ = ti4_mcts_lab::play(&t, &mut pos, &mut c, 6000, 12, |_, _| {});
         let mut enc = Encoder::default();
-        let (mut enc2, mut enc3) = (Encoder::with_version(2), Encoder::with_version(3));
+        let (mut enc2, mut enc3, mut enc4) = (Encoder::with_version(2), Encoder::with_version(3), Encoder::with_version(4));
+        let mut enc5 = Encoder::with_version(5);
         for (core, choice) in &c.0 {
             {
                 let seen = Seen::new(core, t.kernel, choice.actor);
@@ -57,6 +58,12 @@ fn main() {
                 let t0 = Instant::now();
                 let _ = enc3.encode(&Seen::new(core, t.kernel, choice.actor), choice);
                 total[11] += t0.elapsed();
+                let t0 = Instant::now();
+                let _ = enc4.encode(&Seen::new(core, t.kernel, choice.actor), choice);
+                total[14] += t0.elapsed();
+                let t0 = Instant::now();
+                let _ = enc5.encode(&Seen::new(core, t.kernel, choice.actor), choice);
+                total[15] += t0.elapsed();
                 let f = encode::Frame::new_v(&seen, choice.actor, 2);
                 let t0 = Instant::now();
                 let _ = ti4_mcts_features::v3::V3Frame::new(&seen, &f);
@@ -132,6 +139,16 @@ fn main() {
         us(total[11]) - us(total[10]),
         us(total[12]),
         us(total[13])
+    );
+    println!(
+        "reach: Encoder v4 (lite) {:.1} us (v3 {:.1}, +{:.1} us = +{:.1} %); v5 (full) {:.1} us (+{:.1} us = +{:.1} %)",
+        us(total[14]),
+        us(total[11]),
+        us(total[14]) - us(total[11]),
+        100.0 * (us(total[14]) / us(total[11]) - 1.0),
+        us(total[15]),
+        us(total[15]) - us(total[11]),
+        100.0 * (us(total[15]) / us(total[11]) - 1.0)
     );
     let t0 = Instant::now();
     let mut sink = 0u32;

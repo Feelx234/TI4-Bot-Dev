@@ -17,10 +17,10 @@ use ti4_mcts_features::shard::{Meta, Record, ShardWriter};
 use crate::search::SearchResult;
 use crate::value::{SEATS, Value};
 
-/// The feature version the recorders write: `MCTS_RECORD_FEATURES` (2 or 3), default the latest ([`encode::FEATURE_VERSION`]).
+/// The feature version the recorders write: `MCTS_RECORD_FEATURES` (2, 3 or 4), default [`encode::default_version`] (3, or 4 with `TI4_REACH=1` / the seat key `reach=1`).
 #[must_use]
 pub fn features_version_from_env() -> u32 {
-    std::env::var("MCTS_RECORD_FEATURES").ok().and_then(|v| v.parse().ok()).filter(|v| encode::Layout::of(*v).is_some()).unwrap_or(encode::FEATURE_VERSION)
+    std::env::var("MCTS_RECORD_FEATURES").ok().and_then(|v| v.parse().ok()).filter(|v| encode::Layout::of(*v).is_some()).unwrap_or_else(encode::default_version)
 }
 
 /// One search of the seat.

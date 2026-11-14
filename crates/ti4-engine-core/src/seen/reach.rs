@@ -110,6 +110,21 @@ impl Seen<'_> {
             .collect()
     }
 
+    /// For each destination `d` (index `i`) of `destinations`: `f(i, origin, kind, capacity)` for every ship of `seat` that could move into it
+    /// (the ships of `movable_into`), all destinations at once like [`Seen::movable_counts`]. Not memoised; nothing without a map.
+    pub fn movable_each(&self, seat: Seat, destinations: &[System], mut f: impl FnMut(usize, System, Unit, i64)) {
+        if !self.map_loaded() || destinations.is_empty() {
+            return;
+        }
+        let Some(reach) = self.seat_reach(seat, true) else { return };
+        let fleet = self.fleet(seat);
+        let mut rules = reach.template().clone();
+        for (i, d) in destinations.iter().enumerate() {
+            reach.retarget(self.st(), self.kernel(), &mut rules, *d);
+            fleet.movable_each(&rules, |o, k, c| f(i, o, k, c));
+        }
+    }
+
     /// Gravity rifts a ship of `seat` sailing from `origin` to `destination` would exit (each rolls a die)
     /// (`Observed::rift_exits_into`); 0 without a map.
     #[must_use]

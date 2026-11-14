@@ -172,7 +172,7 @@ impl ShardWriter {
         let layout = self
             .done
             .first()
-            .and_then(|d| [2u32, 3].into_iter().filter_map(Layout::of).find(|l| l.fs * MAX_SYS == d.0.enc.sys.len()))
+            .and_then(|d| [2u32, 3, 4, 5].into_iter().filter_map(Layout::of).find(|l| l.fs * MAX_SYS == d.0.enc.sys.len()))
             .or_else(|| Layout::of(FEATURE_VERSION))
             .expect("the latest layout exists");
         let (fs, fp, fo, fg, fa) = (layout.fs, layout.fp, layout.fo, layout.fg, layout.fa);

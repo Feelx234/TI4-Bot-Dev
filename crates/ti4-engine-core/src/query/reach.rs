@@ -694,6 +694,33 @@ impl SeatFleet {
         n
     }
 
+    /// Calls `f(origin, kind, capacity)` for every ship that reaches the destination of `rules` (the ships of `movable`, in its order,
+    /// without allocating the list): ships that share an origin, a kind and the move values are searched once.
+    pub fn movable_each(&self, rules: &CoreRules, mut f: impl FnMut(System, Unit, i64)) {
+        let active = rules.active;
+        let mut known: Vec<(System, Unit, [i32; 4], bool)> = Vec::new();
+        for ship in &self.ships {
+            if ship.origin == active {
+                continue;
+            }
+            let ok = if let Some(k) = known.iter().find(|(o, k, v, _)| *o == ship.origin && *k == ship.kind && *v == ship.values) {
+                k.3
+            } else {
+                let reach = |slot: usize| rules.can_reach_ship(ship.origin, ship.values[slot], Some(ship.kind));
+                let ok = reach(0)
+                    || [((true, false), 1), ((false, true), 2), ((true, true), 3)]
+                        .into_iter()
+                        .filter(|((gd, ion), _)| (!gd || self.gravity) && (!ion || self.ionian))
+                        .any(|(_, slot)| reach(slot));
+                known.push((ship.origin, ship.kind, ship.values, ok));
+                ok
+            };
+            if ok {
+                f(ship.origin, ship.kind, ship.capacity);
+            }
+        }
+    }
+
     /// The move value of the ship at `index` of `origin` with these boosts, if the seat has it here.
     #[must_use]
     pub fn move_value(&self, origin: System, index: u16, boosts: (bool, bool)) -> Option<i32> {
