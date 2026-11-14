@@ -913,6 +913,10 @@ impl Position {
                 for (i, v) in vp.iter().take(4).enumerate() {
                     self.clock.vp_end[prev as usize - 1][i] = *v;
                 }
+                // 61.16 at the round's end (the status phase's state; the next round's strategy phase has not changed the board): who is barred from scoring.
+                if self.mode == Mode::Play {
+                    self.clock.status_home_bars[prev as usize - 1] = (0..self.table.seats.len().min(4)).fold(0u8, |m, i| m | u8::from(self.seen_for(ti4_engine_core::Seat(i as u8)).home_bars_scoring(ti4_engine_core::Seat(i as u8))) << i);
+                }
                 if real {
                     let ix = self.core.board().planet_index();
                     let planets: Vec<usize> = (0..self.table.seats.len().min(8)).map(|s| ix.controlled[s].iter().count()).collect();

@@ -209,6 +209,33 @@ pub struct Frame {
     slot_of: Vec<i16>,
     /// What the version-3 columns need beyond the version-2 frame (`None` for a version-2 encoding).
     pub v3: Option<V3Frame>,
+    /// The home gate (`docs/MCTS_HOMEGATE.md`): the objective progress of a seat that cannot score (61.16) is zeroed.
+    pub hgate: bool,
+}
+
+thread_local! {
+    static HGATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The home gate the next encoder (or reference encode) of this thread takes. The default is the env `TI4_HGATE=1` (off when unset).
+pub fn set_home_gate(on: bool) {
+    HGATE.with(|g| g.set(on));
+}
+
+thread_local! {
+    static GATE_CTR: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// This thread's counters since the last call: `[encodes with the gate on, of them with some seat gated, of them with the actor (block 0) gated]`.
+pub fn take_gate_counters() -> [u64; 3] {
+    GATE_CTR.with(std::cell::Cell::take)
+}
+
+/// The home gate in force on this thread: [`set_home_gate`], else the env `TI4_HGATE`.
+#[must_use]
+pub fn home_gate() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    HGATE.with(std::cell::Cell::get) || *ENV.get_or_init(|| std::env::var_os("TI4_HGATE").is_some_and(|v| v == "1"))
 }
 
 /// What a [`Frame`] keeps of the map between the decisions of one table: valid while the map's systems and their adjacency
@@ -327,7 +354,7 @@ impl Frame {
         let mut systems = cache.systems.clone();
         systems.truncate(MAX_SYS);
         let homes = seats.iter().map(|seat| seen.seat(*seat).map(|v| v.faction).and_then(|f| cache.home(f))).collect();
-        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone(), v3: None }
+        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone(), v3: None, hgate: home_gate() }
     }
 
     /// The block of a seat (0 = the actor); `None` for a seat not at the table.
@@ -821,6 +848,8 @@ pub struct Progress {
     pub have: i64,
     pub threshold: i64,
     pub bought: bool,
+    /// Zeroed by the home gate: the seat cannot score (its progress, satisfied, gap columns read 0).
+    pub gated: bool,
 }
 
 pub fn progress_rows(seen: &Seen<'_>, f: &Frame) -> Vec<Vec<Progress>> {
@@ -832,13 +861,29 @@ pub fn progress_rows(seen: &Seen<'_>, f: &Frame) -> Vec<Vec<Progress>> {
         have: p.have,
         threshold: p.threshold,
         bought: matches!(p.family, RowFamily::Cost(_)),
+        gated: false,
     };
+    let bars: Vec<bool> = if f.hgate { (0..SEATS).map(|r| f.seats.get(r).is_some_and(|seat| seen.home_bars_scoring(*seat))).collect() } else { Vec::new() };
+    if f.hgate {
+        GATE_CTR.with(|c| {
+            let mut x = c.get();
+            x[0] += 1;
+            x[1] += u64::from(bars.iter().any(|b| *b));
+            x[2] += u64::from(bars.first().copied().unwrap_or(false));
+            c.set(x);
+        });
+    }
     (0..SEATS)
         .map(|r| {
             let Some(seat) = f.seats.get(r) else { return Vec::new() };
             let mut rows: Vec<Progress> = seen.revealed_objective_progress(*seat, Imagined::NONE).unwrap_or_default().into_iter().map(row).collect();
             if r == 0 {
                 rows.extend(seen.my_secret_progress(Imagined::NONE).unwrap_or_default().into_iter().map(row));
+            }
+            if bars.get(r).copied().unwrap_or(false) {
+                for x in &mut rows {
+                    (x.ratio, x.satisfied, x.gated) = (0.0, false, true);
+                }
             }
             rows
         })
@@ -864,6 +909,7 @@ pub fn objective_slots(seen: &Seen<'_>) -> Vec<ObjectiveRef> {
 pub struct Encoder {
     map: MapCache,
     version: u32,
+    hgate: bool,
 }
 
 impl Default for Encoder {
@@ -877,7 +923,14 @@ impl Encoder {
     /// An encoder of a feature version (2 or 3).
     #[must_use]
     pub fn with_version(version: u32) -> Self {
-        Self { map: MapCache::default(), version }
+        Self { map: MapCache::default(), version, hgate: home_gate() }
+    }
+
+    /// This encoder with the home gate on or off (default: [`home_gate`] at construction).
+    #[must_use]
+    pub const fn with_home_gate(mut self, on: bool) -> Self {
+        self.hgate = on;
+        self
     }
 
     /// The feature version this encoder writes.
@@ -896,7 +949,8 @@ impl Encoder {
 
     /// [`encode_into`].
     pub fn encode_into(&mut self, seen: &Seen<'_>, choice: &Choice, e: &mut Encoded) {
-        let f = Frame::cached_v(seen, choice.actor, &mut self.map, self.version);
+        let mut f = Frame::cached_v(seen, choice.actor, &mut self.map, self.version);
+        f.hgate = self.hgate;
         encode_frame(seen, choice, &f, e);
     }
 }

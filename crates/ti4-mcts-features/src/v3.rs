@@ -418,10 +418,10 @@ pub fn objective_extras(s: &mut impl Sink, o: ObjectiveRef, progress: &[Vec<Prog
     s.put(any.map_or(0.0, |x| x.threshold as f32 / 10.0), &|| "threshold".into());
     s.put(f32::from(u8::from(any.is_some_and(|x| x.bought))), &|| "bought".into());
     for r in 0..SEATS {
-        s.put(row(r).map_or(0.0, |x| (x.threshold - x.have).max(0) as f32 / 4.0), &|| format!("gap_p{r}"));
+        s.put(row(r).map_or(0.0, |x| (if x.gated { 0 } else { (x.threshold - x.have).max(0) }) as f32 / 4.0), &|| format!("gap_p{r}"));
     }
     for r in 0..SEATS {
-        s.put(f32::from(u8::from(row(r).is_some_and(|x| !x.satisfied && x.threshold - x.have <= 1))), &|| format!("gap_le1_p{r}"));
+        s.put(f32::from(u8::from(row(r).is_some_and(|x| !x.gated && !x.satisfied && x.threshold - x.have <= 1))), &|| format!("gap_le1_p{r}"));
     }
 }
 

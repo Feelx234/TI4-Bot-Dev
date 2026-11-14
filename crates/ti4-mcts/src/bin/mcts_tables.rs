@@ -143,6 +143,10 @@ fn main() {
                                 if gr.iter().any(|v| !v.is_null()) {
                                     m.insert("greedy".into(), json!(gr));
                                 }
+                                let hg = ti4_mcts_features::encode::take_gate_counters();
+                                if hg[0] > 0 {
+                                    m.insert("hgate".into(), json!(hg));
+                                }
                                 let xl = ti4_mcts::diversity::take_log();
                                 if !xl.is_empty() {
                                     m.insert("xp_log".into(), json!(xl));
@@ -165,6 +169,7 @@ fn main() {
                                     let vp_end: Vec<Value> = (0..16).take_while(|r| *r < g.outcome.round.min(16) as usize).map(|r| json!(c.vp_end[r])).collect();
                                     m.insert("win".into(), c.win.map_or(Value::Null, |w| json!({"seat": w.seat, "round": w.round, "phase": ti4_engine_search::dummy::PHASE_NAMES[usize::from(w.phase)], "acts_round": w.acts_round, "acts_total": w.acts_total, "t": w.t})));
                                     m.insert("vp_end".into(), json!(vp_end));
+                                    m.insert("home_bars".into(), json!(c.status_home_bars[..g.outcome.round.min(16) as usize]));
                                     m.insert("speaker".into(), json!(c.speaker0));
                                     m.insert("vp_t".into(), json!(c.vp_t.iter().zip(&c.vp_seen).map(|(t, n)| t[..usize::try_from(*n).unwrap_or(0)].to_vec()).collect::<Vec<_>>()));
                                     m.insert("homes".into(), json!(g.homes));

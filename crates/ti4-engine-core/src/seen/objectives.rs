@@ -213,6 +213,18 @@ impl Seen<'_> {
         out
     }
 
+    /// 61.16: the seat does not control every planet of its home system and its faction does not score without its home
+    /// (Saar Nomadic), so it cannot score any objective. Public information (planet control, the faction).
+    #[must_use]
+    pub fn home_bars_scoring(&self, seat: Seat) -> bool {
+        let core = self.st();
+        let Some(player) = core.players().by_seat(seat) else { return false };
+        if self.kernel().hooks.strategy.scores_without_home(core, seat) {
+            return false;
+        }
+        !player.home_planets.as_slice().iter().all(|p| board::controls(core, seat, *p))
+    }
+
     /// The revealed objectives the seat could score right now in the status window, in reveal order (`objectives::scoreable_on`):
     /// none while a home planet is lost (61.16, unless the faction scores without its home), a bought objective when it can be
     /// afforded, a position objective when its requirement is met, a leaked secret by its position requirement.
@@ -221,10 +233,7 @@ impl Seen<'_> {
     pub fn scoreable_publics(&self, seat: Seat) -> Option<SmallList<ObjectiveRef, 24>> {
         let mut out = SmallList::new();
         let core = self.st();
-        let Some(player) = core.players().by_seat(seat) else { return Some(out) };
-        let scores_without_home = self.kernel().hooks.strategy.scores_without_home(core, seat);
-        let home_held = player.home_planets.as_slice().iter().all(|p| board::controls(core, seat, *p));
-        if !(scores_without_home || home_held) {
+        if core.players().by_seat(seat).is_none() || self.home_bars_scoring(seat) {
             return Some(out);
         }
         let scored = self.scored_by(seat);

@@ -65,6 +65,10 @@ pub struct Clock {
     /// The clock at which each of the first four seats first reached VP level 1..=10 (index level-1; negative: not reached).
     pub vp_t: [[f32; 10]; 4],
     pub vp_seen: [i8; 4],
+    /// Per round (index round-1): the seats (bit mask) that did not control their whole home system when the status phase began (61.16).
+    pub status_home_bars: [u8; 16],
+    /// The last round whose status phase was counted in `status_home_bars`.
+    pub status_round: u32,
 }
 
 impl Clock {

@@ -213,6 +213,8 @@ pub struct MctsSpec {
     pub greedy: Option<crate::greedy::GreedySpec>,
     /// `time=gamma|neg`, `tw`, `tgamma`, `tscale`: the solo time head as an extra leaf term (`docs/MCTS_SOLO.md`).
     pub time: Option<crate::eval::TimeMix>,
+    /// `hgate=1`: the encoders of this seat zero the objective progress of a seat that cannot score for a lost home (`docs/MCTS_HOMEGATE.md`).
+    pub hgate: bool,
 }
 
 /// Who plays a seat.
@@ -303,6 +305,7 @@ impl SeatSpec {
         let (mut jointwin, mut hr) = (false, 1u32);
         let (mut time_mode, mut time_w, mut time_gamma, mut time_scale, mut time_w2) = (None::<bool>, 0.5f32, 0.67f32, 8.0f32, 0.0f32);
         let mut time_ramp: Option<(f32, f32, f32)> = None;
+        let mut hgate = false;
         let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
@@ -416,6 +419,7 @@ impl SeatSpec {
                     }
                     time_ramp = Some((p[0], p[1], p[2]));
                 }
+                "hgate" => hgate = v == "1",
                 "reuse" => cfg.reuse = v == "1",
                 "waste" => cfg.waste.set_mode(v).map_err(|e| bad(&e))?,
                 "wpen" => cfg.waste.pen = v.parse().map_err(|e| bad(&e))?,
@@ -455,7 +459,7 @@ impl SeatSpec {
             };
         }
         let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale, joint_win: jointwin, hrounds: hr });
-        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale, w2: time_w2, ramp: time_ramp }) })))
+        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale, w2: time_w2, ramp: time_ramp }), hgate })))
     }
 
     #[must_use]
@@ -632,6 +636,8 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
         SeatSpec::Mcts(m) => {
             let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
             crate::eval::set_time_mix(m.time);
+            // Every encoder built for this seat (leaf net, greedy, chooser, recorder) takes the gate at construction.
+            ti4_mcts_features::encode::set_home_gate(m.hgate);
             let built_eval = m.eval.build();
             crate::eval::set_time_mix(None);
             let mut agent = MctsAgent::new(cfg, crate::goals::wrap_eval(bonus, seat, built_eval));
@@ -653,7 +659,7 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
             }
             let (shared, handle) = Shared::new(agent);
             cx.handles.push((seat, handle));
-            if mcts_needs_prod(m, seat) {
+            let out: Box<dyn SeatAgent> = if mcts_needs_prod(m, seat) {
                 let mut p = crate::prodplan::ProdAgent::new(seat, seed, Box::new(shared)).with_chooser(m.choose.clone(), seat_net(m));
                 if let Some(x) = crate::diversity::seat_xp(seat) {
                     if x.prod > 0.0 {
@@ -666,7 +672,9 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
                 Box::new(p)
             } else {
                 Box::new(shared)
-            }
+            };
+            ti4_mcts_features::encode::set_home_gate(false);
+            out
         }
     }
 }
