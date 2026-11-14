@@ -6,7 +6,7 @@
 # the features are cached in OUT_DIR/cache.pt, so a rerun with other epochs/lr is fast).
 set -e
 CK=${1:?checkpoint weights.t4w}; OUT=${2:?output dir}; shift 2
-DIRS=${@:-$(ls -d /root/deploytmp/diversity/gen* | while read d; do [ -f $d/results.jsonl ] && [ -d $d/shards ] && echo $d; done)}
+DIRS=${@:-$(ls -d /root/deploytmp/diversity/gen* | while read d; do { [ -f $d/results.jsonl ] && [ -d $d/shards ] && echo $d; } || true; done)}
 SH=""; RS=""
 for d in $DIRS; do SH="$SH $d/shards"; RS="$RS $d/results.jsonl"; done
 T=$(cd "$(dirname "$0")/.." && pwd)

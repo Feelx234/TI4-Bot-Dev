@@ -64,7 +64,10 @@ def main():
     results = {}
     for rp in a.results:
         for line in open(rp):
-            g = json.loads(line)
+            try:
+                g = json.loads(line)
+            except ValueError:  # a line cut by a writer that is still running
+                continue
             if not g.get("error") and g.get("finished") and g.get("records", 1) > 0:
                 results[int(g["seed"])] = g
     games = []
