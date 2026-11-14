@@ -68,11 +68,15 @@ pub fn play(pos: &mut Position, agents: &mut [Box<dyn SeatAgent>], limits: Limit
                     }
                 };
                 let answer = decision.answer.clone();
+                let logging = crate::answerlog::active();
                 let ask = format!("{:?}", choice.ask);
                 let pick = if observe { pos.resolve(&answer) } else { None };
                 if let Err(e) = pos.apply(decision) {
                     error = Some(format!("seat {seat}: {e} (ask {ask}, answer {answer:?})"));
                     break;
+                }
+                if logging {
+                    crate::answerlog::note(&choice, &answer);
                 }
                 let rec = Record { seat, answer };
                 record(pos, &rec);
@@ -90,6 +94,9 @@ pub fn play(pos: &mut Position, agents: &mut [Box<dyn SeatAgent>], limits: Limit
                 }
             }
         }
+    }
+    if error.is_none() && crate::answerlog::active() {
+        crate::answerlog::finish(pos);
     }
     Ended { outcome: pos.outcome(), steps: pos.steps(), decisions: pos.decisions(), error }
 }

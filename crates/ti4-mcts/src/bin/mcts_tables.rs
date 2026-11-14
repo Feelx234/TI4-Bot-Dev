@@ -3,11 +3,15 @@
 //! ```text
 //! mcts_tables --tables IN.jsonl --out OUT.jsonl [--workers 4] [--max-rounds 12] [--bot-version N]
 //!              [--record DIR [--lambda 0.95]] [--prod-explore EPS --prod-k K] [--prod-log auto|PATH]
+//!              [--answer-log PATH | env TI4_ANSWER_LOG=PATH]
 //!
 //! `--record DIR` (lane distill-1) writes the training data of every MCTS seat (features, the Gumbel search's improved policy, TD(lambda)
 //! value and outcome targets, as `mcts_selfplay` does) to one shard `DIR/s<seed>-w<worker>` per game, written BEFORE the result line, so a
 //! restart never has a result without its shard. Recording does not change play (the search is seeded by the game seed).
 //! ```
+//!
+//! `--answer-log PATH` (default off; flag off changes nothing) appends one JSON line per finished game to PATH: the game's complete answer
+//! list, so that a pure-engine replay re-creates it (`replay_extract`, `docs/MCTS_REPLAYLOG.md`).
 //!
 //! * `IN.jsonl`: one table per line, `{"id": "...", "seed": N, "seats": [SPEC x 4], "players": [NAME x 4]}`; a `SPEC` is a seat spec of
 //!   `ti4_mcts::seats` (`rule` or `mcts:net=...,sims=...`), `players` the names the ladder rates (two seats may be the same player).
@@ -52,6 +56,8 @@ fn main() {
     ti4_mcts::seats::set_rule_leadership_multi(args.iter().any(|a| a == "--rule-leadership-multi"));
     // `--rule-leadership-multi-seat N` (repeatable): the rule bot at place N buys by the product count; a table line's "lead_multi": [places] adds to it.
     let multi_seats: u8 = args.iter().enumerate().filter(|(_, a)| *a == "--rule-leadership-multi-seat").filter_map(|(i, _)| args.get(i + 1)?.parse::<u8>().ok()).fold(0, |m, p| m | 1u8.checked_shl(u32::from(p)).unwrap_or(0));
+    let answer_log: Option<PathBuf> = get("--answer-log").or_else(|| std::env::var("TI4_ANSWER_LOG").ok().filter(|v| !v.is_empty())).map(PathBuf::from);
+    let alog_sink = answer_log.as_ref().map(|p| Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())))));
     let input = PathBuf::from(get("--tables").unwrap_or_else(|| fail("--tables IN.jsonl".to_owned())));
     let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out OUT.jsonl".to_owned())));
     let workers: usize = get("--workers").and_then(|v| v.parse().ok()).unwrap_or(4).max(1);
@@ -101,7 +107,7 @@ fn main() {
     let started = Instant::now();
     std::thread::scope(|s| {
         for wid in 0..workers {
-            let (tables, next, sink, finished, record) = (&tables, &next, &sink, &finished, &record);
+            let (tables, next, sink, finished, record, alog_sink) = (&tables, &next, &sink, &finished, &record, &alog_sink);
             let lead_log = args.iter().any(|a| a == "--lead-log");
             let trace_play = args.iter().any(|a| a == "--trace-play");
             let time_labels = args.iter().any(|a| a == "--time-labels");
@@ -121,7 +127,12 @@ fn main() {
                         ti4_mcts::diversity::set_table_xp(t.xp.clone());
                         let _ = ti4_mcts::diversity::take_log();
                         ti4_engine_search::dummy::set_trace(trace_play);
-                        match play_table_recording(t.seed, &t.specs, limits, record.as_ref().map(|_| 0), None) {
+                        if alog_sink.is_some() {
+                            ti4_engine_search::answerlog::begin();
+                        }
+                        let played = play_table_recording(t.seed, &t.specs, limits, record.as_ref().map(|_| 0), None);
+                        let answers = ti4_engine_search::answerlog::take();
+                        match played {
                             Err(e) => {
                                 m.insert("error".into(), json!(e));
                             }
@@ -185,6 +196,16 @@ fn main() {
                                     let fb = ti4_mcts::search::take_fb_counts();
                                     if fb.iter().any(|x| *x > 0) {
                                         m.insert("fb".into(), json!(fb));
+                                    }
+                                }
+                                if let (Some(sink), Some(a), None) = (alog_sink, &answers, &g.error) {
+                                    let flags = |f: fn(&ti4_mcts::seats::MctsSpec) -> bool| -> Vec<u8> { t.specs.iter().map(|s| u8::from(matches!(s.base(), SeatSpec::Mcts(m) if f(m)))).collect() };
+                                    let rec = json!({"v": 1, "id": m.get("id"), "seed": t.seed, "rules_version": ti4_model::state::RULES_VERSION, "card_set": ti4_engine_search::mcts_spec(t.seed).card_set,
+                                        "seats": m.get("seats"), "factions": g.factions, "hgate": flags(|x| x.hgate), "reach": flags(|x| x.reach),
+                                        "n": a.ix.len(), "a": a.pack(), "x": a.ext, "end": a.end, "vp": vp, "round": g.outcome.round, "finished": g.outcome.finished});
+                                    if let Ok(mut f) = sink.lock() {
+                                        let _ = writeln!(f, "{rec}");
+                                        let _ = f.flush();
                                     }
                                 }
                                 m.insert("finished".into(), json!(g.outcome.finished));

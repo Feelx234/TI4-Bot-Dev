@@ -627,6 +627,7 @@ impl Position {
     }
 
     fn decided(&mut self, pick: Pick) -> Result<(), SearchError> {
+        crate::answerlog::pick_given(pick);
         let placed = self.politics_placement();
         let result = self.resume(pick, false);
         if result.is_ok() {
