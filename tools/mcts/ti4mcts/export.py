@@ -86,7 +86,7 @@ def load_net(path: str | Path, schema: Schema) -> Net:
     net = Net(schema, Config.from_dict(header["config"]))
     state = {k: torch.from_numpy(np.array(v)) for k, v in weights.items()}
     old = header.get("dims", {})
-    if old.get("fs") is not None and int(old["fs"]) != schema.fs:
+    if old.get("fs") is not None and any(int(old[k]) != getattr(schema, k) for k in ("fs", "fp", "fo", "fg")):
         # A net of another feature version on a newer schema (version 2 -> 3): zero input columns for the new features.
         from . import v3
 
