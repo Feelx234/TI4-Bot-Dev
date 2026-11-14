@@ -27,6 +27,16 @@ BASE = 1.3
 import os
 WASTE = {"on": os.environ.get("DIV_WASTE") == "1"}  # core-mcts-waste-1 (`waste=both,wpen=0.02`): the NET seats of plain cells only (not rule, greedy, goal seats)
 
+# Time-head fallback (core-mcts-solo-1, user 2026-11-14): only on 256/64 seats (negative at 64/16), only for nets that have time heads (ck7 -> RV7 = ck7 policy+value
+# plus any-leaf heads); about 25 % of those seats, from queue 8 on (seeds >= 4,080,000) or DIV_FB=1. For later teachers (ck8+) the heads must be retrained
+# (tools/mcts/solo/retrain_time_heads.sh CKPT OUT, ~90 min at 3 threads) and listed here.
+NETHEADS = {"ck7": "/root/deploytmp/solo/tt/RV7/weights.t4w"}
+FB = {"on": os.environ.get("DIV_FB") == "1", "share": 0.25}
+
+def fb_spec(net):
+    w = ",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else ""
+    return f"mcts:net={NETHEADS[net]},sims=256/64,m=8,gumbel=1,full=0.25,lead=product,time=neg,tw=0.0,fb=10,fbz=1.0{w}"
+
 def net_spec(net, b):
     w = ",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else ""
     return f"mcts:net={NET[net]},{BUD[b]},m=8,gumbel=1,full=0.25,lead=product{w}"
@@ -142,6 +152,8 @@ def seat(r, kind):
             spec, cell = f"{w2}:{spec}", c2 + "+" + c1
         return spec, "goal:%s:base=%s" % (cell, bcell), g["cost"] + bcost, gk
     cell = pick(r, W_SOLO if kind == "net" else W_MULTI)
+    if FB["on"] and cell[1] == "256/64" and cell[0] in NETHEADS and r.random() < FB["share"]:
+        return fb_spec(cell[0]), "%s:%s:fb" % cell, COST[cell[1]], ""
     return net_spec(*cell), "%s:%s" % cell, COST[cell[1]], ""
 
 def build(seed):
@@ -200,6 +212,10 @@ def main():
     first = int(sys.argv[3]) if len(sys.argv) > 3 else 4000000
     if len(sys.argv) > 4:
         GOALS.extend(json.load(open(sys.argv[4])))
+    if first >= 4080000 or os.environ.get("DIV_FB") == "1":  # queue 8 on: the fallback on ck7's 256/64 seats; ck7 keeps full weight there so the fallback seats exist
+        FB["on"] = True
+        for _d in (W_SOLO, W_MULTI):
+            if ("ck7", "256/64") in _d: _d[("ck7", "256/64")] = 8
     if first >= 4050000:  # queue 5 onward (seeds 4,000,000 + 10,000 q): the net seats play with the waste flag
         WASTE["on"] = True
     rows = [build(first + i) for i in range(n)]
