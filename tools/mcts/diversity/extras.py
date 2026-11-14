@@ -19,7 +19,8 @@ def tables_b960(name, net, sims):
         rows.append({"id": f"{pre}{name}-{i}", "seed": 1000000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows); return tb
 CK5 = f"{D}/nets/ck5/weights.t4w"; CK7 = f"{D}/nets/ck7/weights.t4w"
-JOBS = [("b960-ck7", (CK7, "64/16")), ("b960-ck5", (CK5, "64/16")), ("var-te", None), ("b256-ck4", (CK4, "256/64")), ("b256-te", (TE, "256/64"))]  # b960-ck5: the loop's own file names (the loop would only bench even checkpoints)
+CK9 = f"{D}/nets/ck9/weights.t4w"
+JOBS = [("b960-ck9", (CK9, "64/16")), ("b960-ck7", (CK7, "64/16")), ("b960-ck5", (CK5, "64/16")), ("var-te", None), ("b256-ck4", (CK4, "256/64")), ("b256-te", (TE, "256/64"))]  # b960-ck5: the loop's own file names (the loop would only bench even checkpoints)
 def run_job(name, spec):
     pre = "" if name.startswith("b960-") else "x-"
     res = f"{L}/{pre}{name}.jsonl"
@@ -44,8 +45,9 @@ def p_improve(d):
 while True:
     pending = [j for j in JOBS if not os.path.exists(f"{L}/{'' if j[0].startswith('b960-') else 'x-'}{j[0]}.done")]
     if not pending: break
-    if heavy(): time.sleep(60); continue
-    run_job(*pending[0])
+    ready = [j for j in pending if j[1] is None or os.path.exists(j[1][0])]  # a job whose net does not exist yet (ck9) waits
+    if not ready or heavy(): time.sleep(120); continue
+    run_job(*ready[0])
 res = {}
 res["variety_te"] = json.loads(subprocess.run(["python3", f"{T}/diversity/eval_summary.py", f"{L}/x-var-te.jsonl"], capture_output=True, text=True).stdout)
 d = pd(f"{L}/x-b256-te.jsonl", f"{L}/x-b256-ck4.jsonl"); d["p_improve"] = p_improve(d); res["bench960_256_ck4_vs_te"] = d
