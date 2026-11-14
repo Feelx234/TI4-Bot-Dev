@@ -31,6 +31,10 @@ WASTE = {"on": os.environ.get("DIV_WASTE") == "1"}  # core-mcts-waste-1 (`waste=
 # plus any-leaf heads); about 25 % of those seats, from queue 8 on (seeds >= 4,080,000) or DIV_FB=1. For later teachers (ck8+) the heads must be retrained
 # (tools/mcts/solo/retrain_time_heads.sh CKPT OUT, ~90 min at 3 threads) and listed here.
 NETHEADS = {"ck7": "/root/deploytmp/solo/tt/RV7/weights.t4w"}
+try:  # heads of later checkpoints, registered by heads_watch.py when their report.json exists
+    NETHEADS.update(json.load(open("/root/deploytmp/diversity/loop/heads.json")))
+except Exception:
+    pass
 FB = {"on": os.environ.get("DIV_FB") == "1", "share": 0.25}
 
 def fb_spec(net):
@@ -216,6 +220,11 @@ def main():
         FB["on"] = True
         for _d in (W_SOLO, W_MULTI):
             if ("ck7", "256/64") in _d: _d[("ck7", "256/64")] = 8
+    if FB["on"] and LATEST not in NETHEADS:  # the latest teacher has no heads yet: no fallback seats for it in this queue; noted
+        try:
+            fp = "/root/deploytmp/diversity/loop/fallback.json"; fj = json.load(open(fp)); fj.setdefault("queues_without_heads_for_latest", []).append({"first_seed": first, "latest": LATEST}); json.dump(fj, open(fp, "w"), indent=1)
+        except Exception:
+            pass
     if first >= 4050000:  # queue 5 onward (seeds 4,000,000 + 10,000 q): the net seats play with the waste flag
         WASTE["on"] = True
     rows = [build(first + i) for i in range(n)]
