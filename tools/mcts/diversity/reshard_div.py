@@ -20,7 +20,7 @@ by = {}
 for p in find_shards(a.src):
     for s in R.seeds_of(p):
         if s not in done and not (a.exclude_range[0] <= s <= a.exclude_range[1]):
-            by.setdefault(s, []).append(p)
+            by.setdefault(s, [p])  # one shard per game; a table generated twice (parallel generation) keeps its first copy
 tr = [s for s in sorted(by) if s % 20 != 19]; he = [s for s in sorted(by) if s % 20 == 19]
 jobs = []
 for lo in range(0, len(tr), 20):
