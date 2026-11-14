@@ -320,6 +320,17 @@ So with the fallback actually running at nearly every decision, the paired point
 
 Reading: on the second block the own-seat fallback is negative (-0.06 to -0.08), pooled over 480 seeds it is -0.02 (SE 0.027): no setting has a positive estimate at 64/16. At 256/64 the point estimates are positive (+0.021 at z 1.0, +0.042 at z 0.5, SE 0.036-0.038, 240 seeds, ck5 baseline 0.733, about 22 s/game for all three) with the fallback running at about 60 % of the decisions (value 41-50 %, -E[T_10] 6-7 %, 38-39 % too few samples): a hint, not an established effect (P 0.71 / 0.88; not repeated on a second block). The unfrozen-trunk net U5 is not stronger: with the time term off it scores -0.044 (SE 0.029) against ck5 over 480 seeds (the policy fine-tune on solo-style search targets moves it off ck5 slightly), and the time term adds nothing on top (-0.040). The constant-weight ck5 time leaf was stopped at 227 of 240 games: -0.048 (SE 0.044). NOT RUN (the queue that held them was stopped when the fallback was prioritised, no outputs exist): the tw-by-round benches (`twr`: (2,4,0.5), (3,5,0.5), (3,5,0.25), (4,6,0.75)) on the solo cell and on the 4-player blocks, the solo-cell fallback checks (sB1-3), ck5 tw 0.20 / 0.30 sweeps beyond the partial 0.25.
 
+**256/64 fallback, both blocks (ck5 trunk, `time=neg,tw=0.0,fb=10`, 3 rule bots, Support off, 240 paired seeds per block, baseline without fallback; `tools/mcts/solo/big_report.sh`).** own-seat = C5 actor-token head, any-leaf = RV seat-general head (the own seat is read at every leaf; `few` = share of root decisions with fewer than 2 samples under a candidate):
+
+| variant | block 1M (base 0.733) | block 2M (base 0.725) | pooled 480 (base 0.729) | s/game | few |
+|---|---|---|---|---|---|
+| own-seat z 1.0 | 0.754, +0.021 (0.038) | 0.767, +0.042 (0.037) | 0.760, **+0.031 (0.026)**, P 0.88 | 23.4 | 39 % |
+| own-seat z 0.5 | 0.775, +0.042 (0.036) | 0.729, +0.004 (0.038) | 0.752, +0.023 (0.026), P 0.81 | 21.7 | 38 % |
+| any-leaf z 1.0 | 0.754, +0.021 (0.038) | 0.754, +0.029 (0.039) | 0.754, **+0.025 (0.027)**, P 0.82 | 25.6 | 1 % |
+| any-leaf z 0.5 | 0.742, +0.008 (0.037) | 0.750, +0.025 (0.039) | 0.746, +0.017 (0.027), P 0.73 | 24.5 | 1 % |
+
+Seven of the eight block rows are positive, the pooled estimates are +0.017 to +0.031 (SE 0.026-0.027, about one SE), VP 9.2-9.4 against 9.1; the cost per game is about +5-15 % wall time against the 22 s of the baseline at this load (the any-leaf variant adds the head readings at every leaf). At 64/16 the same fallback was zero to negative (pooled own-seat -0.02, any-leaf -0.02 to -0.03), so it is meant for 256/64 seats only. Decision (user rule: adopt on a positive point estimate): put the ANY-LEAF z 1.0 variant into the diversity loop for 256/64 net seats; the heads are tied to the trunk they were trained on (a new teacher needs `tools/mcts/solo/retrain_time_heads.sh CKPT OUT`, one command, about 65 min on 3 threads for 1.3M+ records and four seats).
+
 **Retrain script for a new checkpoint** (the loop's teacher changes with each checkpoint): `tools/mcts/solo/retrain_time_heads.sh CKPT_WEIGHTS OUT_DIR [GEN_DIR ...]` (frozen trunk, relabelled diversity games, about 40 min on 3 threads; writes `OUT_DIR/weights.t4w` and `report.json`; features cached in `OUT_DIR/cache.pt`). Seat string with it: `mcts:net=OUT_DIR/weights.t4w,sims=64/16,m=8,gumbel=0,lead=product,time=neg,tw=0.0,fb=10,fbz=1.0`. Cost: about +0-30 % wall time per game (the heads add a small forward cost; the fallback needs no extra simulations).
 
 ## What the first cell says
