@@ -57,6 +57,8 @@ if os.environ.get("DIV_TEACHERS"):  # [{"name","path","scale"}]: retrained nets 
 # the earlier checkpoint nets stay minor cells (teacher scale 0.5 from the loop), the hybrid greedy seat uses it as its net, the net INNER of goal seats
 # draws from the same cells. Logged in loop/teacher.json by the loop's operator (queue N -> teacher).
 def _latest():
+    if os.environ.get("DIV_LATEST"):  # "name:path" override (extension tables with a newer net than the loop's state)
+        n, pth = os.environ["DIV_LATEST"].split(":", 1); return n, pth
     try:
         st = json.load(open("/root/deploytmp/diversity/loop/state.json"))
         n = [x for x in st["nets"] if x["name"] != "te"][-1]

@@ -16,7 +16,7 @@ def log(*a):
 def free_gb(): return shutil.disk_usage("/root").free / 1e9
 def past_deadline():
     h, m = int(DEADLINE[:2]), int(DEADLINE[2:]); n = datetime.datetime.utcnow(); return (n.hour, n.minute) >= (h, m) and n.hour < 12
-def max_w(default=5):
+def max_w(default=6):
     try: return min(default, int(open(f"{L}/GEN_WORKERS").read()))  # cap set by hand while a from-scratch arm trains
     except Exception: return default
 def qdir(q): return f"{D}/gen" if q == 0 else f"{D}/gen-q{q}"
@@ -133,7 +133,7 @@ while True:
     start_gen(max_w())
     n = recorded() - st["consumed"]
     if not base_eval_done and st["ck"] == 0 and not os.path.exists(f"{L}/eval-te.done"):
-        start_gen(3); r = evaluate("te", st["nets"][0]["path"], st["nets"][0]["path"]); log("baseline eval te-s3", r); base_eval_done = True
+        start_gen(6); r = evaluate("te", st["nets"][0]["path"], st["nets"][0]["path"]); log("baseline eval te-s3", r); base_eval_done = True
         st["curve"].append({"ck": 0, "net": "te-s3", "eval": r}); save(); continue
     pending = st["ck"] > len(st["nets"]) - 1  # a checkpoint whose training did not finish (resume)
     if n < CK and not pending: time.sleep(60); continue
@@ -141,7 +141,7 @@ while True:
         st["ck"] += 1; log("checkpoint", st["ck"], "games in queue", recorded())
         st["consumed"] = recorded()  # games of this queue consumed by the checkpoint
     k = st["ck"]; log("checkpoint", k, "resume" if pending else "start")
-    start_gen(3)
+    start_gen(6)
     init = st["nets"][-1]["path"]; prev = init; new = f"{D}/nets/ck{k}/weights.t4w"
     for attempt in (1, 2):
         reshard()

@@ -8,12 +8,8 @@ D = "/root/deploytmp/diversity"; L = f"{D}/loop"; T = "/root/TI4-Bot-Dev/.claude
 TE = "/root/deploytmp/te-redo/nets/te-s3/weights.t4w"; CK4 = f"{D}/nets/ck4/weights.t4w"
 CURRENT = [None]
 def heavy():
-    out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
-    for line in out.splitlines():
-        if CURRENT[0] and CURRENT[0] in line: continue  # this script's own job
-        if line.startswith("/bin/bash") or "extras.py" in line: continue  # shell wrappers that merely mention a path
-        if "selfplay_train" in line or any(f"{L}/{x}" in line for x in ("eval-", "big-", "b960-", "arm")) or f"{D}/eval-rot" in line: return True
-    return False
+    """Pause rule (user 2026-11-14): only the 1-minute load average above 16 pauses a job (it resumes by table id)."""
+    return float(open("/proc/loadavg").read().split()[0]) > 16
 def tables_b960(name, net, sims):
     pre = "" if name.startswith("b960-") else "x-"
     tb = f"{L}/{pre}{name}.tables.jsonl"
@@ -34,7 +30,7 @@ def run_job(name, spec):
     else:
         tb = tables_b960(name, spec[0], spec[1])
     CURRENT[0] = tb
-    p = subprocess.Popen(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "3", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
+    p = subprocess.Popen(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
                          env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/x-{name}.log", "a"))
     while p.poll() is None:
         time.sleep(30)
