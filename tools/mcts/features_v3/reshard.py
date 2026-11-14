@@ -44,6 +44,8 @@ def seeds_of(p: Path) -> list[int]:
 
 
 def concat(parts: list[dict]) -> dict:
+    # A game without a recorded seat writes an EMPTY shard whose schema is the default (v3) layout: skip empty parts so that v4/v5 games concatenate.
+    parts = [p for p in parts if len(p["ask_kind"]) > 0] or parts[:1]
     out = {}
     names = list(parts[0].keys())
     for name in names:
@@ -73,7 +75,9 @@ def job(args):
     if (dst / "schema.json").exists():
         return str(dst)
     tmp = dst.with_name(dst.name + ".tmp")
-    write(tmp, concat([load(Path(s)) for s in srcs]), Path(srcs[0]))
+    loaded = [(s, load(Path(s))) for s in srcs]
+    first = next((s for s, p in loaded if len(p['ask_kind']) > 0), srcs[0])
+    write(tmp, concat([p for _, p in loaded]), Path(first))
     tmp.rename(dst)
     return str(dst)
 

@@ -34,6 +34,37 @@ def set_column_keep(keep: dict[str, np.ndarray] | None) -> None:
     COLUMN_KEEP = keep
 
 
+#: The feature version every batch is fitted to (`TI4_FEATURE_VERSION`, or `set_target_version`; `None`: each shard's own). Newer versions
+#: extend older ones column for column, so a wider shard is SLICED to the target (a v3 view of a v4 shard) and a narrower one is ZERO-FILLED
+#: (an old v3 shard in a v4 net: every reach column 0 and the presence flag `reach_present` 0, which is the mask for "no information").
+TARGET_VERSION: int | None = int(os.environ["TI4_FEATURE_VERSION"]) if os.environ.get("TI4_FEATURE_VERSION") else None
+
+
+def set_target_version(v: int | None) -> None:
+    global TARGET_VERSION
+    TARGET_VERSION = v
+
+
+def target_schema(schema: Schema) -> Schema:
+    """The schema the net is built for: the shards' own, or their view as the target version."""
+    if TARGET_VERSION is None or TARGET_VERSION == schema.feature_version:
+        return schema
+    if schema.feature_version < 3:
+        raise ValueError("a feature view needs version 3 or newer shards")
+    return schema.as_version(TARGET_VERSION)
+
+
+def fit(x: np.ndarray, width: int) -> np.ndarray:
+    """The last axis of `x` cut to `width` columns, or zero-filled up to it."""
+    have = x.shape[-1]
+    if have == width:
+        return x
+    if have > width:
+        return np.ascontiguousarray(x[..., :width])
+    pad = np.zeros(x.shape[:-1] + (width - have,), dtype=x.dtype)
+    return np.concatenate([x, pad], axis=-1)
+
+
 def _kept(x: np.ndarray, block: str) -> np.ndarray:
     return x * COLUMN_KEEP[block] if COLUMN_KEEP and block in COLUMN_KEEP else x
 
@@ -138,16 +169,17 @@ def make_batch(shard: Shard, rows: np.ndarray) -> dict[str, torch.Tensor]:
     sys_id = np.asarray(a["sys_id"][rows], dtype=np.int64)
     obj_id = np.asarray(a["obj_id"][rows], dtype=np.int64)
     t = torch.from_numpy
+    tgt = target_schema(s)
     return {
-        "sys": t(_kept(np.asarray(a["sys"][rows], dtype=np.float32), "sys")),
+        "sys": t(_kept(fit(np.asarray(a["sys"][rows], dtype=np.float32), tgt.fs), "sys")),
         "sys_mask": t(sys_id >= 0),
         "adj": t(unpack_adj(np.asarray(a["adj"][rows]), s.max_sys)),
-        "seat": t(_kept(np.asarray(a["seat"][rows], dtype=np.float32), "seat")),
+        "seat": t(_kept(fit(np.asarray(a["seat"][rows], dtype=np.float32), tgt.fp), "seat")),
         "seat_fac": t(np.asarray(a["seat_fac"][rows], dtype=np.int64)),
-        "obj": t(_kept(np.asarray(a["obj"][rows], dtype=np.float32), "obj")),
+        "obj": t(_kept(fit(np.asarray(a["obj"][rows], dtype=np.float32), tgt.fo), "obj")),
         "obj_id": t(obj_id),
         "obj_mask": t(obj_id >= 0),
-        "glob": t(_kept(np.asarray(a["glob"][rows], dtype=np.float32), "glob")),
+        "glob": t(_kept(fit(np.asarray(a["glob"][rows], dtype=np.float32), tgt.fg), "glob")),
         "ask_kind": t(np.asarray(a["ask_kind"][rows], dtype=np.int64)),
         "opt": t(opt),
         "opt_kind": t(opt_kind),

@@ -6,13 +6,17 @@ The trainer never computes features: it reads the shards Rust wrote and refuses 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 #: The feature version this trainer understands (`encode::FEATURE_VERSION` on the Rust side).
 FEATURE_VERSION = 3
 #: Older versions it still loads (the widths come from the schema; version 1 lacks the Xxcha kinds and the planet / agent option columns).
-READABLE_VERSIONS = (1, 2, 3)
+READABLE_VERSIONS = (1, 2, 3, 4, 5)
+
+#: Block widths of the versions the reach work added (docs/MCTS_REACH_FEATURES.md); the later version extends the earlier one in every block
+#: (columns appended), so a view of a version is a prefix of the wider records: `{version: (fs, fp, fo, fg)}`.
+VERSION_WIDTHS = {3: (173, 205, 28, 31), 4: (173, 218, 28, 32), 5: (189, 221, 28, 32)}
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,11 @@ class Schema:
     def dims(self) -> dict:
         """The dimensions a model is built for (stored in the exported weights)."""
         return {k: getattr(self, k) for k in ("feature_version", "max_sys", "seats", "max_obj", "ptrs", "kind_buckets", "fs", "fp", "fo", "fg", "fa")}
+
+    def as_version(self, version: int) -> "Schema":
+        """The schema of the same shards seen as feature `version` (widths of `VERSION_WIDTHS`; the column names are dropped)."""
+        fs, fp, fo, fg = VERSION_WIDTHS[version]
+        return replace(self, feature_version=version, fs=fs, fp=fp, fo=fo, fg=fg, names={})
 
     def meta_index(self, name: str) -> int:
         return self.meta.index(name)

@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .data import Shard, make_batch
+from .data import Shard, fit, make_batch, target_schema
 from .model import Config, Net
 from .schema import Schema
 from .synth import subset, write_shard
@@ -102,7 +102,10 @@ def write_fixtures(net: Net, shard: Shard, out_dir: str | Path, n: int = 200, se
     rng = np.random.default_rng(seed)
     rows = np.sort(rng.choice(len(shard), size=min(n, len(shard)), replace=False))
     sub = subset({k: np.asarray(v) for k, v in shard.a.items()}, rows.tolist())
-    write_shard(out_dir / "inputs", sub, shard.schema, compress=False)
+    tgt = target_schema(shard.schema)
+    for key, width in (("sys", tgt.fs), ("seat", tgt.fp), ("obj", tgt.fo), ("glob", tgt.fg)):
+        sub[key] = fit(sub[key], width)
+    write_shard(out_dir / "inputs", sub, tgt, compress=False)
     inputs = Shard(out_dir / "inputs")
     net = net.eval()
     with torch.no_grad():
@@ -130,7 +133,7 @@ def write_fixtures(net: Net, shard: Shard, out_dir: str | Path, n: int = 200, se
     if "time2" in out:
         np.save(out_dir / "out_time2.npy", out["time2"].numpy().astype("<f4"))
     write_weights(net, out_dir / "weights.t4w")
-    manifest = {"records": int(len(inputs)), "options": int(logits.shape[0]), "tolerance": 1e-4, "feature_version": shard.schema.feature_version,
+    manifest = {"records": int(len(inputs)), "options": int(logits.shape[0]), "tolerance": 1e-4, "feature_version": tgt.feature_version,
                 "weights": "weights.t4w", "outputs": ["out_win.npy", "out_vp.npy", "out_logits.npy"] + (["out_gain.npy"] if "gain" in out else []) + (["out_time.npy"] if "time" in out else []), "inputs": "inputs"}
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
     return manifest
