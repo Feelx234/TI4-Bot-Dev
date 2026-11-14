@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .data import Shard, make_batch, read_array
+from .data import Shard, make_batch, read_array, target_schema
 from .export import load_net, write_weights
 from .model import losses, masked_logits
 from .stream import TREE_KINDS, find_shards, split_shards, value_weights
@@ -149,7 +149,7 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
                      imit_frac: float = 0.25, lr: float = 3e-4, batch: int = 256, pool: int = 8, value_per_game: float = 40.0,
                      imit_value_per_game: float = 10.0, weight_decay: float = 1e-4, seed: int = 0, max_minutes: float | None = None,
                      im_held_records: int = 3000, log=print, imit_search_frac: float | None = None, imit_keep_frac: float | None = None,
-                     keep_kinds: tuple[str, ...] = KEEP_KINDS, im_held_shards: int = 1, held_selfplay: list[str] | None = None,
+                     keep_kinds: tuple[str, ...] = KEEP_KINDS, im_held_shards: int = 1, new_repeat: int = 1, held_selfplay: list[str] | None = None,
                      held_imitation: list[str] | None = None, ckpt_minutes: float = 12.0, resume: bool = False) -> dict:
     """`imit_search_frac` / `imit_keep_frac` (both `None`: the single `imit_frac` over all kinds): the imitation shares of the samples by kind,
     see the module doc. `im_held_shards` imitation held-out shards are scored whole when `im_held_records` is 0 (else that many records of
@@ -178,8 +178,10 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
             im_train, im_held = find_shards(imitation), find_shards(held_imitation)
         if not any_imit:
             im_train = []
+    # The newest generation is visited `new_repeat` times per pass (the records that carry the reach columns count more).
+    train_sp = train_sp + [p for p in newest if p not in held_sp_paths] * (max(1, new_repeat) - 1)
     held_sp = [load_sp(p, value_per_game) for p in held_sp_paths]
-    schema = held_sp[0].schema if held_sp else Shard(train_sp[0]).schema
+    schema = target_schema(held_sp[0].schema if held_sp else Shard(train_sp[0]).schema)
     held_im = []
     if im_held and im_held_records > 0:
         s = Shard(im_held[0])
@@ -188,7 +190,15 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
         for p in im_held[:im_held_shards]:
             s = Shard(p)
             held_im.append((s, np.arange(len(s))))
-    net = load_net(init, schema)
+    if str(init).startswith("scratch:"):
+        # Random init in the architecture of the net `scratch:WEIGHTS.t4w` (its header config), on the target feature version.
+        from .export import read_weights
+        from .model import Config, Net
+
+        header, _ = read_weights(str(init)[len("scratch:"):])
+        net = Net(schema, Config.from_dict(header["config"]))
+    else:
+        net = load_net(init, schema)
     out.mkdir(parents=True, exist_ok=True)
     ck = latest_ckpt(out) if resume else None
     saved = torch.load(ck, map_location="cpu", weights_only=False) if ck else None
@@ -314,6 +324,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--held-imitation", nargs="*", default=None, help="explicit held-out imitation shards; --imitation is then all training")
     ap.add_argument("--im-held-records", type=int, default=3000, help="0: score the first --im-held-shards imitation held-out shards whole")
     ap.add_argument("--im-held-shards", type=int, default=1)
+    ap.add_argument("--new-repeat", type=int, default=1, help="visit the newest generation's training shards this many times per pass")
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--pool", type=int, default=8)
@@ -328,7 +339,7 @@ def main(argv: list[str] | None = None) -> None:
     train_generation(args.init, args.selfplay, args.imitation, Path(args.out), samples=args.samples, ratio=args.ratio, imit_frac=args.imit_frac, lr=args.lr,
                      batch=args.batch, pool=args.pool, value_per_game=args.value_per_game, seed=args.seed, max_minutes=args.max_minutes,
                      imit_search_frac=args.imit_search_frac, imit_keep_frac=args.imit_keep_frac, keep_kinds=tuple(k for k in args.keep_kinds.split(",") if k),
-                     im_held_records=args.im_held_records, im_held_shards=args.im_held_shards, held_selfplay=args.held_selfplay, held_imitation=args.held_imitation, ckpt_minutes=args.ckpt_minutes, resume=args.resume)
+                     im_held_records=args.im_held_records, im_held_shards=args.im_held_shards, held_selfplay=args.held_selfplay, held_imitation=args.held_imitation, ckpt_minutes=args.ckpt_minutes, resume=args.resume, new_repeat=args.new_repeat)
 
 
 if __name__ == "__main__":
