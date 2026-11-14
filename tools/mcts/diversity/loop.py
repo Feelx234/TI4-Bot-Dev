@@ -4,6 +4,11 @@
 training or an evaluation runs. Stops starting new work after the deadline (UTC) and when disk is low.
 usage: loop.py DEADLINE_UTC_HHMM [CK=1250]      state in /root/deploytmp/diversity/loop/state.json (resumable)"""
 import json, os, subprocess, sys, time, shutil, datetime
+import re as _re
+def hg(net):
+    """home gate (core-mcts-homegate-1): `hgate=1` for the net seat of checkpoints ck10 and later (their training data carries gated features); te-s3 and ck<=9 stay ungated."""
+    m = _re.search(r"/ck(\d+)/", net)
+    return ",hgate=1" if m and int(m.group(1)) >= 10 else ""
 D = "/root/deploytmp/diversity"; L = f"{D}/loop"; T = "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts"
 BIN = f"{D}/bin/mcts_tables"; PY = "/root/mcts-venv/bin/python"
 DEADLINE = sys.argv[1]; CK = int(sys.argv[2]) if len(sys.argv) > 2 else 1250
@@ -75,7 +80,7 @@ def evaluate_big(name, net):
     if os.path.exists(f"{L}/big-{name}.done"): return res
     rows = []
     for i in range(480):
-        p = i % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product"
+        p = i % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product{hg(net)}"
         rows.append({"id": f"big-{name}-{i}", "seed": 6100000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows)
     subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
@@ -93,7 +98,7 @@ def evaluate_960(name, net):
     if os.path.exists(f"{L}/b960-{name}.done"): return res
     rows = []
     for i in range(960):
-        p = (i // 24) % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product"
+        p = (i // 24) % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product{hg(net)}"
         rows.append({"id": f"b960-{name}-{i}", "seed": 1000000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows)
     subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],

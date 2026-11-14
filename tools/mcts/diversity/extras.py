@@ -4,6 +4,11 @@
 Runs 3 workers only while the loop is in a generation-only phase (5 + 3 = 8 cores); a running job is stopped (it resumes by table id) when the loop starts
 a training or an evaluation. Results: loop/extras-results.json."""
 import json, math, os, subprocess, sys, time
+import re as _re
+def hg(net):
+    """home gate (core-mcts-homegate-1): `hgate=1` for the net seat of checkpoints ck10 and later (their training data carries gated features); te-s3 and ck<=9 stay ungated."""
+    m = _re.search(r"/ck(\d+)/", net)
+    return ",hgate=1" if m and int(m.group(1)) >= 10 else ""
 D = "/root/deploytmp/diversity"; L = f"{D}/loop"; T = "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts"; BIN = f"{D}/bin/mcts_tables"
 TE = "/root/deploytmp/te-redo/nets/te-s3/weights.t4w"; CK4 = f"{D}/nets/ck4/weights.t4w"
 CURRENT = [None]
@@ -15,7 +20,7 @@ def tables_b960(name, net, sims):
     tb = f"{L}/{pre}{name}.tables.jsonl"
     rows = []
     for i in range(960):
-        p = (i // 24) % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims={sims},m=8,gumbel=0,lead=product"
+        p = (i // 24) % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims={sims},m=8,gumbel=0,lead=product{hg(net)}"
         rows.append({"id": f"{pre}{name}-{i}", "seed": 1000000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows); return tb
 CK5 = f"{D}/nets/ck5/weights.t4w"; CK7 = f"{D}/nets/ck7/weights.t4w"

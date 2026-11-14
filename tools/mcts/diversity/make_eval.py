@@ -6,12 +6,17 @@ Groups (120 games each; the rule bots run with leadership_multi ON via the harne
  d h2h  : net, PREV, net, PREV (places alternate; PREV = the previous checkpoint net, te-s3 for the first)
 Line fields: group, mine = places of the net seat(s)."""
 import json, sys
+import re as _re
+def hg(net):
+    """home gate (core-mcts-homegate-1): `hgate=1` for the net seat of checkpoints ck10 and later (their training data carries gated features); te-s3 and ck<=9 stay ungated."""
+    m = _re.search(r"/ck(\d+)/", net)
+    return ",hgate=1" if m and int(m.group(1)) >= 10 else ""
 sys.argv = sys.argv
 out, net = sys.argv[1], sys.argv[2]
 prev = sys.argv[3] if len(sys.argv) > 3 else "/root/deploytmp/te-redo/nets/te-s3/weights.t4w"
 TE, S3, GB = "/root/deploytmp/te-redo/nets/te-s3/weights.t4w", "/root/deploytmp/features-v3/nets/scratch-v3/weights.t4w", "/root/deploytmp/mcts-data/distill/net-gb/weights.t4w"
 G1, G1TE = "/root/deploytmp/greedy1/nets/g1/weights.t4w", "/root/deploytmp/greedy1/nets/g1te/weights.t4w"
-sp = lambda n: f"mcts:net={n},sims=64/16,m=8,gumbel=0,lead=product"
+sp = lambda n: f"mcts:net={n},sims=64/16,m=8,gumbel=0,lead=product{hg(n)}"
 HYB = f"mcts:net={TE},greedy={G1TE},leaf=greedy,early=search,sims=64/16,m=8,gumbel=0,from=3,crit=max,winw=0.75,lead=product"
 S2 = f"mcts:net={S3},greedy={G1},leaf=greedy,early=search,sims=64/16,m=8,gumbel=0,from=3,crit=max,lead=product"
 BASE = int(sys.argv[4]) if len(sys.argv) > 4 else 6000000

@@ -37,12 +37,15 @@ except Exception:
     pass
 FB = {"on": os.environ.get("DIV_FB") == "1", "share": 0.25}
 
+HG = {"on": False}  # home gate (core-mcts-homegate-1): `hgate=1` on every plain net seat and the net inner of goal seats from queue 9 (seeds >= 4,090,000)
+
 def fb_spec(net):
-    w = ",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else ""
+    w = (",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else "") + (",hgate=1" if HG["on"] else "")
     return f"mcts:net={NETHEADS[net]},sims=256/64,m=8,gumbel=1,full=0.25,lead=product,time=neg,tw=0.0,fb=10,fbz=1.0{w}"
 
 def net_spec(net, b):
     w = ",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else ""
+    w += ",hgate=1" if HG["on"] else ""
     return f"mcts:net={NET[net]},{BUD[b]},m=8,gumbel=1,full=0.25,lead=product{w}"
 
 GREEDY = {
@@ -208,7 +211,7 @@ def build(seed):
         xp.append(x or None)
     cost = BASE + sum(costs)
     return {"id": f"dv-{seed}", "seed": seed, "place": 0, "seats": seats, "players": ["x"] * 4, "xp": xp, "type": typ, "sub": sub,
-            "cells": cells, "xprof": prof, "est": round(cost, 1), "waste": [("waste=both" in x) for x in seats]}
+            "cells": cells, "xprof": prof, "est": round(cost, 1), "waste": [("waste=both" in x) for x in seats], "hgate": [("hgate=1" in x) for x in seats]}
 
 def main():
     out = sys.argv[1]
@@ -225,6 +228,8 @@ def main():
             fp = "/root/deploytmp/diversity/loop/fallback.json"; fj = json.load(open(fp)); fj.setdefault("queues_without_heads_for_latest", []).append({"first_seed": first, "latest": LATEST}); json.dump(fj, open(fp, "w"), indent=1)
         except Exception:
             pass
+    if first >= 4090000 or os.environ.get("DIV_HGATE") == "1":
+        HG["on"] = True
     if first >= 4050000:  # queue 5 onward (seeds 4,000,000 + 10,000 q): the net seats play with the waste flag
         WASTE["on"] = True
     rows = [build(first + i) for i in range(n)]
