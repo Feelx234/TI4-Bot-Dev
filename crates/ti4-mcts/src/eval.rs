@@ -237,8 +237,126 @@ impl Evaluator for FnEvaluator {
 /// Seat order: the net's value head is relative to the **seating order** (`encode::relative_seats`: the actor, then clockwise), this
 /// crate's [`Evaluation::value`] to the **seat index** (`(actor + k) % 4`). The win probabilities are put back on their absolute seats
 /// first and then turned actor-relative with [`to_relative`], so the two orders need not agree (they do in the MCTS setup).
+/// How the solo time head enters the leaf value (`docs/MCTS_SOLO.md`): the actor's component becomes `(1 - w) * win + w * time_value`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeMix {
+    /// Weight of the time value (1: the time term only).
+    pub w: f32,
+    /// `true`: `E[gamma^T]`; `false`: `1 - E[T] / scale` (clamped to 0..1).
+    pub gamma_mode: bool,
+    pub gamma: f32,
+    pub scale: f32,
+    /// Weight of the first-win term `1 - E[T_first] / scale` (the two-seat head `u1`/`u2`; 0: off).
+    pub w2: f32,
+    /// `twr=r0:r1:W`: the weight of the time term by the round of the decision: 0 up to round `r0`, a linear ramp to `W` at round `r1`, `W` after (`None`: `w` always).
+    pub ramp: Option<(f32, f32, f32)>,
+}
+
+impl TimeMix {
+    /// The weight of the time term at `round`.
+    #[must_use]
+    pub fn weight_at(&self, round: u32) -> f32 {
+        match self.ramp {
+            None => self.w,
+            Some((r0, r1, w)) => {
+                let r = round as f32;
+                if r <= r0 {
+                    0.0
+                } else if r >= r1 || r1 <= r0 {
+                    w
+                } else {
+                    w * (r - r0) / (r1 - r0)
+                }
+            }
+        }
+    }
+}
+
+/// The leaf's component vector for the own-seat fallback comparison (`fb=`): `[leaf value, -E[T_10], -E[T_9], ..., -E[T_1]]` of the actor of the last
+/// evaluated leaf (`seat`), set by [`NetEvaluator`] when the time head and the milestone head exist; taken by the search after each simulation.
+pub const LEAF_COMPONENTS: usize = 32;
+/// Layout: 0 the leaf value; 1..=10 `-E[T_k]` of the own seat for k = 10..1; 11..=20 the same for the FASTEST rival (`-E[T_k]` of the rival with the smallest `E[T_k]`);
+/// 21..=30 relative speed `E_rival_fastest[T_k] - E_own[T_k]` for k = 10..1 (higher is better for us); 31 `E[T_10]` of the fastest rival (slow the leader: higher is better).
+/// The rival entries exist with a seat-general head (`Out::time_r`), else they stay 0.
+
+thread_local! {
+    /// The seat the search runs for (set by the root of a search with the fallback on): the leaf vector reads THIS seat's time heads at any leaf.
+    static OWN_SEAT: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+    static LEAF_VEC: std::cell::Cell<Option<(u8, [f32; LEAF_COMPONENTS])>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set (or clear) the seat the fallback compares.
+pub fn set_own_seat(seat: Option<u8>) {
+    OWN_SEAT.with(|o| o.set(seat));
+}
+
+/// Take (and clear) the last leaf's component vector.
+pub fn take_leaf_vec() -> Option<(u8, [f32; LEAF_COMPONENTS])> {
+    LEAF_VEC.with(std::cell::Cell::take)
+}
+
+/// Expected time to VP level `k` (1..=9) from the milestone head's hazards and the shared offsets (the phase masks A1/A2 as in [`time_summary`]).
+#[must_use]
+pub fn level_time(out: &ti4_mcts_net::Out, phase: u8, k: usize) -> f32 {
+    level_time_raw(&out.mile, &out.time, phase, k)
+}
+
+/// [`level_time`] on raw head outputs (one seat's `MILE_OUT` milestone logits and `TIME_OUT` time numbers).
+#[must_use]
+pub fn level_time_raw(mile: &[f32], time: &[f32], phase: u8, k: usize) -> f32 {
+    let slots = ti4_mcts_net::TIME_SLOTS;
+    if mile.len() < ti4_mcts_net::MILE_OUT || time.len() < 2 * slots {
+        return 0.0;
+    }
+    let (mut surv, mut et) = (1.0f32, 0.0f32);
+    for s in 0..slots {
+        if s < 2 && phase >= 2 {
+            continue;
+        }
+        let h = 1.0 / (1.0 + (-mile[(k - 1) * slots + s]).exp());
+        et += surv * h * time[slots + s].max(0.0);
+        surv *= 1.0 - h;
+    }
+    et + surv * 9.0
+}
+
+thread_local! {
+    static TIME_MIX: std::cell::Cell<Option<TimeMix>> = const { std::cell::Cell::new(None) };
+}
+
+/// The time mix the next [`NetEvaluator::new`] of this thread takes (`None`: off).
+pub fn set_time_mix(m: Option<TimeMix>) {
+    TIME_MIX.with(|t| t.set(m));
+}
+
+/// From the time head's numbers and the position's phase (0..3): `(E[gamma^T], E[T])` in rounds. Slots A1/A2 are empty from the status phase on.
+#[must_use]
+pub fn time_summary(t: &[f32], phase: u8, gamma: f32) -> (f32, f32) {
+    let slots = ti4_mcts_net::TIME_SLOTS;
+    if t.len() < 2 * slots {
+        return (0.0, 0.0);
+    }
+    let (mut surv, mut eg, mut et) = (1.0f32, 0.0f32, 0.0f32);
+    for s in 0..slots {
+        if s < 2 && phase >= 2 {
+            continue;
+        }
+        let h = 1.0 / (1.0 + (-t[s]).exp());
+        let off = t[slots + s].max(0.0);
+        let p = surv * h;
+        eg += p * gamma.powf(off);
+        et += p * off;
+        surv *= 1.0 - h;
+    }
+    eg += surv * gamma.powf(9.0);
+    et += surv * 9.0;
+    (eg, et)
+}
+
 pub struct NetEvaluator {
     pub net: Arc<Net>,
+    /// The solo time head's mix into the leaf value (off by default).
+    pub time: Option<TimeMix>,
     enc: Encoder,
     buf: Encoded,
     scratch: Scratch,
@@ -250,7 +368,7 @@ impl NetEvaluator {
     #[must_use]
     pub fn new(net: Arc<Net>) -> Self {
         let enc = Encoder::with_version(net.dims.feature_version);
-        Self { net, enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
+        Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
     }
 
     /// Load a `.t4w` file and check that it fits this build's features.
@@ -330,7 +448,56 @@ impl Evaluator for NetEvaluator {
                 *slot = *p;
             }
         }
-        Ok(Evaluation { logits, value: to_relative(&abs, usize::from(choice.actor.0) % SEATS) })
+        let mut value = to_relative(&abs, usize::from(choice.actor.0) % SEATS);
+        if let (Some(m), false) = (self.time, out.time.is_empty()) {
+            let (eg, et) = time_summary(&out.time, pos.phase_ix(), m.gamma);
+            let tv = if m.gamma_mode { eg } else { (1.0 - et / m.scale).clamp(0.0, 1.0) };
+            let tv2 = if m.w2 > 0.0 && !out.time2.is_empty() { (1.0 - time_summary(&out.time2, pos.phase_ix(), m.gamma).1 / m.scale).clamp(0.0, 1.0) } else { 0.0 };
+            let tw = m.weight_at(pos.round());
+            let v0 = ((1.0 - tw - m.w2) * value[0] + tw * tv + m.w2 * tv2).clamp(0.0, 1.0);
+            let rest: f32 = value[1..].iter().sum();
+            for v in &mut value[1..] {
+                *v = if rest > 0.0 { (1.0 - v0) * *v / rest } else { (1.0 - v0) / 3.0 };
+            }
+            value[0] = v0;
+            if !out.mile.is_empty() {
+                let ph = pos.phase_ix();
+                let (tn, mn) = (ti4_mcts_net::TIME_OUT, ti4_mcts_net::MILE_OUT);
+                let all = out.time_r.len() >= 3 * tn && out.mile_r.len() >= 3 * mn;
+                // E[T_k] of relative seat `r` (0: the actor; the others need the seat-general head).
+                let reading = |r: usize, k: usize| -> f32 {
+                    if r == 0 {
+                        if k == 10 { time_summary(&out.time, ph, m.gamma).1 } else { level_time(&out, ph, k) }
+                    } else {
+                        let (t, mi) = (&out.time_r[(r - 1) * tn..r * tn], &out.mile_r[(r - 1) * mn..r * mn]);
+                        if k == 10 { time_summary(t, ph, m.gamma).1 } else { level_time_raw(mi, t, ph, k) }
+                    }
+                };
+                let actor = usize::from(choice.actor.0) % SEATS;
+                let own_abs = OWN_SEAT.with(std::cell::Cell::get).map_or(actor, usize::from);
+                let own_rel = (own_abs + SEATS - actor) % SEATS;
+                if own_rel == 0 || all {
+                    let mut c = [0.0f32; LEAF_COMPONENTS];
+                    c[0] = if own_rel == 0 { v0 } else { value[own_rel] };
+                    let own: Vec<f32> = (1..=10).map(|k| reading(own_rel, k)).collect();
+                    for k in 1..=10 {
+                        c[1 + (10 - k)] = -own[k - 1];
+                    }
+                    if all {
+                        for k in 1..=10 {
+                            let fastest = (0..SEATS).filter(|r| *r != own_rel).map(|r| reading(r, k)).fold(f32::MAX, f32::min);
+                            c[11 + (10 - k)] = -fastest;
+                            c[21 + (10 - k)] = fastest - own[k - 1];
+                            if k == 10 {
+                                c[31] = fastest;
+                            }
+                        }
+                    }
+                    LEAF_VEC.with(|l| l.set(Some((u8::try_from(own_abs).unwrap_or(0), c))));
+                }
+            }
+        }
+        Ok(Evaluation { logits, value })
     }
 
     fn name(&self) -> String {

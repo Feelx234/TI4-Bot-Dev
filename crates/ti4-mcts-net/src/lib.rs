@@ -585,7 +585,26 @@ pub struct Out {
     pub gain: Vec<f32>,
     /// The next-round head (nets with `n1`/`n2`): `[seats][GAIN_CLASSES]` logits of the points gained over the round AFTER the current one. Empty without the head.
     pub gain2: Vec<f32>,
+    /// The solo line's time head (nets with `t1`/`t2`, `docs/MCTS_SOLO.md`): `TIME_OUT` numbers for the actor's seat: [`TIME_SLOTS`] hazard logits over the
+    /// phase-aligned slots, [`TIME_SLOTS`] expected clock offsets of a win in each slot, 10 VP-milestone remaining times. Empty without the head.
+    pub time: Vec<f32>,
+    /// The first-win head of the two-seat setup (nets with `u1`/`u2`): the same layout as [`Out::time`] for the time until ANY seat wins (`docs/MCTS_SOLO.md`).
+    pub time2: Vec<f32>,
+    /// The VP-milestone hazard head (nets with `m1`/`m2`): `MILE_OUT` logits, levels 1..=9 times [`TIME_SLOTS`] slots (level 10 is [`Out::time`]'s hazard).
+    pub mile: Vec<f32>,
+    /// The seat-general head (nets with the marker tensor `rivals_flag`): the time head on the tokens of the relative seats 1..3 (the actor's rivals), `3 * TIME_OUT`
+    /// numbers, and the milestone head the same way (`3 * MILE_OUT`). Empty without the marker.
+    pub time_r: Vec<f32>,
+    pub mile_r: Vec<f32>,
 }
+
+/// Slots of the time head: A1, A2, the current status phase, then action and status of the next seven rounds.
+pub const TIME_SLOTS: usize = 17;
+/// Numbers the time head outputs.
+pub const TIME_OUT: usize = 2 * TIME_SLOTS + 10;
+/// Levels with their own hazards in the milestone head, and its outputs.
+pub const MILE_LEVELS: usize = 9;
+pub const MILE_OUT: usize = MILE_LEVELS * TIME_SLOTS;
 
 /// Classes of the greedy head: the gain 0, 1, 2, 3, 4 and 5 or more.
 pub const GAIN_CLASSES: usize = 6;
@@ -651,6 +670,19 @@ pub struct Net {
     p2_b: f32,
     gain: Option<GainHead>,
     gain2: Option<GainHead>,
+    time: Option<TimeHead>,
+    time2: Option<TimeHead>,
+    mile: Option<TimeHead>,
+    /// The marker of a seat-general head.
+    rivals: bool,
+}
+
+/// The time head: `t2(relu(t1([h, actor seat token])))`.
+#[derive(Debug, Clone)]
+struct TimeHead {
+    h: Linear,
+    seat: Linear,
+    out: Linear,
 }
 
 fn usize_of(v: &serde_json::Value, key: &str) -> Result<usize, String> {
@@ -806,9 +838,37 @@ impl Net {
         } else {
             None
         };
+        let time = if t.names.iter().any(|(n, _, _)| n == "t1.weight") {
+            let t1 = t.linear("t1", hh, 3 * d)?;
+            let mut h = t1.columns(0, 2 * d);
+            h.b.clone_from(&t1.b);
+            Some(TimeHead { h, seat: t1.columns(2 * d, 3 * d), out: t.linear("t2", TIME_OUT, hh)? })
+        } else {
+            None
+        };
+        let time2 = if t.names.iter().any(|(n, _, _)| n == "u1.weight") {
+            let u1 = t.linear("u1", hh, 3 * d)?;
+            let mut h = u1.columns(0, 2 * d);
+            h.b.clone_from(&u1.b);
+            Some(TimeHead { h, seat: u1.columns(2 * d, 3 * d), out: t.linear("u2", TIME_OUT, hh)? })
+        } else {
+            None
+        };
+        let mile = if t.names.iter().any(|(n, _, _)| n == "m1.weight") {
+            let m1 = t.linear("m1", hh, 3 * d)?;
+            let mut h = m1.columns(0, 2 * d);
+            h.b.clone_from(&m1.b);
+            Some(TimeHead { h, seat: m1.columns(2 * d, 3 * d), out: t.linear("m2", MILE_OUT, hh)? })
+        } else {
+            None
+        };
         Ok(Self {
+            rivals: t.names.iter().any(|(n, _, _)| n == "rivals_flag"),
             gain,
             gain2,
+            time,
+            time2,
+            mile,
             sys_in: t.linear("sys_in", d, dims.fs)?,
             adj_bias: t.get("adj_bias", &[cfg.heads])?.to_vec(),
             self_bias: t.get("self_bias", &[cfg.heads])?.to_vec(),
@@ -1026,6 +1086,42 @@ impl Net {
         };
         let gain = self.gain.as_ref().map(head).unwrap_or_default();
         let gain2 = self.gain2.as_ref().map(head).unwrap_or_default();
+        let time_head = |head: &Option<TimeHead>| head.as_ref().map_or_else(Vec::new, |th| {
+            let mut hid = vec![0.0; hh];
+            th.h.row(&h, &mut hid);
+            th.seat.add_row(&tokens[ns * d..(ns + 1) * d], &mut hid);
+            for v in &mut hid {
+                *v = v.max(0.0);
+            }
+            let mut o = vec![0.0; th.out.n_out];
+            th.out.row(&hid, &mut o);
+            o
+        });
+        let time = time_head(&self.time);
+        let time2 = time_head(&self.time2);
+        let mile = time_head(&self.mile);
+        // The rivals' readings: the same heads on the tokens of the relative seats 1..seats-1.
+        let (mut time_r, mut mile_r) = (Vec::new(), Vec::new());
+        if self.rivals {
+            let seat_head = |head: &Option<TimeHead>, r: usize, outv: &mut Vec<f32>| {
+                if let Some(th) = head {
+                    let mut hid = vec![0.0; hh];
+                    th.h.row(&h, &mut hid);
+                    let at = ns + r;
+                    th.seat.add_row(&tokens[at * d..(at + 1) * d], &mut hid);
+                    for v in &mut hid {
+                        *v = v.max(0.0);
+                    }
+                    let mut o = vec![0.0; th.out.n_out];
+                    th.out.row(&hid, &mut o);
+                    outv.extend_from_slice(&o);
+                }
+            };
+            for r in 1..dm.seats {
+                seat_head(&self.time, r, &mut time_r);
+                seat_head(&self.mile, r, &mut mile_r);
+            }
+        }
         // 4. The policy head.
         let k = if policy { e.mask.len() } else { 0 };
         let mut base = vec![0.0; hh];
@@ -1083,7 +1179,7 @@ impl Net {
         s.tokens = tokens;
         s.valid = valid;
         s.row = row;
-        Out { win, vp, logits, gain, gain2 }
+        Out { win, vp, logits, gain, gain2, time, time2, mile, time_r, mile_r }
     }
 
     /// The index of the best kept option (`mask`), the net's greedy answer; `None` for a record without a kept option.

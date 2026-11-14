@@ -31,6 +31,10 @@ pub struct Sample {
     /// The root's value (absolute seats, normalised to sum 1).
     pub root_value: Value,
     pub full: bool,
+    /// The fractional-round clock of the seat at the search (`Position::clock_t`).
+    pub t: f32,
+    /// The seat's moment at the search: phase (0 strategy .. 3 agenda), victory points, own actions this round.
+    pub ctx: (u8, i16, u8),
     /// The training record of a full search (features, policy target, meta; outcome columns filled at the end).
     pub record: Option<Record>,
 }
@@ -66,7 +70,7 @@ impl Recorder {
     pub fn note(&mut self, pos: &Position, choice: &Choice, r: &SearchResult) {
         let sum: f32 = r.root_value.iter().sum();
         let root_value = if sum > 0.0 { r.root_value.map(|v| v / sum) } else { [0.25; SEATS] };
-        let mut sample = Sample { decisions: pos.decisions(), round: pos.round(), root_value, full: r.full, record: None };
+        let mut sample = Sample { decisions: pos.decisions(), round: pos.round(), root_value, full: r.full, t: pos.clock_t(usize::from(choice.actor.0)), ctx: (pos.phase_ix(), pos.vp().get(usize::from(choice.actor.0)).copied().unwrap_or(0), pos.clock().acts[usize::from(choice.actor.0).min(7)]), record: None };
         if (r.full || self.record_fast)
             && let Some(seen) = pos.seen()
         {
@@ -134,6 +138,113 @@ impl Recorder {
             }
         }
         (n, if n > 0 { gap / n as f64 } else { 0.0 })
+    }
+}
+
+/// What the end of a solo game tells the time labels (`finish_tl`).
+#[derive(Debug, Clone, Copy)]
+pub struct TlGame {
+    /// The seat's win (`None`: the seat did not win: censored at the cap or by another seat's win).
+    pub win: Option<ti4_engine_search::dummy::Win>,
+    /// The clock at which the seat reached VP level 1..=10 and how many levels it reached.
+    pub vp_t: [f32; 10],
+    pub vp_seen: i8,
+    /// The round at which the game ended (censoring slot).
+    pub end_round: u32,
+    /// The game's first win by ANY seat (the two-seat setup's first-win time): `None` for a game stopped at the cap.
+    pub any_win: Option<ti4_engine_search::dummy::Win>,
+}
+
+/// The hazard slots of the time head (`docs/MCTS_SOLO.md`): A1 (my next action), A2 (my following actions this round), S_cur (the current
+/// round's status and agenda), then Act(r+d), Stat(r+d) for d = 1..=7; the last index is "beyond".
+pub const TL_SLOTS: usize = 17;
+
+/// The slot of an event at round `rw`, phase `pw` (0..3), own action `aw`, seen from a decision at round `r`, phase `p`, with `a` own actions done.
+#[must_use]
+pub fn tl_slot(r: u32, p: u8, a: u8, rw: u32, pw: u8, aw: u8) -> usize {
+    let d = rw.saturating_sub(r);
+    if d == 0 {
+        if pw >= 2 || p >= 2 {
+            return 2;
+        }
+        return if aw <= a.saturating_add(1) { 0 } else { 1 };
+    }
+    let slot = 3 + 2 * (d as usize - 1) + usize::from(pw >= 2);
+    slot.min(TL_SLOTS)
+}
+
+impl Recorder {
+    /// [`Recorder::finish`] plus a time-label row for every record written (`docs/MCTS_SOLO.md`): `[slot, event, offset, phase, vp, t, round, acts, ms1..ms10]`.
+    pub fn finish_tl(&mut self, z: &Value, vp: &[f32], lambda: f32, w: &mut ShardWriter, g: &TlGame) -> (usize, f64) {
+        if w.names.is_none() {
+            w.names.clone_from(&self.names);
+        }
+        let values: Vec<Value> = self.samples.iter().map(|s| s.root_value).collect();
+        let targets = td_lambda(&values, z, lambda);
+        let (mut n, mut gap) = (0usize, 0.0f64);
+        for (s, gt) in self.samples.drain(..).zip(targets) {
+            if let Some(r) = s.record {
+                gap += gt.iter().zip(z).map(|(a, b)| f64::from((a - b).abs())).sum::<f64>();
+                let (p, vp_now, a) = s.ctx;
+                let mut row = [0f32; shard_tl_width()];
+                let (slot, event, offset) = match g.win {
+                    Some(win) => (tl_slot(s.round, p, a, win.round, win.phase, win.acts_round), 1.0, win.t - s.t),
+                    None => (tl_slot(s.round, p, a, g.end_round.max(s.round), 2, 0).min(TL_SLOTS - 1), 0.0, 0.0),
+                };
+                row[0] = slot as f32;
+                row[1] = event;
+                row[2] = offset;
+                row[3] = f32::from(p);
+                row[4] = f32::from(vp_now);
+                row[5] = s.t;
+                row[6] = s.round as f32;
+                row[7] = f32::from(a);
+                for k in 0..10 {
+                    row[8 + k] = if (k as i8) < g.vp_seen && i16::try_from(k + 1).unwrap_or(0) > vp_now { g.vp_t[k] - s.t } else { f32::NAN };
+                }
+                // The game-end label (first win of any seat): the slot seen from this seat (another seat's win counts as this seat's next action).
+                let (gs, go) = match g.any_win {
+                    Some(aw) => (tl_slot(s.round, p, a, aw.round, aw.phase, if g.win.is_some() { aw.acts_round } else { a.saturating_add(1) }), aw.t - s.t),
+                    None => (TL_SLOTS as usize, 0.0),
+                };
+                row[18] = gs as f32;
+                row[19] = go;
+                w.push_finished(r, &gt, vp, Some(z));
+                w.push_tl(row);
+                n += 1;
+            }
+        }
+        (n, if n > 0 { gap / n as f64 } else { 0.0 })
+    }
+}
+
+const fn shard_tl_width() -> usize {
+    ti4_mcts_features::shard::TL_WIDTH
+}
+
+impl Recorder {
+    /// The game of a SOLO seat ended (`docs/MCTS_SOLO.md`): the value target of every record is the discounted victory `gamma^(t_win - t)` for the
+    /// seat (the fractional-round clock; `t_win` `None`: the seat did not win, censored at the cap: `gamma^(cap + 2 - t)`), the other seats share the
+    /// rest. Maximising it minimises the expected time to victory (a risk-seeking discount: exp utility of the remaining time). Outcome only
+    /// (no bootstrap). Returns the records written.
+    pub fn finish_time(&mut self, gamma: f32, t_win: Option<f32>, cap: f32, seat: u8, vp: &[f32], w: &mut ShardWriter) -> usize {
+        if w.names.is_none() {
+            w.names.clone_from(&self.names);
+        }
+        let mut n = 0;
+        let mut zo = [0.0; SEATS];
+        zo[usize::from(seat).min(SEATS - 1)] = f32::from(t_win.is_some());
+        for s in self.samples.drain(..) {
+            if let Some(r) = s.record {
+                let rem = t_win.map_or(cap + 2.0 - s.t, |tw| tw - s.t).max(0.0);
+                let za = gamma.powf(rem);
+                let mut g = [(1.0 - za) / (SEATS as f32 - 1.0); SEATS];
+                g[usize::from(seat).min(SEATS - 1)] = za;
+                w.push_finished(r, &g, vp, Some(&zo));
+                n += 1;
+            }
+        }
+        n
     }
 }
 

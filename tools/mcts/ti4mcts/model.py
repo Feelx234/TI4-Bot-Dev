@@ -31,6 +31,12 @@ import torch.nn.functional as F
 from .schema import Schema
 
 NEG = -1e9
+#: Outputs of the time head: 17 hazard logits, 17 slot offsets, 10 milestone remainders.
+TIME_SLOTS = 17
+TIME_OUT = 2 * TIME_SLOTS + 10
+MILE_LEVELS = 9
+MILE_OUT = MILE_LEVELS * TIME_SLOTS
+
 #: Classes of the greedy head: the gain 0, 1, 2, 3, 4 and 5 or more.
 GAIN_CLASSES = 6
 #: Faction embedding rows: the core's `Faction` index + 1 (row 0 = no seat).
@@ -59,6 +65,16 @@ class Config:
     gain: bool = False
     #: The next-round head (triple head): 6 class logits per seat of the points gained over the round after the current one (tensors `n1`, `n2`).
     gain2: bool = False
+    #: The solo line's time head (docs/MCTS_SOLO.md): from `[readout h, actor seat token]`, `TIME_OUT` numbers: 17 hazard logits over the phase-aligned
+    #: slots, 17 expected clock offsets of a win in each slot, 10 VP-milestone remaining times (tensors `t1`, `t2`; the weights format is unchanged).
+    time: bool = False
+    #: The first-win head of the two-seat setup (tensors `u1`, `u2`): the same layout as `time`, labels = the first win of ANY seat.
+    time2: bool = False
+    #: The VP-milestone hazard head (tensors `m1`, `m2`): for levels 1..9, hazards over the same slot grid as `time` (MILE_OUT = 9 * TIME_SLOTS logits); level 10 is the main time hazard.
+    mile: bool = False
+    #: The seat-general time head: the same `t1`/`t2`/`m1`/`m2` applied to EVERY seat's token (relative seats 0..3), trained with labels for all four seats; the
+    #: weights then carry the marker tensor `rivals_flag` and the Rust forward pass also returns the rivals' outputs.
+    time_all: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,6 +86,10 @@ class Config:
         d.setdefault("pool", "mean")
         d.setdefault("gain", False)
         d.setdefault("gain2", False)
+        d.setdefault("time", False)
+        d.setdefault("time2", False)
+        d.setdefault("mile", False)
+        d.setdefault("time_all", False)
         return cls(**d)
 
     def __post_init__(self):
@@ -148,6 +168,17 @@ class Net(nn.Module):
         if cfg.gain2:
             self.n1 = nn.Linear(3 * d, cfg.head_hidden)
             self.n2 = nn.Linear(cfg.head_hidden, GAIN_CLASSES)
+        if cfg.time:
+            self.t1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.t2 = nn.Linear(cfg.head_hidden, TIME_OUT)
+        if cfg.time2:
+            self.u1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.u2 = nn.Linear(cfg.head_hidden, TIME_OUT)
+        if cfg.time_all:
+            self.rivals_flag = nn.Parameter(torch.zeros(1), requires_grad=False)
+        if cfg.mile:
+            self.m1 = nn.Linear(3 * d, cfg.head_hidden)
+            self.m2 = nn.Linear(cfg.head_hidden, MILE_OUT)
         self.kind_emb = nn.Embedding(schema.kind_buckets, cfg.kind_dim)
         self.p1 = nn.Linear(2 * d + d + d + cfg.kind_dim + schema.fa, cfg.head_hidden)
         self.p2 = nn.Linear(cfg.head_hidden, 1)
@@ -177,7 +208,8 @@ class Net(nn.Module):
         y = (torch.softmax(att, dim=-1) @ v).transpose(1, 2).reshape(n, nq * d)
         return self.pool_out(y)
 
-    def forward(self, b: dict[str, torch.Tensor], policy: bool = True) -> dict[str, torch.Tensor]:
+    def trunk(self, b: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """The joint tokens [n, T, d], their validity mask and the readout h [n, 2d] (`[pooled, actor seat token]`)."""
         s, cfg = self.schema, self.cfg
         n = b["sys"].shape[0]
         sys_valid = b["sys_mask"]
@@ -200,6 +232,12 @@ class Net(nn.Module):
         tokens = self.ln_out(tokens)
         me = tokens[:, s.max_sys]
         h = torch.cat([self.readout(tokens, valid), me], dim=-1)
+        return tokens, valid, h
+
+    def forward(self, b: dict[str, torch.Tensor], policy: bool = True) -> dict[str, torch.Tensor]:
+        s, cfg = self.schema, self.cfg
+        tokens, valid, h = self.trunk(b)
+        n = tokens.shape[0]
         hv = F.relu(self.v1(h))
         win = self.v_win(hv)
         vp = self.v_vp(hv)
@@ -209,6 +247,14 @@ class Net(nn.Module):
                 res["gain"] = self._gain(h, tokens)
             if cfg.gain2:
                 res["gain2"] = self._gain(h, tokens, second=True)
+            if cfg.time:
+                res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+            if cfg.time2:
+                res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+            if cfg.mile:
+                res["mile"] = self.m2(F.relu(self.m1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+            if cfg.time_all:
+                res.update(self._time_all(h, tokens))
             return res
         # Policy.
         k = b["opt"].shape[1]
@@ -225,7 +271,25 @@ class Net(nn.Module):
             res["gain"] = self._gain(h, tokens)
         if cfg.gain2:
             res["gain2"] = self._gain(h, tokens, second=True)
+        if cfg.time:
+            res["time"] = self.t2(F.relu(self.t1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+        if cfg.time2:
+            res["time2"] = self.u2(F.relu(self.u1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+        if cfg.mile:
+            res["mile"] = self.m2(F.relu(self.m1(torch.cat([h, tokens[:, s.max_sys]], dim=-1))))
+        if cfg.time_all:
+            res.update(self._time_all(h, tokens))
         return res
+
+    def _time_all(self, h: torch.Tensor, tokens: torch.Tensor) -> dict:
+        """The time and milestone heads on every relative seat's token: `time_s` [n, seats, TIME_OUT], `mile_s` [n, seats, MILE_OUT]."""
+        s, n = self.schema, h.shape[0]
+        seat_tok = tokens[:, s.max_sys : s.max_sys + s.seats]
+        x = torch.cat([h[:, None].expand(n, s.seats, h.shape[-1]), seat_tok], dim=-1)
+        out = {"time_s": self.t2(F.relu(self.t1(x)))}
+        if self.cfg.mile:
+            out["mile_s"] = self.m2(F.relu(self.m1(x)))
+        return out
 
     def _gain(self, h: torch.Tensor, tokens: torch.Tensor, second: bool = False) -> torch.Tensor:
         """[n, seats, 6] class logits of the gain of each (actor-relative) seat."""

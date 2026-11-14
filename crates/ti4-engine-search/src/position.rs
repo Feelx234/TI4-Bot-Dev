@@ -22,7 +22,7 @@ use ti4_engine::live::{self, Cx};
 use ti4_engine::render::Render;
 use ti4_engine::wire::choice::Choice as WireChoice;
 use ti4_engine_chance::{Mode, chance_asked};
-use ti4_engine_core::choice::{Ask, Choice, Pick, strategy};
+use ti4_engine_core::choice::{Ask, Choice, Pick, strategy, turn as cturn};
 use ti4_engine_core::driver::live::{AskFn, Asking, Env, Live, LiveError, LiveFn, Out, ask_arm_fn, is_open, live_arm};
 use ti4_engine_core::driver::session::{Arm, AskArm, Facts, live_ask_arm, step_arm};
 use ti4_engine_core::driver::turn::{self, TurnFlowWin};
@@ -124,6 +124,8 @@ pub struct Position {
     /// Lane C8: the agendas each seat put back on the agenda deck with Politics in this line of play (the placer knows where they are;
     /// [`crate::determinize`] keeps them in place for that seat). Not part of the game: not compared by [`Self::differences`].
     placed: Rc<Vec<(ti4_engine_core::Seat, Agenda)>>,
+    /// The solo line's counters (`crate::dummy`): own turns and actions per round, the clock, the win stamp.
+    clock: crate::dummy::Clock,
 }
 
 fn glued(arm: Arm) -> bool {
@@ -186,6 +188,7 @@ impl Position {
             bot_memory: Rc::new(BotMemory::default()),
             rolled: Vec::new(),
             placed: Rc::new(Vec::new()),
+            clock: crate::dummy::Clock::default(),
         };
         pos.guarded(|p| {
             let flow = p.begin_step()?;
@@ -444,6 +447,7 @@ impl Position {
             bot_memory: Rc::clone(&self.bot_memory),
             rolled: Vec::new(),
             placed: Rc::clone(&self.placed),
+            clock: self.clock,
         }
     }
 
@@ -793,6 +797,15 @@ impl Position {
 
     /// Resume the run at its stop with `pick`; `chance`: a chance answer (the run's segment keeps its kind).
     fn resume(&mut self, pick: Pick, chance: bool) -> Result<(), SearchError> {
+        let pre = (!chance).then(|| self.clock_pre(pick)).flatten();
+        let r = self.resume_inner(pick, chance);
+        if r.is_ok() {
+            self.clock_post(pre);
+        }
+        r
+    }
+
+    fn resume_inner(&mut self, pick: Pick, chance: bool) -> Result<(), SearchError> {
         let (f, _) = self.fns().map_err(SearchError::Failed)?;
         let (fresh, rolled) = (self.cursor.fresh, std::mem::take(&mut self.rolled));
         if !chance {
@@ -826,6 +839,155 @@ impl Position {
             Stop::Failed(why) => Err(SearchError::Failed(why.to_string())),
             _ => Ok(()),
         }
+    }
+
+    /// The solo line's bookkeeping before an answer: what the answered question was (actor, kind).
+    fn clock_pre(&mut self, pick: Pick) -> Option<(u8, u8)> {
+        use ti4_engine_core::choice::Opt;
+        let Stop::Decide(a) = &self.stop else { return None };
+        if self.clock.round == 0 {
+            self.clock.round = self.core.meta().round;
+            self.clock.speaker0 = self.core.meta().speaker.0;
+        }
+        let seat = a.choice.actor.0;
+        let ask = a.choice.ask;
+        let real = self.mode == Mode::Play && crate::dummy::trace_on();
+        match (ask, pick) {
+            (Ask::Strategy(strategy::Ask::Draft), Pick::Opt(Opt::Strategy(strategy::Opt::Card(c)))) => {
+                if real {
+                    let av: Vec<usize> = a.choice.opts.iter().filter_map(|o| if let Opt::Strategy(strategy::Opt::Card(c)) = o { Some(crate::dummy::init_of(*c)) } else { None }).collect();
+                    crate::dummy::trace(serde_json::json!({"k":"draft","r":self.round(),"i":self.clock.drafts,"s":seat,"av":av,"c":crate::dummy::init_of(c),"vp":self.vp()}));
+                }
+                self.clock.drafts = self.clock.drafts.saturating_add(1);
+                Some((seat, 1))
+            }
+            (Ask::Turn(cturn::Ask::ActionMenu), Pick::Opt(o)) => {
+                let s = usize::from(seat).min(crate::dummy::MAXSEATS - 1);
+                let is_pass = matches!(o, Opt::Turn(cturn::Opt::Pass));
+                if real {
+                    let a_s = match o {
+                        Opt::Turn(cturn::Opt::Pass) => "P".to_owned(),
+                        Opt::Turn(cturn::Opt::Tactical) => "T".to_owned(),
+                        Opt::Turn(cturn::Opt::Strategic { card, .. }) => format!("S{}", crate::dummy::init_of(card)),
+                        _ => "O".to_owned(),
+                    };
+                    let tk = self.core.players().by_seat(ti4_engine_core::Seat(seat)).map_or([0, 0, 0], |p| [i32::from(p.econ.tactic_tokens), i32::from(p.econ.fleet_tokens), i32::from(p.econ.strategic_tokens)]);
+                    crate::dummy::trace(serde_json::json!({"k":"menu","r":self.round(),"s":seat,"t":self.clock.turns[s] + 1,"a":a_s,"p":self.clock.passed.count_ones(),"tk":tk}));
+                }
+                self.clock.turns[s] = self.clock.turns[s].saturating_add(1);
+                if is_pass {
+                    self.clock.passed |= 1 << s;
+                } else {
+                    self.clock.acts[s] = self.clock.acts[s].saturating_add(1);
+                    self.clock.total[s] = self.clock.total[s].saturating_add(1);
+                }
+                Some((seat, 2))
+            }
+            (Ask::Combat(_), _) => {
+                if real {
+                    crate::dummy::trace(serde_json::json!({"k":"cq","r":self.round(),"s":seat}));
+                }
+                Some((seat, 0))
+            }
+            (_, Pick::Opt(o)) => {
+                if real
+                    && let ti4_engine_core::choice::Origin::StrategyCard { card, secondary: true } = a.choice.ctx.origin
+                    && !matches!(o, Opt::Decline | Opt::Strategy(strategy::Opt::Skip))
+                {
+                    crate::dummy::trace(serde_json::json!({"k":"sec","r":self.round(),"s":seat,"c":crate::dummy::init_of(card)}));
+                }
+                Some((seat, 0))
+            }
+            _ => Some((seat, 0)),
+        }
+    }
+
+    /// After an answer: a new round (counters, the dummy seats' tokens, the round-end points), the win stamp.
+    fn clock_post(&mut self, _pre: Option<(u8, u8)>) {
+        let round = self.core.meta().round;
+        let real = self.mode == Mode::Play && crate::dummy::trace_on();
+        if self.clock.round != round {
+            let prev = self.clock.round;
+            if prev >= 1 && (prev as usize) <= 16 {
+                let vp = self.vp();
+                for (i, v) in vp.iter().take(4).enumerate() {
+                    self.clock.vp_end[prev as usize - 1][i] = *v;
+                }
+                if real {
+                    let ix = self.core.board().planet_index();
+                    let planets: Vec<usize> = (0..self.table.seats.len().min(8)).map(|s| ix.controlled[s].iter().count()).collect();
+                    crate::dummy::trace(serde_json::json!({"k":"round_end","r":prev,"acts":self.clock.acts,"turns":self.clock.turns,"vp":vp,"planets":planets}));
+                }
+            }
+            self.clock.reset_round(round);
+            if real {
+                let tk: Vec<[i32; 3]> = (0..self.table.seats.len()).map(|s| self.core.players().by_seat(ti4_engine_core::Seat(s as u8)).map_or([0, 0, 0], |p| [i32::from(p.econ.tactic_tokens), i32::from(p.econ.fleet_tokens), i32::from(p.econ.strategic_tokens)])).collect();
+                crate::dummy::trace(serde_json::json!({"k":"round_start","r":round,"tk":tk}));
+            }
+        }
+        if let Some(cfg) = crate::dummy::cfg()
+            && self.clock.dummy_round < round
+        {
+            self.clock.dummy_round = round;
+            for s in 0..self.table.seats.len().min(8) {
+                if cfg.mask >> s & 1 == 1 {
+                    let have = self.core.players().by_seat(ti4_engine_core::Seat(s as u8)).map_or(0, |p| i32::from(p.econ.tactic_tokens));
+                    let n = (cfg.tok_min - have).max(0) + cfg.tok_add;
+                    if n > 0 {
+                        ti4_engine_core::kernel::fx::gain_token(&mut self.core, ti4_engine_core::Seat(s as u8), strategy::Pool::Tactic, n);
+                    }
+                }
+            }
+        }
+        for (i, p) in self.core.players().iter().take(4).enumerate() {
+            let v = p.econ.victory_points.clamp(0, 10) as i8;
+            if v > self.clock.vp_seen[i] {
+                let t = self.clock.t(i, round, self.phase_ix());
+                for lvl in self.clock.vp_seen[i]..v {
+                    self.clock.vp_t[i][lvl as usize] = t;
+                }
+                self.clock.vp_seen[i] = v;
+            }
+        }
+        if self.clock.win.is_none() && self.core.meta().finished {
+            let vp = self.vp();
+            if let Some(best) = vp.iter().copied().max()
+                && let Some(w) = vp.iter().position(|v| *v == best)
+            {
+                let phase = match self.core.meta().phase {
+                    ti4_engine_core::state::Phase::Strategy => 0,
+                    ti4_engine_core::state::Phase::Action => 1,
+                    ti4_engine_core::state::Phase::Status => 2,
+                    ti4_engine_core::state::Phase::Agenda => 3,
+                };
+                let w = w.min(crate::dummy::MAXSEATS - 1);
+                let t = self.clock.t(w, round, phase);
+                self.clock.win = Some(crate::dummy::Win { seat: w as u8, round, phase, acts_round: self.clock.acts[w], acts_total: self.clock.total[w], t });
+            }
+        }
+    }
+
+    /// The solo line's counters of this position.
+    #[must_use]
+    pub const fn clock(&self) -> &crate::dummy::Clock {
+        &self.clock
+    }
+
+    /// The phase of the game now: 0 strategy, 1 action, 2 status, 3 agenda.
+    #[must_use]
+    pub fn phase_ix(&self) -> u8 {
+        match self.core.meta().phase {
+            ti4_engine_core::state::Phase::Strategy => 0,
+            ti4_engine_core::state::Phase::Action => 1,
+            ti4_engine_core::state::Phase::Status => 2,
+            ti4_engine_core::state::Phase::Agenda => 3,
+        }
+    }
+
+    /// The fractional-round clock of the game for `seat` now (see [`crate::dummy::Clock::t`]); the win stamp's moment once the game is over.
+    #[must_use]
+    pub fn clock_t(&self, seat: usize) -> f32 {
+        self.clock.win.map_or_else(|| self.clock.t(seat.min(crate::dummy::MAXSEATS - 1), self.round(), self.phase_ix()), |w| w.t)
     }
 
     /// Begin a step at a boundary: the game over, or the step's `Env` and its first reconcile run.

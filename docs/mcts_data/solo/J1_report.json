@@ -1,0 +1,35 @@
+{
+ "before": {
+  "held_time_nll": 1.5422147829291095,
+  "held_policy_ce": 1.071899840053369,
+  "held_win_kl_to_ref": 0.011352128877025192,
+  "mae_remaining": 0.5082630515098572,
+  "records": 15952
+ },
+ "after": {
+  "held_time_nll": 1.5202941588437187,
+  "held_policy_ce": 1.0457100777951263,
+  "held_win_kl_to_ref": 0.0006190449487018131,
+  "mae_remaining": 0.5030032396316528,
+  "records": 15952
+ },
+ "args": {
+  "shards": [
+   "/root/deploytmp/solo/data/J-train"
+  ],
+  "held_shards": [
+   "/root/deploytmp/solo/data/J-held"
+  ],
+  "init": "/root/deploytmp/solo/tt/P1/weights.t4w",
+  "ref": "/root/deploytmp/te-redo/nets/te-s3/weights.t4w",
+  "out": "/root/deploytmp/solo/tt/J1",
+  "epochs": 3,
+  "lr": 0.0001,
+  "w_time": 1.0,
+  "w_anchor": 2.0,
+  "w_policy": 1.0,
+  "batch": 256,
+  "threads": 3,
+  "fixtures": true
+ }
+}

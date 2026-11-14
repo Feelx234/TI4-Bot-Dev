@@ -254,7 +254,7 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
                 if len(rows) == 0:
                     continue
                 b = batch_of(s, rows, wp)
-                l = losses(net(b), b)
+                l = losses(net(b), b, w_value=float(os.environ.get("TI4_W_VALUE", "1.0")), w_vp=float(os.environ.get("TI4_W_VP", "0.1")))
                 opt.zero_grad()
                 l.total.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)

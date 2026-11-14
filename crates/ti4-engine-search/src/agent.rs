@@ -187,6 +187,9 @@ impl RuleBotAgent {
 
 impl SeatAgent for RuleBotAgent {
     fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+        if let Some(i) = crate::dummy::answer(pos, choice) {
+            return Ok(Answer::Index(i).into());
+        }
         if let Some(d) = self.lead_multi(pos, choice) {
             return Ok(d);
         }
