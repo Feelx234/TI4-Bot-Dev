@@ -431,7 +431,7 @@ struct AllKinds(Vec<(CoreState, Choice)>);
 
 impl Decide for AllKinds {
     fn decide(&mut self, t: &Table, a: &Asked<'_>) -> Result<usize, String> {
-        if kind::ask_tree_kind(&a.choice.ask).is_some() && a.choice.opts.len() >= 2 {
+        if kind::choice_tree_kind(a.choice).is_some() && a.choice.opts.len() >= 2 {
             self.0.push((a.at.clone(), a.choice.clone()));
         }
         Ok(rule_bot(t, a).0)
@@ -440,21 +440,24 @@ impl Decide for AllKinds {
 
 #[test]
 fn the_new_kinds_append_columns_and_leave_the_old_layout_alone() {
-    use ti4_mcts_features::encode::{Layout, NK_COLS};
-    use ti4_mcts_features::kind::BASE_KINDS;
-    let all_k = TreeKind::ALL.len();
+    use ti4_mcts_features::encode::{Layout, LOOK_COLS, NK_COLS, PAIR_COLS};
+    use ti4_mcts_features::kind::{BASE_KINDS, KINDS_18};
     let mut seen_new = std::collections::BTreeSet::new();
     for seed in [11u64, 12, 13] {
         let (t, mut pos) = start(&ti4_mcts_lab::spec(seed)).expect("the table builds");
         let mut all = AllKinds(Vec::new());
         let _ = ti4_mcts_lab::play(&t, &mut pos, &mut all, 6000, 12, |_, _| {});
-        for version in [3u32, 5] {
+        for (version, all_k) in [(3u32, KINDS_18), (5, KINDS_18), (5, TreeKind::ALL.len())] {
             let (l13, l18) = (Layout::of(version).unwrap(), Layout::with_kinds(version, all_k).unwrap());
-            assert_eq!((l18.fg, l18.fa, l18.fs, l18.fp), (l13.fg + all_k - BASE_KINDS, l13.fa + NK_COLS, l13.fs, l13.fp));
+            let extra = NK_COLS + if all_k > KINDS_18 { LOOK_COLS + PAIR_COLS } else { 0 };
+            assert_eq!((l18.fg, l18.fa, l18.fs, l18.fp), (l13.fg + all_k - BASE_KINDS, l13.fa + extra, l13.fs, l13.fp));
             let (mut e13c, mut e18c) = (encode::Encoder::with_version(version), encode::Encoder::with_version(version).with_kinds(all_k));
             for (i, (core, choice)) in all.0.iter().enumerate() {
                 let seen = Seen::new(core, t.kernel, choice.actor);
-                let k = kind::ask_tree_kind(&choice.ask).unwrap();
+                let k = kind::choice_tree_kind(choice).unwrap();
+                if k.index() >= all_k {
+                    continue;
+                }
                 let (e13, e18) = (e13c.encode(&seen, choice), e18c.encode(&seen, choice));
                 assert_eq!((e13.glob.len(), e18.glob.len()), (l13.fg, l18.fg));
                 assert_eq!((e13.opt.len(), e18.opt.len()), (choice.opts.len() * l13.fa, choice.opts.len() * l18.fa));

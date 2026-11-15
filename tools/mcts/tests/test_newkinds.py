@@ -14,7 +14,7 @@ import torch  # noqa: E402
 
 from ti4mcts import data, v3  # noqa: E402
 from ti4mcts.model import Config, Net  # noqa: E402
-from ti4mcts.schema import BASE_KINDS, NK_COLS, Schema  # noqa: E402
+from ti4mcts.schema import BASE_KINDS, NK_COLS, Schema, extra_opt  # noqa: E402
 from ti4mcts.stream import TREE_KINDS  # noqa: E402
 from ti4mcts.synth import DEFAULT_DIMS, META, synthetic, write_shard  # noqa: E402
 
@@ -28,8 +28,9 @@ def schema_of(fg, fa, kinds):
 
 class Kinds(unittest.TestCase):
     def test_the_names_are_the_rust_order(self):
-        self.assertEqual(len(TREE_KINDS), 18)
-        self.assertEqual(TREE_KINDS[BASE_KINDS:], ["diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent"])
+        self.assertEqual(len(TREE_KINDS), 21)
+        self.assertEqual(TREE_KINDS[BASE_KINDS:], ["diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent", "window", "legendary_use", "retreat_announce"])
+        self.assertEqual(extra_opt(21), NK_COLS + 3 + 81 + NK_COLS + 1)
 
     def test_the_schema_keeps_old_headers_unchanged(self):
         old = schema_of(12, 40, BASE_KINDS)
@@ -39,8 +40,13 @@ class Kinds(unittest.TestCase):
         self.assertEqual(Schema.from_dict(new.to_dict()).kinds, 18)
 
     def test_expanded_net_gives_the_old_outputs_on_old_kind_records(self):
-        old = schema_of(12, 40, BASE_KINDS)
-        new = schema_of(17, 40 + NK_COLS, 18)
+        for k_old, k_new in ((13, 18), (13, 21), (18, 21)):
+            with self.subTest(k_old=k_old, k_new=k_new):
+                self._expanded(k_old, k_new)
+
+    def _expanded(self, k_old, k_new):
+        old = schema_of(12 + k_old - 13, 40 + extra_opt(k_old), k_old)
+        new = schema_of(12 + k_new - 13, 40 + extra_opt(k_new), k_new)
         torch.manual_seed(0)
         cfg = Config(d=16, heads=2, ff=32, pool="mean")
         net_old = Net(old, cfg).eval()

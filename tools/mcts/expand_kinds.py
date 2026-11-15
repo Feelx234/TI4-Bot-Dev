@@ -1,9 +1,11 @@
-"""Widen a net of the 13 old tree kinds to the new kinds of docs/MCTS_NEWKINDS.md (18): zero input columns, nothing else changes.
+"""Widen a net of the 13 old tree kinds (or of the 18 first new kinds) to the layout of docs/MCTS_NEWKINDS.md (21 kinds, the fused
+layout; or 18): zero input columns, nothing else changes.
 
-    /root/mcts-venv/bin/python tools/mcts/expand_kinds.py IN.t4w OUT.t4w [--kinds 18] [--check SHARD_DIR]
+    /root/mcts-venv/bin/python tools/mcts/expand_kinds.py IN.t4w OUT.t4w [--kinds 21|18] [--check SHARD_DIR]
 
 * `glob_in` gets `kinds - 13` zero columns after the old global block (the new kinds' one-hot, written by the encoder after every other
-  global column), `p1` gets `NK_COLS` zero columns at the end (the new option columns). The header's dims get `kinds`, the wider `fg`
+  global column), `p1` gets the new option columns at the end (21 kinds: `NK_COLS` + `LOOK_COLS` + `PAIR_COLS`, from 13; from 18 the last two).
+   The header's dims get `kinds`, the wider `fg`
   and `fa`; the config and every other tensor are copied.
 * On a record of an old kind the expanded net gives exactly the old net's outputs (the extra columns are 0 there). On a new-kind record
   it plays an untrained prior: the warm start for training on data that contains the new kinds.
@@ -24,10 +26,9 @@ import torch  # noqa: E402
 
 from ti4mcts.export import read_weights, write_weights  # noqa: E402
 from ti4mcts.model import Config, Net  # noqa: E402
-from ti4mcts.schema import BASE_KINDS, NK_COLS, Schema  # noqa: E402
+from ti4mcts.schema import ALL_KINDS, Schema, extra_opt  # noqa: E402
 from ti4mcts.v3 import expand_kinds_state  # noqa: E402
 
-ALL_KINDS = 18
 
 
 def schema_of(dims: dict) -> Schema:
@@ -37,10 +38,10 @@ def schema_of(dims: dict) -> Schema:
 def expand(src: str, dst: str, kinds: int = ALL_KINDS) -> tuple[Net, Net]:
     header, weights = read_weights(src)
     old = schema_of(header["dims"])
-    if old.kinds != BASE_KINDS:
+    if old.kinds >= kinds:
         raise SystemExit(f"{src}: has {old.kinds} kinds already")
     extra = kinds - old.kinds
-    new = schema_of({**header["dims"], "kinds": kinds, "fg": old.fg + extra, "fa": old.fa + (NK_COLS if extra else 0)})
+    new = schema_of({**header["dims"], "kinds": kinds, "fg": old.fg + extra, "fa": old.fa + extra_opt(kinds) - extra_opt(old.kinds)})
     cfg = Config.from_dict(header["config"])
     state = {k: torch.from_numpy(np.array(v)) for k, v in weights.items()}
     net_old = Net(old, cfg)

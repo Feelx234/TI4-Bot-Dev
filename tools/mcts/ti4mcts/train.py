@@ -27,7 +27,8 @@ from .synth import write_synthetic
 
 TREE_KINDS = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry", "secondary", "research", "construct",
               # docs/MCTS_NEWKINDS.md (appended; `TreeKind::ALL` order)
-              "diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent"]
+              "diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent",
+              "window", "legendary_use", "retreat_announce"]
 
 
 def evaluate(net: Net, shards: list[Shard], index, batch: int) -> dict:

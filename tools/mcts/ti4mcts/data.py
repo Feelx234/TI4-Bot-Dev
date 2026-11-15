@@ -60,7 +60,7 @@ def target_schema(schema: Schema) -> Schema:
     """The schema the net is built for: the shards' own, or their view as the target version (and kinds)."""
     from dataclasses import replace
 
-    from .schema import BASE_KINDS, NK_COLS
+    from .schema import extra_opt
 
     out = schema
     if TARGET_VERSION is not None and TARGET_VERSION != schema.feature_version:
@@ -68,9 +68,11 @@ def target_schema(schema: Schema) -> Schema:
             raise ValueError("a feature view needs version 3 or newer shards")
         out = schema.as_version(TARGET_VERSION)
     if TARGET_KINDS is not None and TARGET_KINDS != out.kinds:
-        if out.kinds != BASE_KINDS or TARGET_KINDS < BASE_KINDS:
+        if TARGET_KINDS < out.kinds:
             raise ValueError(f"a {out.kinds}-kind shard has no view with {TARGET_KINDS} kinds")
-        out = replace(out, kinds=TARGET_KINDS, fg=out.fg + TARGET_KINDS - BASE_KINDS, fa=out.fa + NK_COLS, names={})
+        # Every added column comes after the shard's columns of its block (global: the kind one-hot; option: the new-kind, look-ahead and
+        # pair columns), so the view is a zero fill.
+        out = replace(out, kinds=TARGET_KINDS, fg=out.fg + TARGET_KINDS - out.kinds, fa=out.fa + extra_opt(TARGET_KINDS) - extra_opt(out.kinds), names={})
     return out
 
 

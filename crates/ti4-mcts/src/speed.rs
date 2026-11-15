@@ -375,6 +375,9 @@ mod tests {
         assert_eq!(at((256, 64), &[], TreeKind::JolnarAgent), (256, 64));
         assert_eq!(at((256, 64), &[], TreeKind::Diplomacy), (256, 64));
         assert_eq!(at((64, 16), &[], TreeKind::Retreat), (64, 16));
+        assert_eq!(at((64, 16), &[], TreeKind::RetreatAnnounce), (64, 16));
+        assert_eq!(at((256, 64), &[], TreeKind::Window), (16, 4));
+        assert_eq!(at((256, 64), &[], TreeKind::LegendaryUse), (16, 4));
         // `all` leaves the new kinds at their defaults; a rule naming one wins.
         assert_eq!(at((64, 16), &["all@32/8"], TreeKind::JolnarHero), (256, 64));
         assert_eq!(at((64, 16), &["all@32/8"], TreeKind::Menu), (32, 8));

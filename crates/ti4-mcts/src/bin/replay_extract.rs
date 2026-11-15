@@ -70,6 +70,8 @@ struct Orig {
     vp: Vec<f32>,
     zo: Option<Vec<f32>>,
     tl: Option<Vec<f32>>,
+    /// The pair list of fused records (docs/MCTS_NEWKINDS.md), `[K, 2]`.
+    opt_pair: Option<Vec<i64>>,
 }
 
 fn load_orig(dir: &Path) -> Result<Orig, String> {
@@ -86,6 +88,7 @@ fn load_orig(dir: &Path) -> Result<Orig, String> {
         vp: rd("vp")?.f,
         zo: rd("zo").ok().map(|a| a.f),
         tl: rd("tl").ok().map(|a| a.f),
+        opt_pair: rd("opt_pair").ok().map(|a| a.i),
     })
 }
 
@@ -136,7 +139,24 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
             "on" => true,
             _ => log.hgate.get(actor).is_some_and(|g| *g != 0),
         };
-        let enc = encoders[actor.min(7)].get_or_insert_with(|| Encoder::with_version(version).with_home_gate(gate).with_kinds(kinds)).encode(&seen, choice);
+        let encoder = encoders[actor.min(7)].get_or_insert_with(|| Encoder::with_version(version).with_home_gate(gate).with_kinds(kinds));
+        // A fused record: its pairs at the replayed position; a fused layout's other records: the look-ahead columns (docs/MCTS_NEWKINDS.md).
+        let (a, b) = (o.opt_off[row] as usize, o.opt_off[row + 1] as usize);
+        let pairs: Option<Vec<(usize, Option<usize>)>> = o.opt_pair.as_ref().map(|op| (a..b).map(|j| (op[2 * j] as usize, usize::try_from(op[2 * j + 1]).ok())).collect());
+        let mut enc = Encoded::default();
+        match pairs.filter(|p| p.iter().any(|x| x.1.is_some())) {
+            Some(prs) => {
+                let ok = ti4_mcts::fuse::from_pairs(p, choice, &prs).is_some_and(|f| ti4_mcts::fuse::encode_fused(encoder, p, choice, &f, &mut enc).is_ok());
+                if !ok {
+                    bad.get_or_insert(format!("decision {n}: the fused pairs do not replay"));
+                    return;
+                }
+            }
+            None => {
+                let look = if kinds > ti4_mcts_features::kind::KINDS_18 { ti4_mcts::fuse::lookahead(p, choice) } else { None };
+                encoder.encode_into_look(&seen, choice, &mut enc, look.as_deref());
+            }
+        }
         if names.is_none() {
             names = Some(encode::column_names_vk(&seen, choice, version, kinds));
         }

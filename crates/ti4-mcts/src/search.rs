@@ -101,11 +101,12 @@ pub struct Config {
 /// * `target` (action-card, legendary, relic targets): at most 16/4 (the minor-kind budget of the S5 schedule);
 /// * `jolnar_hero` (Rin's swap, a one-off power spike; user 2026-11-15: a major kind): 256/64, the deep budget of S5's menu + activate;
 /// * `jolnar_agent` (Doctor Sucaban: a resource against board presence): at least 64/16;
-/// * `diplomacy`, `retreat`: the plain budget (S5's "rest", 64/16 on the S5 seats).
+/// * `diplomacy`, `retreat`, `retreat_announce` (stay or retreat: the fleet's fate): the plain budget (S5's "rest", 64/16 on the S5 seats);
+/// * the fused `window` (play a reaction card, and which) and `legendary_use` (a free ability, and its target): at most 16/4, as the targets.
 #[must_use]
 pub const fn new_kind_sims(kind: TreeKind, plain: (usize, usize)) -> (usize, usize) {
     match kind {
-        TreeKind::Target => (if plain.0 < 16 { plain.0 } else { 16 }, if plain.1 < 4 { plain.1 } else { 4 }),
+        TreeKind::Target | TreeKind::Window | TreeKind::LegendaryUse => (if plain.0 < 16 { plain.0 } else { 16 }, if plain.1 < 4 { plain.1 } else { 4 }),
         TreeKind::JolnarHero => (256, 64),
         TreeKind::JolnarAgent => (if plain.0 > 64 { plain.0 } else { 64 }, if plain.1 > 16 { plain.1 } else { 16 }),
         _ => plain,
@@ -276,6 +277,9 @@ pub struct Stats {
     pub minor_answered: u64,
     pub rollout_major: u64,
     pub minor_evals: u64,
+    /// Fused nodes (docs/MCTS_NEWKINDS.md) and their pairs with a follow-up option.
+    pub fused_nodes: u64,
+    pub fused_pairs: u64,
 }
 
 /// How deep the simulations went, counted per backed-up simulation from the root to where its value came from: the major decisions
@@ -364,6 +368,8 @@ impl Stats {
         self.minor_answered += o.minor_answered;
         self.rollout_major += o.rollout_major;
         self.minor_evals += o.minor_evals;
+        self.fused_nodes += o.fused_nodes;
+        self.fused_pairs += o.fused_pairs;
     }
 
     /// The depth and speed summary as JSON (reports).
@@ -405,6 +411,10 @@ impl Stats {
 /// What a search found at the root.
 #[derive(Debug, Clone)]
 pub struct SearchResult {
+    /// A fused root (docs/MCTS_NEWKINDS.md): the chosen pair's follow-up pick and option, and the root's pairs (`cands[i]` is pair `i`'s
+    /// first option; `policy` is over the pairs).
+    pub second: Option<(Pick, ti4_engine_core::choice::Opt)>,
+    pub fused: Option<std::rc::Rc<crate::fuse::Fused>>,
     /// The chosen candidate (index into `cands`), its option index and pick.
     pub chosen: usize,
     pub option: usize,
@@ -511,9 +521,19 @@ pub fn new_root(pos: Position, cands: Vec<usize>, last_move: Option<(u8, MoveKey
 fn decision_body(pos: &Position, cands: Vec<usize>, last_move: Option<(u8, MoveKey)>, key: u64, eval: &mut dyn Evaluator, stats: &mut Stats) -> Result<Body, String> {
     let choice = pos.choice().ok_or("no question")?.clone();
     let kind = tree_kind_of(&choice).ok_or("no tree kind")?;
+    // A fused kind: the candidates become pairs when some option has an immediate follow-up of the same seat (`crate::fuse`).
+    let fused = if kind.is_fused() { crate::fuse::fuse(pos, &choice, &cands).map(std::rc::Rc::new) } else { None };
+    let cands = fused.as_ref().map_or(cands, |f| (0..f.pairs.len()).map(|p| f.first_opt(p)).collect());
     let picks: Vec<Pick> = cands.iter().map(|&i| choice.pick(i).ok_or_else(|| format!("option {i} has no pick"))).collect::<Result<_, _>>()?;
     let t = Instant::now();
-    let e = eval.evaluate(pos, &choice, &cands, key)?;
+    let e = match &fused {
+        Some(f) => {
+            stats.fused_nodes += 1;
+            stats.fused_pairs += f.fused_pairs() as u64;
+            eval.evaluate_fused(pos, &choice, f, key)?
+        }
+        None => eval.evaluate(pos, &choice, &cands, key)?,
+    };
     stats.eval_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
     stats.evals += 1;
     if e.logits.len() != cands.len() {
@@ -522,7 +542,7 @@ fn decision_body(pos: &Position, cands: Vec<usize>, last_move: Option<(u8, MoveK
     let actor = choice.actor.0;
     let v_hat = to_absolute(&e.value, usize::from(actor) % SEATS);
     let k = cands.len();
-    Ok(Body::Decision(Box::new(Dec { actor, choice, kind, cands, picks, logits: e.logits, v_hat, children: vec![None; k], dead: vec![false; k], last_move })))
+    Ok(Body::Decision(Box::new(Dec { actor, choice, kind, cands, picks, logits: e.logits, v_hat, children: vec![None; k], dead: vec![false; k], last_move, fused })))
 }
 
 /// The hit classes of a roll group, the small ones merged into the neighbour towards the mean.
@@ -596,6 +616,10 @@ impl<'a> Searcher<'a> {
             (Body::Decision(d), Edge::Pick(slot)) => {
                 let pick = d.picks[slot];
                 p.answer(pick)?;
+                // A pair of a fused node: the follow-up's pick right after (the fork asked exactly that follow-up).
+                if let Some(second) = d.second(slot) {
+                    p.answer(second)?;
+                }
                 after_pick(&d.choice, d.choice.opts.as_slice().get(d.cands[slot]))
             }
             (Body::Chance(c), Edge::Class(slot)) => {
@@ -1231,6 +1255,8 @@ impl<'a> Searcher<'a> {
         self.stats.sims += sims as u64;
         self.stats.wall_ns += u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         Ok(SearchResult {
+            second: d.fused.as_ref().and_then(|f| f.second(chosen)),
+            fused: d.fused.clone(),
             chosen,
             option: d.cands[chosen],
             pick: d.picks[chosen],

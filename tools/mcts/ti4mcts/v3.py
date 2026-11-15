@@ -99,7 +99,7 @@ def expand_kinds_state(state: dict, old: Schema, new: Schema) -> dict:
     the new kind one-hot (after every old global column: `glob_in` is `[global block, ask embedding]`, so they go at `old.fg`) and for the
     new option columns (the end of `p1`'s input `[h, sys token, obj token, option-kind embedding, option block]`). The expanded net gives
     exactly the old outputs on every record of an old kind (its extra columns are 0)."""
-    from .schema import NK_COLS
+    from .schema import extra_opt
 
     if old.feature_version != new.feature_version or (old.fs, old.fp, old.fo) != (new.fs, new.fp, new.fo):
         raise ValueError("expand the feature version first, then the kinds")
@@ -108,7 +108,7 @@ def expand_kinds_state(state: dict, old: Schema, new: Schema) -> dict:
     extra = new.kinds - old.kinds
     if new.fg != old.fg + extra:
         raise ValueError(f"global width {new.fg} is not {old.fg} + {extra}")
-    add_fa = NK_COLS if old.kinds == 13 and new.kinds > 13 else 0
+    add_fa = extra_opt(new.kinds) - extra_opt(old.kinds)
     if new.fa != old.fa + add_fa:
         raise ValueError(f"option width {new.fa} is not {old.fa} + {add_fa}")
     out = dict(state)

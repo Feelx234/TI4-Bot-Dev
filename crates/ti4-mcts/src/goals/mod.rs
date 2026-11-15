@@ -459,6 +459,13 @@ impl Evaluator for GoalEvaluator {
         Ok(e)
     }
 
+    fn evaluate_fused(&mut self, pos: &Position, choice: &Choice, fused: &crate::fuse::Fused, key: u64) -> Result<Evaluation, String> {
+        let mut e = self.inner.evaluate_fused(pos, choice, fused, key)?;
+        let k = (usize::from(self.seat) + crate::value::SEATS - usize::from(choice.actor.0)) % crate::value::SEATS;
+        e.value[k] += self.gw * self.head.goal_value(&pos.seen_for(Seat(self.seat)), Seat(self.seat)) / self.head.scale();
+        Ok(e)
+    }
+
     fn name(&self) -> String {
         format!("{}+goal:{}", self.inner.name(), self.head.name())
     }

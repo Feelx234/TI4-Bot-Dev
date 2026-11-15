@@ -62,6 +62,8 @@ pub struct Recorder {
     enc: Encoder,
     version: u32,
     kinds: usize,
+    /// Fused searches not recorded (the real position's forks asked other follow-ups, or the layout has no pair columns).
+    pub skipped_fused: u64,
 }
 
 impl Recorder {
@@ -74,7 +76,7 @@ impl Recorder {
     #[must_use]
     pub fn with_version(game: u64, seed: u64, net: u32, version: u32) -> Self {
         let kinds = record_kinds_from_env();
-        Self { game, seed, net, samples: Vec::new(), record_fast: false, names: None, enc: Encoder::with_version(version).with_kinds(kinds), version, kinds }
+        Self { game, seed, net, samples: Vec::new(), record_fast: false, names: None, enc: Encoder::with_version(version).with_kinds(kinds), version, kinds, skipped_fused: 0 }
     }
 
     /// Note a search of the question `choice` at the real position `pos`.
@@ -86,12 +88,41 @@ impl Recorder {
             && r.kind.index() < self.kinds
             && let Some(seen) = pos.seen()
         {
-            let mut enc = self.enc.encode(&seen, choice);
+            let fused_layout = self.kinds > ti4_mcts_features::kind::KINDS_18;
+            let mut enc = encode::Encoded::default();
+            if let Some(f) = r.fused.as_ref().filter(|_| fused_layout) {
+                // A fused root: its pairs again at the real position (the search ran on a determinised copy; the actor's view is the same).
+                let Some(f) = crate::fuse::refuse_at(pos, choice, f) else {
+                    self.skipped_fused += 1;
+                    self.samples.push(sample);
+                    return;
+                };
+                if crate::fuse::encode_fused(&mut self.enc, pos, choice, &f, &mut enc).is_err() {
+                    self.skipped_fused += 1;
+                    self.samples.push(sample);
+                    return;
+                }
+            } else if r.fused.is_some() {
+                // A pair target in a layout without pair columns: not recordable.
+                self.skipped_fused += 1;
+                self.samples.push(sample);
+                return;
+            } else {
+                let look = if fused_layout { crate::fuse::lookahead(pos, choice) } else { None };
+                self.enc.encode_into_look(&seen, choice, &mut enc, look.as_deref());
+            }
+            let fused = r.fused.is_some();
             if self.names.is_none() {
                 self.names = Some(encode::column_names_vk(&seen, choice, self.version, self.kinds));
             }
             let mut pi = vec![0.0; enc.k()];
-            for (c, p) in r.cands.iter().zip(&r.policy) {
+            if fused {
+                // The rows are the pairs, in the root's candidate order.
+                for (slot, p) in pi.iter_mut().zip(&r.policy) {
+                    *slot = *p;
+                }
+            }
+            for (c, p) in r.cands.iter().zip(&r.policy).filter(|_| !fused) {
                 if let Some(slot) = pi.get_mut(*c) {
                     *slot = *p;
                 }
@@ -113,12 +144,12 @@ impl Recorder {
                 ask_kind: enc.ask_kind,
                 tree_kind: i8::try_from(r.kind.index()).unwrap_or(-1),
                 smart: true,
-                picked: u16::try_from(r.option).unwrap_or(u16::MAX),
+                picked: u16::try_from(if fused { r.chosen } else { r.option }).unwrap_or(u16::MAX),
                 decision: u32::try_from(pos.decisions()).unwrap_or(u32::MAX),
                 net: self.net,
                 sims: u32::try_from(r.budget).unwrap_or(u32::MAX),
                 rel,
-                played: u16::try_from(r.option).unwrap_or(u16::MAX),
+                played: u16::try_from(if fused { r.chosen } else { r.option }).unwrap_or(u16::MAX),
                 noise: false,
             };
             sample.record = Some(Record { enc, pi, meta });

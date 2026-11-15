@@ -1244,6 +1244,7 @@ pub mod plain_shard {
                 opt_kind: i16s(&opt_kind.i[lo..hi]),
                 opt_ptr: i16s(&opt_ptr.i[lo * ptrs..hi * ptrs]),
                 mask: opt_mask.i[lo..hi].iter().map(|m| *m != 0).collect(),
+                opt_pair: Vec::new(),
             });
         }
         Ok(out)

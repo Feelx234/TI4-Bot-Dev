@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use ti4_engine_core::choice::{cards, combat, leaders, legendary, objectives, relic, strategy, tactical, turn, Ask, Choice};
+use ti4_engine_core::choice::{cards, combat, leaders, legendary, objectives, reaction, relic, strategy, tactical, turn, Ask, Choice, Opt};
 
 /// The ask kinds the tree decides; every other ask is answered by the rule bot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -54,10 +54,21 @@ pub enum TreeKind {
     /// Doctor Sucaban (Jol-Nar agent): `Strategy(SucabanOffer)` (exhaust or decline) and `Strategy(SucabanTrade)` (which infantry is removed
     /// for 1 resource off the research, or stop).
     JolnarAgent,
+    // ---- The fused kinds (docs/MCTS_NEWKINDS.md, "Fusion"): the search may answer the question and its immediate follow-up of the same
+    // seat as one pair (`ti4_mcts::fuse`).
+    /// An action-card reaction window: `Reaction(Window)` whose options include the seat's action-card slot (`reaction:`), and its
+    /// follow-up `Reaction(PlayCard)` (which card). Pass, or play (and which card).
+    Window,
+    /// `Legendary(Offer)`: use a legendary planet's ability (fused with its follow-up, a `target` question) or decline.
+    LegendaryUse,
+    /// `Combat(AnnounceRetreat)`: stay or announce a retreat (fused with the destination when it is asked at once, else two-step).
+    RetreatAnnounce,
 }
 
 /// The tree kinds of every net before docs/MCTS_NEWKINDS.md (the one-hot of their global block is this long).
 pub const BASE_KINDS: usize = 13;
+/// The kinds of the first new layout (no fusion): 18.
+pub const KINDS_18: usize = 18;
 
 thread_local! {
     /// The tree kinds the current seat's net knows (a prefix of [`TreeKind::ALL`]) and the seat whose new-kind questions are tree
@@ -97,7 +108,7 @@ pub fn scope(known: usize, own: Option<u8>) -> Scope {
 }
 
 impl TreeKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::Draft,
         Self::Menu,
         Self::Closing,
@@ -116,6 +127,9 @@ impl TreeKind {
         Self::Target,
         Self::Retreat,
         Self::JolnarAgent,
+        Self::Window,
+        Self::LegendaryUse,
+        Self::RetreatAnnounce,
     ];
 
     #[must_use]
@@ -139,6 +153,9 @@ impl TreeKind {
             Self::Target => "target",
             Self::Retreat => "retreat",
             Self::JolnarAgent => "jolnar_agent",
+            Self::Window => "window",
+            Self::LegendaryUse => "legendary_use",
+            Self::RetreatAnnounce => "retreat_announce",
         }
     }
 
@@ -152,6 +169,12 @@ impl TreeKind {
     #[must_use]
     pub const fn is_new(self) -> bool {
         self.index() >= BASE_KINDS
+    }
+
+    /// A fused kind (its node's candidates may be pairs: the question and its follow-up).
+    #[must_use]
+    pub const fn is_fused(self) -> bool {
+        matches!(self, Self::Window | Self::LegendaryUse | Self::RetreatAnnounce)
     }
 }
 
@@ -201,8 +224,21 @@ pub const fn ask_tree_kind(ask: &Ask) -> Option<TreeKind> {
         ) => Some(TreeKind::Target),
         Ask::Combat(combat::Ask::RetreatTo { .. } | combat::Ask::Withdraw { .. }) => Some(TreeKind::Retreat),
         Ask::Strategy(strategy::Ask::SucabanOffer { .. } | strategy::Ask::SucabanTrade) => Some(TreeKind::JolnarAgent),
+        Ask::Reaction(reaction::Ask::PlayCard { .. }) => Some(TreeKind::Window),
+        Ask::Legendary(legendary::Ask::Offer { .. }) => Some(TreeKind::LegendaryUse),
+        Ask::Combat(combat::Ask::AnnounceRetreat { .. }) => Some(TreeKind::RetreatAnnounce),
         _ => None,
     }
+}
+
+/// The full tree kind of a choice (no scope): [`ask_tree_kind`], and a reaction window that offers the seat's action-card slot is a
+/// [`TreeKind::Window`] (the other ability windows stay with the rule bot).
+#[must_use]
+pub fn choice_tree_kind(choice: &Choice) -> Option<TreeKind> {
+    ask_tree_kind(&choice.ask).or_else(|| {
+        let slot = |o: &Opt| matches!(o, Opt::Reaction(reaction::Opt::Ability(reaction::AbilityId { kind: reaction::AbilityKind::Reaction, .. })));
+        (matches!(choice.ask, Ask::Reaction(reaction::Ask::Window { .. })) && choice.opts.iter().any(slot)).then_some(TreeKind::Window)
+    })
 }
 
 /// [`ask_tree_kind`] within the thread's known kinds ([`scope`]; no seat check).
@@ -215,13 +251,16 @@ pub fn tree_kind(ask: &Ask) -> Option<TreeKind> {
 /// stay with the opponent model, the rule bot: docs/MCTS_NEWKINDS.md).
 #[must_use]
 pub fn tree_kind_of(choice: &Choice) -> Option<TreeKind> {
-    tree_kind_at(&choice.ask, choice.actor.0)
+    scoped(choice_tree_kind(choice)?, choice.actor.0)
 }
 
-/// [`tree_kind_of`] of an ask asked of the seat `actor`.
+/// [`tree_kind_of`] of an ask asked of the seat `actor` (by the ask alone: a reaction window is no kind here).
 #[must_use]
 pub fn tree_kind_at(ask: &Ask, actor: u8) -> Option<TreeKind> {
-    let k = ask_tree_kind(ask)?;
+    scoped(ask_tree_kind(ask)?, actor)
+}
+
+fn scoped(k: TreeKind, actor: u8) -> Option<TreeKind> {
     if !k.is_new() {
         return Some(k);
     }
@@ -309,7 +348,11 @@ mod tests {
             }
             assert_eq!(tree_kind(&ask), None, "the scope is restored");
         }
-        assert_eq!(ask_tree_kind(&Ask::Legendary(legendary::Ask::Offer { when: legendary::When::EndOfTurn })), None, "the offer stays with the rule bot");
+        assert_eq!(ask_tree_kind(&Ask::Legendary(legendary::Ask::Offer { when: legendary::When::EndOfTurn })), Some(TreeKind::LegendaryUse), "the offer is the fused kind");
+        assert_eq!(ask_tree_kind(&Ask::Combat(combat::Ask::AnnounceRetreat { system: System::ALL[0], forced: false, ships: 2 })), Some(TreeKind::RetreatAnnounce));
+        assert_eq!(ask_tree_kind(&Ask::Reaction(reaction::Ask::PlayCard { event: ti4_engine_core::state::EventKind::ActionCardPlayed, relation: reaction::Relation::When })), Some(TreeKind::Window));
+        assert_eq!(ask_tree_kind(&Ask::Reaction(reaction::Ask::Window { event: ti4_engine_core::state::EventKind::ActionCardPlayed, relation: reaction::Relation::When })), None, "a window is a kind by its options (choice_tree_kind)");
+        assert!(TreeKind::ALL.iter().filter(|k| k.is_fused()).map(|k| k.index()).eq([18, 19, 20]));
         assert_eq!(ask_tree_kind(&Ask::Relic(relic::Ask::TokenPool)), None);
         let trade = Ask::Strategy(strategy::Ask::SucabanTrade);
         let _s = scope(TreeKind::ALL.len(), Some(2));

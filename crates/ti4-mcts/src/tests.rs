@@ -74,6 +74,7 @@ fn hand_tree() -> (Tree, u8) {
             children: vec![None; 3],
             dead: vec![false; 3],
             last_move: None,
+            fused: None,
         })),
         waste: crate::waste::NodeWaste::default(),
     });

@@ -16,7 +16,7 @@ use ti4_engine_core::state::{ObjectiveRef, Phase, Piece};
 use ti4_engine_core::Seat;
 
 use crate::filter;
-use crate::kind::{self, TreeKind, BASE_KINDS};
+use crate::kind::{self, TreeKind, BASE_KINDS, KINDS_18};
 use crate::v3::{self, Acc, V3Frame};
 use crate::v4::{self, V4Frame};
 
@@ -112,7 +112,8 @@ impl Layout {
     /// [`Self::of`] with `kinds` tree kinds (`BASE_KINDS..=TreeKind::ALL.len()`; `None` outside).
     #[must_use]
     pub const fn with_kinds(version: u32, kinds: usize) -> Option<Self> {
-        if kinds < BASE_KINDS || kinds > TreeKind::ALL.len() {
+        // The layouts that exist: the old one, the first new kinds (18), the fused kinds (21).
+        if kinds != BASE_KINDS && kinds != KINDS_18 && kinds != TreeKind::ALL.len() {
             return None;
         }
         match Self::of(version) {
@@ -122,12 +123,30 @@ impl Layout {
                 if kinds > BASE_KINDS {
                     l.fa += NK_COLS;
                 }
+                if kinds > KINDS_18 {
+                    l.fa += LOOK_COLS + PAIR_COLS;
+                }
                 Some(l)
             }
             None => None,
         }
     }
+
+    /// Whether this layout has the look-ahead and pair columns (the fused kinds).
+    #[must_use]
+    pub const fn fused(&self) -> bool {
+        self.kinds > KINDS_18
+    }
 }
+
+/// The look-ahead columns of the fused layout (per option; filled by the caller, which has the position: `ti4_mcts::fuse::lookahead`):
+/// the option opens a follow-up question of the same seat, its option count (`ln(1+n)/3`), the best planet worth among them (`/6`).
+pub const LOOK_COLS: usize = 3;
+/// The pair columns of the fused layout: the follow-up option's own columns (the option block up to the new-kind columns, `FA + NK_COLS`)
+/// and a flag that the row is a pair. Zero on every row that is no pair.
+pub const PAIR_COLS: usize = FA + NK_COLS + 1;
+/// The columns of one option row before the pair columns (fused layout).
+pub const BASE_ROW: usize = FA + NK_COLS + LOOK_COLS;
 
 /// The option columns of the new kinds (docs/MCTS_NEWKINDS.md), present when a layout has more than [`BASE_KINDS`] kinds; zero on the
 /// options of the old kinds.
@@ -199,6 +218,45 @@ pub struct Encoded {
     pub opt_ptr: Vec<i16>,
     /// `[K]`: the option survives the hard filter (all true outside the activations).
     pub mask: Vec<bool>,
+    /// `[K, 2]` on a fused node's record (docs/MCTS_NEWKINDS.md): per row the option of the question and the option of its follow-up
+    /// (-1: none). Empty on every other record.
+    pub opt_pair: Vec<i16>,
+}
+
+/// The rows of a fused node: one per pair `(first, second)`, `first` an option of `base`'s question, `second` an option (row) of the
+/// follow-up's encoding `follow[f]` (`None`: the first option alone). A row is `base`'s row of `first` up to the pair columns, then the
+/// follow-up row's first `FA + NK_COLS` columns and the flag 1. Pointers: `first`'s, a missing one from the follow-up option. The kind id
+/// is `first`'s. Everything else is `base`'s. `fa` is the fused layout's option width.
+#[must_use]
+pub fn fuse_rows(base: &Encoded, pairs: &[(usize, Option<(usize, usize)>)], follow: &[Encoded], fa: usize) -> Encoded {
+    let mut e = Encoded { opt: Vec::with_capacity(pairs.len() * fa), opt_kind: Vec::new(), opt_ptr: Vec::new(), mask: Vec::new(), opt_pair: Vec::new(), ..base.clone() };
+    let w2 = FA + NK_COLS;
+    for &(first, second) in pairs {
+        let row = &base.opt[first * fa..(first + 1) * fa];
+        e.opt.extend_from_slice(&row[..BASE_ROW]);
+        let mut ptr = [base.opt_ptr[first * PTRS], base.opt_ptr[first * PTRS + 1], base.opt_ptr[first * PTRS + 2]];
+        match second.and_then(|(f, j)| follow.get(f).map(|x| (x, j))) {
+            Some((fe, j)) => {
+                let fw = fe.opt.len() / fe.k().max(1);
+                e.opt.extend_from_slice(&fe.opt[j * fw..j * fw + w2]);
+                e.opt.push(1.0);
+                for (k, p) in ptr.iter_mut().enumerate() {
+                    if *p < 0 {
+                        *p = fe.opt_ptr[j * PTRS + k];
+                    }
+                }
+                e.opt_pair.extend_from_slice(&[i16::try_from(first).unwrap_or(-1), i16::try_from(j).unwrap_or(-1)]);
+            }
+            None => {
+                e.opt.extend(std::iter::repeat_n(0.0, PAIR_COLS));
+                e.opt_pair.extend_from_slice(&[i16::try_from(first).unwrap_or(-1), -1]);
+            }
+        }
+        e.opt_kind.push(base.opt_kind[first]);
+        e.opt_ptr.extend_from_slice(&ptr);
+        e.mask.push(base.mask[first]);
+    }
+    e
 }
 
 impl Encoded {
@@ -697,7 +755,7 @@ fn global_block(s: &mut impl Sink, seen: &Seen<'_>, f: Option<&Frame>, choice: &
     // The kind of the ask as the layout knows it (no thread scope: the encoding describes the ask). A kind beyond the layout's is a
     // delegated ask, as for the nets before it.
     let kinds = f.map_or(BASE_KINDS, |f| f.kinds);
-    let tk = kind::ask_tree_kind(&choice.ask).filter(|k| k.index() < kinds);
+    let tk = kind::choice_tree_kind(choice).filter(|k| k.index() < kinds);
     for k in &TreeKind::ALL[..BASE_KINDS] {
         s.put(b(tk == Some(*k)), &|| format!("ask_{}", k.name()));
     }
@@ -716,7 +774,7 @@ fn global_block(s: &mut impl Sink, seen: &Seen<'_>, f: Option<&Frame>, choice: &
 }
 
 #[allow(clippy::too_many_arguments)]
-fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, o: &Opt, keep: bool, why: u8, ptr: &mut [i16; PTRS], objs: &[ObjectiveRef]) {
+fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: Option<TreeKind>, o: &Opt, keep: bool, why: u8, ptr: &mut [i16; PTRS], objs: &[ObjectiveRef], look: [f32; LOOK_COLS]) {
     s.put(b(o.is_decline()), &|| "decline".into());
     s.put(b(matches!(o, Opt::Done)), &|| "done".into());
     s.put(b(keep), &|| "kept".into());
@@ -724,7 +782,7 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, o: &Op
     s.put(b(why & filter::PRODUCE != 0), &|| "why_produce".into());
     s.put(b(why & filter::SHOOT != 0), &|| "why_shoot".into());
     // A question of a new kind under a layout that knows it (docs/MCTS_NEWKINDS.md): its options also name their systems and planets.
-    let nk = f.kinds > BASE_KINDS && kind::ask_tree_kind(ask).is_some_and(|k| k.is_new() && k.index() < f.kinds);
+    let nk = f.kinds > BASE_KINDS && full.is_some_and(|k| k.is_new() && k.index() < f.kinds);
     // The system the option is about.
     let system = match o {
         Opt::Tactical(tactical::Opt::Move { origin, .. }) => Some(*origin),
@@ -800,6 +858,28 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, o: &Op
     research_cols(s, o);
     if f.kinds > BASE_KINDS {
         nk_cols(s, f, ask, o, nk);
+    }
+    if f.kinds > KINDS_18 {
+        s.put(look[0], &|| "look_follow".into());
+        s.put(look[1], &|| "look_targets".into());
+        s.put(look[2], &|| "look_best".into());
+        // The pair part: zero here; `fuse_rows` fills it on a fused node's pair rows (the names are set by `column_names_vk`).
+        for i in 0..PAIR_COLS {
+            s.put(0.0, &|| format!("pair_{i}"));
+        }
+    }
+}
+
+/// The planet an option names, of any question (the look-ahead's best-target score, `ti4_mcts::fuse::lookahead`).
+#[must_use]
+pub fn named_planet(o: &Opt) -> Option<Planet> {
+    match o {
+        Opt::Cards(cards::Opt::Spot(_, planet) | cards::Opt::Troop { planet, .. })
+        | Opt::Legendary(legendary::Opt::Take(_, planet) | legendary::Opt::OnPlanet(planet, _))
+        | Opt::Strategy(strategy::Opt::Infantry { planet: Some(planet), .. } | strategy::Opt::Annex(_, planet) | strategy::Opt::Structure { planet, .. } | strategy::Opt::Ready(planet, _))
+        | Opt::Relic(relic::Opt::Planet(planet, _) | relic::Opt::Destroy(planet, _) | relic::Opt::Attach(planet, _))
+        | Opt::Leaders(leaders::Opt::Planet(planet, _) | leaders::Opt::HeroPlanet(planet, _) | leaders::Opt::Devour(_, planet) | leaders::Opt::YinSpot(_, planet)) => Some(*planet),
+        _ => None,
     }
 }
 
@@ -1171,10 +1251,15 @@ impl Encoder {
 
     /// [`encode_into`].
     pub fn encode_into(&mut self, seen: &Seen<'_>, choice: &Choice, e: &mut Encoded) {
+        self.encode_into_look(seen, choice, e, None);
+    }
+
+    /// [`Self::encode_into`] with the look-ahead columns of the fused layout per option (`None`: zero; ignored by the other layouts).
+    pub fn encode_into_look(&mut self, seen: &Seen<'_>, choice: &Choice, e: &mut Encoded, look: Option<&[[f32; LOOK_COLS]]>) {
         let mut f = Frame::cached_v(seen, choice.actor, &mut self.map, self.version);
         f.hgate = self.hgate;
         f.kinds = self.kinds;
-        encode_frame(seen, choice, &f, e);
+        encode_frame_look(seen, choice, &f, e, look);
     }
 }
 
@@ -1205,6 +1290,10 @@ pub fn encode_into_v(seen: &Seen<'_>, choice: &Choice, e: &mut Encoded, version:
 
 /// The encoding on a frame already built (the version is the frame's: version 3 when it has the version-3 frame).
 fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
+    encode_frame_look(seen, choice, f, e, None);
+}
+
+fn encode_frame_look(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded, look: Option<&[[f32; LOOK_COLS]]>) {
     debug_assert_eq!(seen.me(), choice.actor, "the view must be the actor's");
     e.sys.clear();
     e.sys_id.clear();
@@ -1243,6 +1332,8 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
     global_block(&mut Vals(&mut e.glob), seen, Some(f), choice);
     e.ask_kind = bucket(&kind::ask_name(&choice.ask));
     let kept = filter::is_activation(&choice.ask).then(|| filter::activate_with(choice, &f.board, |system| f.movable(system)));
+    let full = kind::choice_tree_kind(choice);
+    e.opt_pair.clear();
     e.opt.clear();
     e.opt_kind.clear();
     e.opt_ptr.clear();
@@ -1251,7 +1342,8 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
         let keep = kept.as_ref().is_none_or(|k| k.keep[i]);
         let why = kept.as_ref().map_or(0, |k| k.why[i]);
         let mut ptr = [-1i16; PTRS];
-        option_block(&mut Vals(&mut e.opt), seen, f, &choice.ask, o, keep, why, &mut ptr, &objs);
+        let lk = look.and_then(|l| l.get(i).copied()).unwrap_or([0.0; LOOK_COLS]);
+        option_block(&mut Vals(&mut e.opt), seen, f, &choice.ask, full, o, keep, why, &mut ptr, &objs, lk);
         e.opt_kind.push(bucket(&opt_name(o)));
         e.opt_ptr.extend_from_slice(&ptr);
         e.mask.push(keep);
@@ -1286,6 +1378,14 @@ pub fn column_names_vk(seen: &Seen<'_>, choice: &Choice, version: u32, kinds: us
     global_block(&mut glob, seen, Some(&f), choice);
     let mut opt = Names::default();
     let mut ptr = [-1i16; PTRS];
-    option_block(&mut opt, seen, &f, &choice.ask, &Opt::Done, true, 0, &mut ptr, &[]);
-    [sys.0, seat.0, obj.0, glob.0, opt.0]
+    option_block(&mut opt, seen, &f, &choice.ask, kind::choice_tree_kind(choice), &Opt::Done, true, 0, &mut ptr, &[], [0.0; LOOK_COLS]);
+    let mut opt = opt.0;
+    if f.kinds > KINDS_18 {
+        // The pair part names the follow-up option's columns.
+        let base: Vec<String> = opt[..FA + NK_COLS].iter().map(|n| format!("pair_{n}")).collect();
+        opt.truncate(BASE_ROW);
+        opt.extend(base);
+        opt.push("pair_has_second".into());
+    }
+    [sys.0, seat.0, obj.0, glob.0, opt]
 }

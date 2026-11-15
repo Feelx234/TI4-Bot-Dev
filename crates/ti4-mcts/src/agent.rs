@@ -74,6 +74,11 @@ pub struct Counts {
     pub greedy: u64,
     /// Searched questions per tree kind (`TreeKind::index`).
     pub by_kind: [u64; ti4_mcts_features::kind::TreeKind::ALL.len()],
+    /// Fused searches (docs/MCTS_NEWKINDS.md) whose chosen pair had a follow-up, follow-ups answered from that pair, and pending
+    /// follow-ups the real game did not ask as expected (then decided normally).
+    pub fused_chosen: u64,
+    pub fused_second: u64,
+    pub fused_missed: u64,
 }
 
 /// The search seat.
@@ -104,6 +109,8 @@ pub struct MctsAgent {
     tree: Option<Tree>,
     cursor: Option<NodeId>,
     last_move: Option<(u8, MoveKey)>,
+    /// The follow-up option of the pair a fused search chose (seat, option): the next question of that seat is answered with it.
+    pending: Option<(u8, ti4_engine_core::choice::Opt)>,
 }
 
 impl MctsAgent {
@@ -127,6 +134,7 @@ impl MctsAgent {
             tree: None,
             cursor: None,
             last_move: None,
+            pending: None,
         }
     }
 
@@ -271,7 +279,8 @@ impl MctsAgent {
         self.counts.searched += 1;
         self.counts.by_kind[kind.index()] += 1;
         self.counts.full += u64::from(full);
-        if keep {
+        // A fused root's tree is not kept: its children are behind two answers (the cursor follows one at a time).
+        if keep && result.fused.is_none() {
             self.cursor = Some(tree.root);
             self.tree = Some(tree);
         }
@@ -291,6 +300,16 @@ impl SeatAgent for MctsAgent {
         // The tree kinds of this seat's net, the new ones at its own questions only (docs/MCTS_NEWKINDS.md); everything below (the
         // search, the encoders' notion of a tree question, the recorder) sees this scope.
         let _scope = ti4_mcts_features::kind::scope(self.cfg.kinds, Some(choice.actor.0));
+        // The follow-up of a fused pair: answered with the pair's second option when the game asks it (docs/MCTS_NEWKINDS.md).
+        if let Some((seat, opt)) = self.pending.take() {
+            if seat == choice.actor.0
+                && let Some(pick) = choice.opts.iter().position(|o| *o == opt).and_then(|j| choice.pick(j))
+            {
+                self.counts.fused_second += 1;
+                return Ok(Answer::Pick(pick).into());
+            }
+            self.counts.fused_missed += 1;
+        }
         if pos.table().seats.len() != SEATS {
             return Err(format!("the MCTS agent plays {SEATS}-seat tables, this one has {}", pos.table().seats.len()));
         }
@@ -341,7 +360,12 @@ impl SeatAgent for MctsAgent {
             self.cursor = None;
             cands[0]
         } else {
-            self.search(pos, choice, cands, lm)?.option
+            let r = self.search(pos, choice, cands, lm)?;
+            if let Some((_, opt)) = r.second {
+                self.pending = Some((actor, opt));
+                self.counts.fused_chosen += 1;
+            }
+            r.option
         };
         let pick = choice.pick(option).ok_or("the chosen option has no pick")?;
         self.last_move = after_pick(choice, choice.opts.as_slice().get(option));
@@ -359,6 +383,8 @@ impl SeatAgent for MctsAgent {
         let (Some(tree), Some(cur)) = (&self.tree, self.cursor) else { return };
         let node = tree.node(cur);
         let next = match (&node.body, applied) {
+            // A fused node's children are behind two answers: the kept tree is dropped.
+            (Body::Decision(d), Applied::Decision { .. }) if d.fused.is_some() => Some(None),
             (Body::Decision(d), Applied::Decision { choice, pick, .. }) if d.choice == **choice && node.decisions + 1 == pos.decisions() => {
                 Some(pick.and_then(|p| d.picks.iter().position(|x| *x == p)).and_then(|slot| d.children[slot]))
             }
