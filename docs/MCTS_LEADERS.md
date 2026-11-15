@@ -1,6 +1,6 @@
 # Leader and ability usage in the 4-player games (core-mcts-leaders-1)
 
-Measured by replay: 500 games of `/root/deploytmp/diversity/v5/answers.jsonl` (ck8-class net seat vs rule bots; te cards; factions jolnar, sol, letnev, xxcha in varying seats; 295-307 games with the net on a given faction, the rest rule bot). Raw report: `docs/mcts_data/leaders_report_v5_500.txt`. (The v5 log names ck8 nets, not ck9; the audit of who decides is the same.) One of the first 500 lines was skipped by the replay (a free-form payment answer that no longer prints the same), 499 counted... the report says 500 because the skip was line 1001+.
+Measured by replay: 500 games of `/root/deploytmp/diversity/v5/answers.jsonl` (ck8-class net seat vs rule bots; te cards; factions jolnar, sol, letnev, xxcha in varying seats; 295-307 games with the net on a given faction, the rest rule bot). Raw report: `docs/mcts_data/leaders_report_v5_500.txt`. (The v5 log names ck8 nets, not ck9; the audit of who decides is the same.) One game (seed 4092780, line ~1001) fails to replay (a payment answer printed differently) and is skipped; all 500 counted games replayed.
 
 ## Method and rerun
 
