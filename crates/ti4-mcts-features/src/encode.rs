@@ -385,7 +385,8 @@ impl Frame {
             *cache = MapCache::build(systems, adjacent);
         }
         let mut f = Self::assemble(seen, actor, cache);
-        f.moves = seen.movable_counts(actor, &f.systems);
+        // Through the thread's reach cache when it is on (the same counts: `reach_cache::movable_counts`).
+        f.moves = crate::reach_cache::movable_counts(seen, actor, &f.systems);
         if version >= 3 {
             f.v3 = Some(V3Frame::new(seen, &f));
         }

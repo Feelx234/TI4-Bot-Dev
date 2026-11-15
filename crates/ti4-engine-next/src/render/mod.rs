@@ -317,6 +317,17 @@ impl Render {
         Code(u16::try_from(i).expect("fewer than 65536 distinct codes"))
     }
 
+    /// [`Self::code`] with a remembered index (`Interner::intern_hinted`: the same code for any hint; the search is skipped when the hint
+    /// still names the text). For the texts every step asks for again (`ties::combat_live::combat_texts`).
+    pub fn code_hinted(&self, text: &str, hint: &mut u32) -> Code {
+        let i = self
+            .codes
+            .borrow_mut()
+            .intern_hinted(text.as_bytes(), ti4_engine_core::state::CODE_CAPACITY, hint)
+            .expect("fewer than 65536 distinct codes");
+        Code(u16::try_from(i).expect("fewer than 65536 distinct codes"))
+    }
+
     /// The code of an option shape (the same shape always gets the same code in one `Render`).
     pub fn shape(&self, option: &ChoiceOption) -> Code {
         let mut shapes = self.shapes.borrow_mut();

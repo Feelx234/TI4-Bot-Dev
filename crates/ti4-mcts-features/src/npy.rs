@@ -243,8 +243,34 @@ fn parse(raw: Vec<u8>, path: &Path) -> std::io::Result<Array> {
 }
 
 /// `x` rounded to the nearest half and back (the precision the shards store and the trainer sees).
+///
+/// Bit for bit `f16_value(f16_bits(x))` (checked over all 2^32 inputs, `f16_round_is_the_round_trip_everywhere`), computed in the
+/// f32 domain: a zero is itself, a value in the normal half range has its mantissa rounded to 10 bits (to nearest, ties to even) with
+/// the carry into the exponent (past the largest half: infinity); everything else (subnormal halves, overflow, infinities, NaN) takes the
+/// round trip. The encoder rounds every feature before each forward pass (docs/MCTS_SPEED_A.md).
 #[must_use]
+#[inline]
 pub fn f16_round(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let mag = bits & 0x7fff_ffff;
+    if mag == 0 {
+        return x;
+    }
+    let exp = mag >> 23;
+    // Half exponents 1..=30 are f32 exponents 113..=142.
+    if (113..=142).contains(&exp) {
+        let r = (bits + 0x0fff + ((bits >> 13) & 1)) & !0x1fff;
+        if (r & 0x7fff_ffff) >> 23 > 142 {
+            return f32::from_bits((bits & 0x8000_0000) | 0x7f80_0000);
+        }
+        return f32::from_bits(r);
+    }
+    f16_value(f16_bits(x))
+}
+
+/// [`f16_round`]'s first form (the reference of the tests).
+#[cfg(test)]
+fn f16_round_ref(x: f32) -> f32 {
     f16_value(f16_bits(x))
 }
 
@@ -284,6 +310,33 @@ mod tests {
         assert_eq!(f16_bits(1.0 + 3.0 * 2f32.powi(-11)), 0x3c02);
         // The smallest subnormal.
         assert_eq!(f16_bits(2f32.powi(-24)), 1);
+    }
+
+    fn check_round(bits: u32) {
+        let x = f32::from_bits(bits);
+        let (a, b) = (f16_round(x), f16_round_ref(x));
+        assert_eq!(a.to_bits(), b.to_bits(), "{bits:#010x}: {a} vs {b}");
+    }
+
+    /// Every exponent with the mantissas around each rounding boundary and a stride through the rest (the fast test).
+    #[test]
+    fn f16_round_is_the_round_trip() {
+        for sign in [0u32, 0x8000_0000] {
+            for exp in 0u32..=255 {
+                for m in (0u32..0x80_0000).step_by(997).chain([0, 1, 0xfff, 0x1000, 0x1001, 0x1fff, 0x2000, 0x3000, 0x7f_e000, 0x7f_efff, 0x7f_f000, 0x7f_f001, 0x7f_ffff]) {
+                    check_round(sign | (exp << 23) | m);
+                }
+            }
+        }
+    }
+
+    /// All 2^32 inputs (about a minute in a release build): `cargo test --release -p ti4-mcts-features f16_round_is_the_round_trip_everywhere -- --ignored`.
+    #[test]
+    #[ignore = "exhaustive: run in release"]
+    fn f16_round_is_the_round_trip_everywhere() {
+        for bits in 0..=u32::MAX {
+            check_round(bits);
+        }
     }
 
     #[test]

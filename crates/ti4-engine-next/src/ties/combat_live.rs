@@ -192,48 +192,69 @@ pub fn combat_texts(core: &mut CoreState, r: &Render) -> CombatTexts {
     t
 }
 
+thread_local! {
+    /// [`combat_texts_in`]'s remembered code indices, one per text slot (`Interner::intern_hinted`; a stale hint costs the plain search).
+    static HINTS: std::cell::Cell<[u32; HINT_SLOTS]> = const { std::cell::Cell::new([u32::MAX; HINT_SLOTS]) };
+}
+const HINT_SLOTS: usize = 64;
+/// The first slot of the space cannon gunners (one per gunner kind, in their order).
+const GUN_SLOTS: usize = 40;
+
 fn combat_texts_in(core: &mut CoreState, r: &Render, one: bool) -> CombatTexts {
-    let state_code = |core: &mut CoreState, text: &str| -> Code {
+    // Every text is interned exactly as by `Render::code` / `Interner::intern`; the hints only skip the table search when they still name the text
+    // (the same code: docs/MCTS_SPEED_A.md). The state and the render tables each keep their own hints (`one` picks the table of a state text).
+    let mut h = HINTS.with(std::cell::Cell::get);
+    let state_code = |core: &mut CoreState, h: &mut [u32; HINT_SLOTS], slot: usize, text: &str| -> Code {
         if one {
-            r.code(text)
+            r.code_hinted(text, &mut h[slot])
         } else {
-            Code(u16::try_from(core.texts.codes.intern(text.as_bytes(), ti4_engine_core::state::CODE_CAPACITY).expect("room for the text")).expect("a code fits"))
+            Code(u16::try_from(core.texts.codes.intern_hinted(text.as_bytes(), ti4_engine_core::state::CODE_CAPACITY, &mut h[slot + 1]).expect("room for the text")).expect("a code fits"))
         }
     };
     let mut t = CombatTexts::default();
-    for (slot, text) in t.phases.iter_mut().zip(["pre_roll", "barrage", "resolving_hits", "retreating", "complete"]) {
-        *slot = state_code(core, text);
+    for (k, (slot, text)) in t.phases.iter_mut().zip(["pre_roll", "barrage", "resolving_hits", "retreating", "complete"]).enumerate() {
+        *slot = state_code(core, &mut h, 2 * k, text);
     }
-    t.barrage_extra = state_code(core, "extra barrage");
-    t.retreat_cause = state_code(core, "retreat_capacity");
-    t.barrage_extra_shown = r.code("extra barrage");
-    t.barrage_cause = r.code("unit_ability:anti_fighter_barrage");
-    t.barrage_kind = r.code("anti_fighter_barrage");
-    t.roll_cause = r.code("space_combat");
-    t.hacan = r.code("hacan_flagship");
-    t.retreat_event = r.code("retreat_capacity");
-    t.retreat_pool = r.code("reinforcements");
-    t.raid = r.code("raid_formation_damage");
-    t.ac_subtype = r.code("assault_cannon_destroy");
-    t.ac_cause = r.code("technology:assault_cannon");
-    t.ambush = r.code("ambush");
-    t.cause_core = r.code("technology:impulse_core");
-    t.cause_devotion = r.code("faction_ability:devotion");
-    t.casualty = r.code("assign_casualty");
-    t.commander = r.code("letnevcommander");
-    t.opponents = r.code("opponents");
-    for (slot, text) in t.end.iter_mut().zip(["losers", "retreated", "retreat", "draw", "destruction", "round_limit"]) {
-        *slot = r.code(text);
+    t.barrage_extra = state_code(core, &mut h, 10, "extra barrage");
+    t.retreat_cause = state_code(core, &mut h, 12, "retreat_capacity");
+    let mut code = |slot: usize, text: &str| r.code_hinted(text, &mut h[slot]);
+    t.barrage_extra_shown = code(14, "extra barrage");
+    t.barrage_cause = code(15, "unit_ability:anti_fighter_barrage");
+    t.barrage_kind = code(16, "anti_fighter_barrage");
+    t.roll_cause = code(17, "space_combat");
+    t.hacan = code(18, "hacan_flagship");
+    t.retreat_event = code(19, "retreat_capacity");
+    t.retreat_pool = code(20, "reinforcements");
+    t.raid = code(21, "raid_formation_damage");
+    t.ac_subtype = code(22, "assault_cannon_destroy");
+    t.ac_cause = code(23, "technology:assault_cannon");
+    t.ambush = code(24, "ambush");
+    t.cause_core = code(25, "technology:impulse_core");
+    t.cause_devotion = code(26, "faction_ability:devotion");
+    t.casualty = code(27, "assign_casualty");
+    t.commander = code(28, "letnevcommander");
+    t.opponents = code(29, "opponents");
+    for (k, (slot, text)) in t.end.iter_mut().zip(["losers", "retreated", "retreat", "draw", "destruction", "round_limit"]).enumerate() {
+        *slot = code(30 + k, text);
     }
     // The gunners of the space cannon offense (the tactical head runs before any combat is open): the offense stages each roll under its unit's
     // type id, as the string does.
     {
         let mut guns = space_cannon_kinds(core);
-        for u in guns.drain(..) {
+        for (k, u) in guns.drain(..).enumerate() {
             let id = IdStr::as_str(u);
-            t.guns.push((u, state_code(core, id), r.code(id)));
+            let at = GUN_SLOTS + 3 * k;
+            if at + 2 < HINT_SLOTS {
+                let state = state_code(core, &mut h, at, id);
+                let shown = r.code_hinted(id, &mut h[at + 2]);
+                t.guns.push((u, state, shown));
+            } else {
+                let state = state_code(core, &mut [u32::MAX; HINT_SLOTS], 0, id);
+                t.guns.push((u, state, r.code(id)));
+            }
         }
     }
+    HINTS.with(|x| x.set(h));
     // The kinds each seat can field in this fight, with the other form of each (`sides`), and all of them together (`present`).
     let mut sides: Vec<(ti4_engine_core::ids::Seat, Vec<Unit>)> = Vec::new();
     let add = |sides: &mut Vec<(ti4_engine_core::ids::Seat, Vec<Unit>)>, owner: ti4_engine_core::ids::Seat, unit: Unit| {
@@ -347,7 +368,7 @@ fn combat_texts_in(core: &mut CoreState, r: &Render, one: bool) -> CombatTexts {
     }
     for u in &present {
         let id = IdStr::as_str(*u);
-        t.unit_codes.push((*u, state_code(core, id)));
+        t.unit_codes.push((*u, state_code(core, &mut [u32::MAX; HINT_SLOTS], 0, id)));
         t.shown_codes.push((*u, r.code(id)));
     }
     for set in &group_sets {
@@ -357,7 +378,7 @@ fn combat_texts_in(core: &mut CoreState, r: &Render, one: bool) -> CombatTexts {
                 continue;
             }
             let joined = kinds.iter().map(|u| IdStr::as_str(*u)).collect::<Vec<_>>().join("+");
-            t.groups.push((kinds, state_code(core, &joined), r.code(&joined)));
+            t.groups.push((kinds, state_code(core, &mut [u32::MAX; HINT_SLOTS], 0, &joined), r.code(&joined)));
         }
     }
     t

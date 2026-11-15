@@ -770,28 +770,107 @@ pub fn verdict(seen: &dyn SeatView, me: &PlayerId) -> Option<Verdict> {
     if !tuning::bw_enabled() || seen.observed().round() < tuning::bw_round() {
         return None;
     }
-    let mut ctx = PlanCtx::new(seen, me);
-    let planners = registry();
-    let mut plans = Vec::new();
-    for goal in ctx.goals.clone() {
-        if goal.satisfied {
-            continue;
+    Some(verdict_memo(seen, me))
+}
+
+/// [`verdict_uncached`] through the memo of an open [`with_verdict_memo`] scope on `seen`.
+#[cfg(not(target_arch = "wasm32"))]
+fn verdict_memo(seen: &dyn SeatView, me: &PlayerId) -> Verdict {
+    let at = view_addr(seen);
+    let memo = MEMO.with(|m| match &*m.borrow() {
+        Some(Memo { at: scope, verdict: Some((who, v)), .. }) if *scope == at && who == me => Some(v.clone()),
+        _ => None,
+    });
+    if let Some(v) = memo {
+        remember(&v);
+        return v;
+    }
+    let v = verdict_uncached(seen, me);
+    MEMO.with(|m| {
+        if let Some(memo) = &mut *m.borrow_mut()
+            && memo.at == at
+        {
+            memo.verdict = Some((me.clone(), v.clone()));
         }
-        ctx.goal = goal.clone();
-        for planner in &planners {
-            if goal.matches_any(planner.objective_ids())
-                && let Some(plan) = planner.plan(seen, &ctx)
-            {
-                plans.push(plan);
-                break;
-            }
+    });
+    v
+}
+
+#[cfg(target_arch = "wasm32")]
+fn verdict_memo(seen: &dyn SeatView, me: &PlayerId) -> Verdict {
+    verdict_uncached(seen, me)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// [`with_verdict_memo`]'s scope: the address of the view the decision is made on, and the last verdict computed on it.
+    static MEMO: std::cell::RefCell<Option<Memo>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What one decision's scope remembers: the view's address, the last verdict and the last real-board goal list (each with its seat).
+#[cfg(not(target_arch = "wasm32"))]
+struct Memo {
+    at: usize,
+    verdict: Option<(PlayerId, Verdict)>,
+    goals: Option<(PlayerId, Vec<Goal>)>,
+}
+
+/// `objectives::goals(seen, me, &Imagined::NONE)` through the memo of an open [`with_verdict_memo`] scope on `seen` (the real board's
+/// goal list is asked for several times per decision: the plan context, the production bias, the strategy pick, the values).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn memo_goals(seen: &dyn SeatView, me: &PlayerId, compute: impl FnOnce() -> Vec<Goal>) -> Vec<Goal> {
+    let at = view_addr(seen);
+    let hit = MEMO.with(|m| match &*m.borrow() {
+        Some(Memo { at: scope, goals: Some((who, g)), .. }) if *scope == at && who == me => Some(g.clone()),
+        _ => None,
+    });
+    if let Some(g) = hit {
+        return g;
+    }
+    let g = compute();
+    MEMO.with(|m| {
+        if let Some(memo) = &mut *m.borrow_mut()
+            && memo.at == at
+        {
+            memo.goals = Some((me.clone(), g.clone()));
+        }
+    });
+    g
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn view_addr(seen: &dyn SeatView) -> usize {
+    std::ptr::from_ref(seen).cast::<()>() as usize
+}
+
+/// Run `f` (one decision of the bot on `seen`) with [`verdict`] computed at most once per seat on `seen`: the rule layers of one
+/// decision ask for the same verdict several times (the production bias, the objective values, the strategy pick) on the same,
+/// unchanged view; [`verdict`] is a function of the view, the seat and the tuning, so the repeat is the same value (and leaves the
+/// same movement memory, set again on a repeat). Only the view the scope was opened on is memoised (another view, an imagined one,
+/// is computed as before); the scope is closed (the previous one restored) when `f` returns. docs/MCTS_SPEED_A.md.
+/// (The browser build runs `f` alone: its size budget.)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn with_verdict_memo<R>(seen: &dyn SeatView, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Memo>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            MEMO.with(|m| *m.borrow_mut() = prev);
         }
     }
-    if tuning::bw_mecatol() {
-        plans.extend(mecatol::plan(seen, &ctx));
-        plans.extend(mecatol_two_step::plan(seen, &ctx));
-    }
-    let verdict = weigh(&ctx, plans);
+    let prev = MEMO.with(|m| m.borrow_mut().replace(Memo { at: view_addr(seen), verdict: None, goals: None }));
+    let _restore = Restore(prev);
+    f()
+}
+
+/// [`with_verdict_memo`] of the browser build: `f` alone.
+#[cfg(target_arch = "wasm32")]
+pub fn with_verdict_memo<R>(_seen: &dyn SeatView, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+/// The movement memory a verdict leaves (the gather steps and the piles of the chosen plans).
+fn remember(verdict: &Verdict) {
     GATHER.with(|g| {
         *g.borrow_mut() = if verdict.fallback {
             Vec::new()
@@ -814,7 +893,34 @@ pub fn verdict(seen: &dyn SeatView, me: &PlayerId) -> Option<Verdict> {
                 .collect()
         };
     });
-    Some(verdict)
+}
+
+/// [`verdict`] without the memo (past the knob and round check).
+fn verdict_uncached(seen: &dyn SeatView, me: &PlayerId) -> Verdict {
+    let mut ctx = PlanCtx::new(seen, me);
+    let planners = registry();
+    let mut plans = Vec::new();
+    for goal in ctx.goals.clone() {
+        if goal.satisfied {
+            continue;
+        }
+        ctx.goal = goal.clone();
+        for planner in &planners {
+            if goal.matches_any(planner.objective_ids())
+                && let Some(plan) = planner.plan(seen, &ctx)
+            {
+                plans.push(plan);
+                break;
+            }
+        }
+    }
+    if tuning::bw_mecatol() {
+        plans.extend(mecatol::plan(seen, &ctx));
+        plans.extend(mecatol_two_step::plan(seen, &ctx));
+    }
+    let verdict = weigh(&ctx, plans);
+    remember(&verdict);
+    verdict
 }
 
 impl PlanCtx {

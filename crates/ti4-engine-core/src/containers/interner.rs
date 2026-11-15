@@ -9,13 +9,16 @@ const LOCAL_MAX: usize = 64;
 struct Base {
     items: Vec<Arc<[u8]>>,
     sorted: Vec<u32>,
+    /// No text twice (always, unless [`Interner::sealed`] was given a repeat): the condition of [`Interner::intern_hinted`].
+    distinct: bool,
 }
 
 impl Base {
     fn of(items: Vec<Arc<[u8]>>) -> Self {
         let mut sorted: Vec<u32> = (0..items.len() as u32).collect();
         sorted.sort_unstable_by(|a, b| items[*a as usize].cmp(&items[*b as usize]));
-        Self { items, sorted }
+        let distinct = sorted.windows(2).all(|w| items[w[0] as usize] != items[w[1] as usize]);
+        Self { items, sorted, distinct }
     }
 
     /// The base that is `older` followed by `added` (the texts are distinct): the sorted index of
@@ -41,7 +44,8 @@ impl Base {
         }
         sorted.extend_from_slice(&older.sorted[i..]);
         sorted.extend_from_slice(&fresh[j..]);
-        Self { items, sorted }
+        // The added texts came from the suffix, which `intern` fills only with texts the table did not hold.
+        Self { items, sorted, distinct: older.distinct }
     }
 
     fn find(&self, bytes: &[u8]) -> Option<u32> {
@@ -123,6 +127,31 @@ impl Interner {
         Some(i)
     }
 
+    /// [`Self::intern`] with a remembered index: when the text at `*hint` is `bytes` that index is the answer (the texts of a table are
+    /// distinct, so it is the one `intern` finds), without the search; else `intern`, and `*hint` takes its answer. The same result
+    /// as `intern` for any hint (a table sealed with a repeated text ignores the hint). For callers that intern the same few texts at
+    /// every step (docs/MCTS_SPEED_A.md).
+    /// (The browser build ignores the hint: its size budget.)
+    pub fn intern_hinted(&mut self, bytes: &[u8], capacity: usize, hint: &mut u32) -> Option<u32> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = hint;
+            return self.intern(bytes, capacity);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.base.distinct && self.get(*hint) == Some(bytes) {
+            return Some(*hint);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let found = self.intern(bytes, capacity);
+            if let Some(i) = found {
+                *hint = i;
+            }
+            found
+        }
+    }
+
     /// The index of `bytes` if the table holds it.
     #[must_use]
     pub fn find(&self, bytes: &[u8]) -> Option<u32> {
@@ -200,6 +229,25 @@ impl Interner {
 
 #[cfg(test)]
 mod tests {
+    /// `intern_hinted` gives `intern`'s index for any hint (right, stale, out of range, after a compaction) and grows the table alike.
+    #[test]
+    fn intern_hinted_is_intern() {
+        let texts: Vec<Vec<u8>> = (0..300).map(|i| format!("t{}", i * 7 % 157).into_bytes()).collect();
+        let (mut plain, mut hinted) = (Interner::default(), Interner::default());
+        let mut hints = [u32::MAX; 8];
+        for (k, t) in texts.iter().enumerate() {
+            let a = plain.intern(t, usize::MAX);
+            let b = hinted.intern_hinted(t, usize::MAX, &mut hints[k % 8]);
+            assert_eq!(a, b, "text {k}");
+            assert_eq!(plain, hinted);
+        }
+        // A table sealed with a repeated text ignores the hint: the index `intern` finds.
+        let mut dup = Interner::sealed([&b"a"[..], b"b", b"a"]);
+        let want = dup.clone().intern(b"a", usize::MAX);
+        let mut hint = 2;
+        assert_eq!(dup.intern_hinted(b"a", usize::MAX, &mut hint), want);
+    }
+
     use super::*;
 
     const CAP: usize = 1 << 20;

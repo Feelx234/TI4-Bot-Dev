@@ -208,7 +208,7 @@ pub fn choose_explained_view(
     let mut rng = random::decision_rng(game_seed, seat, index);
     let random_pick = random::pick_index(choice, &mut rng);
     let smart = seen
-        .and_then(|seen| pick(choice, seen, &mut rng))
+        .and_then(|seen| backward::with_verdict_memo(seen, || pick(choice, seen, &mut rng)))
         .filter(|&smart| smart < choice.options.len());
     (smart.unwrap_or(random_pick), smart.is_some(), rng)
 }
