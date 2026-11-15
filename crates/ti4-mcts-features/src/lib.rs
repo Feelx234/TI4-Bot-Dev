@@ -12,6 +12,7 @@ pub mod encode;
 pub mod filter;
 pub mod kind;
 pub mod npy;
+pub mod reach_cache;
 pub mod schema;
 pub mod shard;
 pub mod v3;

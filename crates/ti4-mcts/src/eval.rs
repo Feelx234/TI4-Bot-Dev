@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ti4_engine_core::choice::Choice;
+use ti4_engine_core::seen::Seen;
 use ti4_mcts_features::encode::{self, Encoded, Encoder, Layout, MAX_OBJ, MAX_SYS};
 use ti4_mcts_features::npy;
 use ti4_mcts_net::{Net, Scratch};
@@ -353,6 +354,107 @@ pub fn time_summary(t: &[f32], phase: u8, gamma: f32) -> (f32, f32) {
     (eg, et)
 }
 
+thread_local! {
+    static REACH_LOG: std::cell::RefCell<Option<Option<std::io::BufWriter<std::fs::File>>>> = const { std::cell::RefCell::new(None) };
+    static REACH_PARENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The key of the node whose child the next evaluation is for (the redundancy log, `TI4_REACH_LOG`).
+pub fn reach_log_parent(key: u64) {
+    REACH_PARENT.with(|p| p.set(key));
+}
+
+/// A marker line in the redundancy log (a new root / search).
+pub fn reach_log_mark(text: &str) {
+    REACH_LOG.with(|l| {
+        if let Some(Some(w)) = l.borrow_mut().as_mut() {
+            use std::io::Write as _;
+            let _ = writeln!(w, "{text}");
+        }
+    });
+}
+
+/// The redundancy log of the reach features (docs/MCTS_REACH_CACHE.md): one line per evaluation with the digests of the reach facts and of each seat's reach table.
+fn reach_log(seen: &Seen<'_>, choice: &Choice, key: u64) {
+    use std::io::Write as _;
+    REACH_LOG.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.is_none() {
+            *l = Some(std::env::var("TI4_REACH_LOG").ok().and_then(|p| std::fs::File::create(format!("{p}.{:?}", std::thread::current().id()).replace(['(', ')'], "")).ok()).map(std::io::BufWriter::new));
+        }
+        let Some(Some(w)) = l.as_mut() else { return };
+        let facts = seen.reach_facts();
+        let f = encode::Frame::new_v(seen, choice.actor, 5);
+        let parts = facts.part_digests();
+        let mut tabs = [0u64; SEATS];
+        if let Some(v4) = &f.v4 {
+            for (r, s) in f.seats.iter().enumerate().take(SEATS) {
+                tabs[usize::from(s.0) % SEATS] = v4.table_digest(r);
+            }
+        }
+        let kind = ti4_mcts_features::kind::tree_kind_of(choice).map_or_else(|| "?".to_owned(), |k| format!("{k:?}"));
+        let parent = REACH_PARENT.with(|p| p.replace(0));
+        let fine: Vec<String> = facts.fine_digests().into_iter().map(|(k, d)| format!("{k}={d:x}")).collect();
+        let keys: Vec<String> = f.seats.iter().take(SEATS).map(|s| format!("{}={:x}", s.0, facts.seat_digest(*s))).collect();
+        let _ = writeln!(w, "F\t{key:x}\t{} {}", fine.join(" "), keys.join(" "));
+        let _ = writeln!(w, "E\t{key:x}\t{parent:x}\t{}\t{kind}\t{:x}\t{:x}\t{:x}\t{:x}\t{:x}\t{:x}\t{:x}\t{:x}\t{:x}", choice.actor.0, parts[0], parts[1], parts[2], parts[3], facts.digest(), tabs[0], tabs[1], tabs[2], tabs[3]);
+    });
+}
+
+/// On-CPU time of this thread in ns (`/proc/thread-self/schedstat`: a loaded box does not inflate it; the read itself costs a few us, the same for every version measured).
+fn thread_cpu_ns() -> u64 {
+    std::fs::read_to_string("/proc/thread-self/schedstat").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok())).unwrap_or(0)
+}
+
+/// One variant of the `TI4_REACH_COST` measurement.
+struct CostVariant {
+    enc: Encoder,
+    buf: Encoded,
+    version: u32,
+    cache: bool,
+    n: u64,
+    ns: u64,
+}
+
+thread_local! {
+    /// `TI4_REACH_COST=3,4,5,4c,5c` (docs/MCTS_REACH_CACHE.md): after every evaluation, each variant (a feature version, `c` = with the reach cache) encodes
+    /// the position on a fresh `Seen` and its CPU time is summed, all in the same run so that the box's load cancels; the evaluation itself is not touched.
+    static REACH_COST: std::cell::RefCell<Vec<CostVariant>> = std::cell::RefCell::new(
+        std::env::var("TI4_REACH_COST").ok().map(|v| v.split(',').filter_map(|t| {
+            let cache = t.ends_with('c');
+            let version = t.trim_end_matches('c').parse::<u32>().ok()?;
+            Some(CostVariant { enc: Encoder::with_version(version), buf: Encoded::default(), version, cache, n: 0, ns: 0 })
+        }).collect()).unwrap_or_default());
+}
+
+fn reach_cost_measure(pos: &Position, choice: &Choice) {
+    use ti4_mcts_features::reach_cache::{self, Mode};
+    REACH_COST.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_empty() {
+            return;
+        }
+        for v in c.iter_mut() {
+            let Some(seen) = pos.seen() else { return };
+            let saved = reach_cache::mode();
+            reach_cache::set_mode_keep(Some(if v.cache { if saved == Mode::Off { Mode::On(1 << 16) } else { saved } } else { Mode::Off }));
+            let t0 = thread_cpu_ns();
+            v.enc.encode_into(&seen, choice, &mut v.buf);
+            v.ns += thread_cpu_ns().saturating_sub(t0);
+            reach_cache::set_mode_keep(Some(saved));
+            v.n += 1;
+        }
+        if c[0].n % 4000 == 0 {
+            let line: Vec<String> = c.iter().map(|v| format!("v{}{} {:.1} us", v.version, if v.cache { "c" } else { "" }, v.ns as f64 / 1e3 / v.n as f64)).collect();
+            eprintln!("reach-cost: {} encodes: {} | cache {:?}", c[0].n, line.join(", "), reach_cache::peek_stats());
+        }
+    });
+}
+
+thread_local! {
+    static REACH_LOG_ON: bool = std::env::var_os("TI4_REACH_LOG").is_some();
+}
+
 pub struct NetEvaluator {
     pub net: Arc<Net>,
     /// The solo time head's mix into the leaf value (off by default).
@@ -434,6 +536,10 @@ impl Evaluator for NetEvaluator {
     fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], _key: u64) -> Result<Evaluation, String> {
         let seen = pos.seen().ok_or("net: the position asks no question")?;
         self.enc.encode_into(&seen, choice, &mut self.buf);
+        if REACH_LOG_ON.with(|o| *o) {
+            reach_log(&seen, choice, _key);
+        }
+        reach_cost_measure(pos, choice);
         let e = &mut self.buf;
         for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
             *v = npy::f16_round(*v);
