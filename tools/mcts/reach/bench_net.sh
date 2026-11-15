@@ -16,5 +16,6 @@ with open("/root/deploytmp/diversity/loop/b960-ck9.tables.jsonl") as src, open(f
         t = json.loads(line); t["id"] = f"{row}-{i}"; t["seats"][t["mine"][0]] = spec
         f.write(json.dumps(t) + "\n")
 P
-TI4_MCTS_CARD_SET=te nice -n 10 $D/bin/mcts_tables --tables $B/tables-$NAME.jsonl --out $B/$NAME.jsonl --workers $W --bot-version 7 --no-support-trade --rule-leadership-multi 2> $B/$NAME.log
+BIN=$D/bin/mcts_tables; [ -x /root/deploytmp/reach/bin/mcts_tables ] && BIN=/root/deploytmp/reach/bin/mcts_tables   # the reach-cache build
+TI4_REACH_CACHE=1 TI4_MCTS_CARD_SET=te nice -n 10 $BIN --tables $B/tables-$NAME.jsonl --out $B/$NAME.jsonl --workers $W --bot-version 7 --no-support-trade --rule-leadership-multi 2> $B/$NAME.log
 touch $B/$NAME.done
