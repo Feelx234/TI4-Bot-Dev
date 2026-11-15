@@ -22,6 +22,8 @@ ap.add_argument("--threads", type=int, default=3); ap.add_argument("--init", def
 ap.add_argument("--max-repeat", type=int, default=10, help="cap of the v5 visits per pass (few games: no overfitting of a handful of records)")
 ap.add_argument("--train-dir", default=None, help="v5 training shards to use instead of the whole v5-train (e.g. the snapshot a earlier run saw)")
 ap.add_argument("--src", default=f"{D}/v5/shards")
+ap.add_argument("--extra-train", nargs="*", default=[], help="more training shard dirs (the 21-kind layout dirs: needs TI4_TARGET_KINDS=21 in the environment, old dirs are padded by the loader)")
+ap.add_argument("--extra-held", nargs="*", default=[], help="more held-out shard dirs")
 a = ap.parse_args()
 version = 3 if a.mode == "C" else a.version
 out = f"{R}/nets/{a.name}"; os.makedirs(out, exist_ok=True); os.makedirs(f"{R}/data", exist_ok=True)
@@ -53,8 +55,8 @@ frac = (0.30, 0.10) if a.mode == "S" else (0.10, 0.05)   # imitation search / ke
 open(f"{R}/nets/{a.name}.mix", "w").write(f"mode {a.mode}, net feature version {version}, old v3 records {old}, v5 records {new}, v5 shards repeated x{repeat} per pass "
                                            f"(share about {repeat * new / (old + repeat * new):.2f}), samples {samples}, imitation {frac}\n")
 init = f"scratch:{a.init}" if a.mode == "S" else a.init
-cmd = ["nice", "-n", "5", PY, "-m", "ti4mcts.selfplay_train", "--init", init, "--selfplay", *old_dirs, TR,
-       "--held-selfplay", f"{R}/data/v5-held", f"{D}/data/div-held", f"{TE}/data/te-held", f"{F}/data/gen-a-held", f"{TE}/data/genb-held",
+cmd = ["nice", "-n", "5", PY, "-m", "ti4mcts.selfplay_train", "--init", init, "--selfplay", *old_dirs, TR, *a.extra_train,
+       "--held-selfplay", f"{R}/data/v5-held", *a.extra_held, f"{D}/data/div-held", f"{TE}/data/te-held", f"{F}/data/gen-a-held", f"{TE}/data/genb-held",
        "--imitation", f"{F}/data/v7-train", "--held-imitation", f"{F}/data/v7-held", "--out", out, "--samples", str(samples), "--ratio", "1000000000",
        "--new-repeat", str(repeat), "--lr", str(a.lr), "--threads", str(a.threads), "--imit-search-frac", str(frac[0]), "--imit-keep-frac", str(frac[1]),
        "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0", "--ckpt-minutes", "12", "--resume"]
