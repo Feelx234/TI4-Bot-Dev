@@ -23,6 +23,15 @@ pub fn features_version_from_env() -> u32 {
     std::env::var("MCTS_RECORD_FEATURES").ok().and_then(|v| v.parse().ok()).filter(|v| encode::Layout::of(*v).is_some()).unwrap_or_else(encode::default_version)
 }
 
+/// The tree kinds of the layout the recorders write: `MCTS_RECORD_KINDS` (13 or 18, docs/MCTS_NEWKINDS.md), default the 13 old kinds
+/// (the records of every net before the new kinds, byte for byte). A search of a kind beyond it is noted for the value targets but not
+/// recorded as a training record.
+#[must_use]
+pub fn record_kinds_from_env() -> usize {
+    let all = ti4_mcts_features::kind::TreeKind::ALL.len();
+    std::env::var("MCTS_RECORD_KINDS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|k| (ti4_mcts_features::kind::BASE_KINDS..=all).contains(k)).unwrap_or(ti4_mcts_features::kind::BASE_KINDS)
+}
+
 /// One search of the seat.
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -52,6 +61,7 @@ pub struct Recorder {
     pub names: Option<[Vec<String>; 5]>,
     enc: Encoder,
     version: u32,
+    kinds: usize,
 }
 
 impl Recorder {
@@ -63,7 +73,8 @@ impl Recorder {
     /// A recorder that writes the records of a feature version (2 or 3).
     #[must_use]
     pub fn with_version(game: u64, seed: u64, net: u32, version: u32) -> Self {
-        Self { game, seed, net, samples: Vec::new(), record_fast: false, names: None, enc: Encoder::with_version(version), version }
+        let kinds = record_kinds_from_env();
+        Self { game, seed, net, samples: Vec::new(), record_fast: false, names: None, enc: Encoder::with_version(version).with_kinds(kinds), version, kinds }
     }
 
     /// Note a search of the question `choice` at the real position `pos`.
@@ -72,11 +83,12 @@ impl Recorder {
         let root_value = if sum > 0.0 { r.root_value.map(|v| v / sum) } else { [0.25; SEATS] };
         let mut sample = Sample { decisions: pos.decisions(), round: pos.round(), root_value, full: r.full, t: pos.clock_t(usize::from(choice.actor.0)), ctx: (pos.phase_ix(), pos.vp().get(usize::from(choice.actor.0)).copied().unwrap_or(0), pos.clock().acts[usize::from(choice.actor.0).min(7)]), record: None };
         if (r.full || self.record_fast)
+            && r.kind.index() < self.kinds
             && let Some(seen) = pos.seen()
         {
             let mut enc = self.enc.encode(&seen, choice);
             if self.names.is_none() {
-                self.names = Some(encode::column_names_v(&seen, choice, self.version));
+                self.names = Some(encode::column_names_vk(&seen, choice, self.version, self.kinds));
             }
             let mut pi = vec![0.0; enc.k()];
             for (c, p) in r.cands.iter().zip(&r.policy) {

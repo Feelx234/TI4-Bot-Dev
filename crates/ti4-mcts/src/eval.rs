@@ -550,7 +550,7 @@ fn record_key(e: &Encoded, fs: usize, fo: usize) -> (u64, u64) {
 impl NetEvaluator {
     #[must_use]
     pub fn new(net: Arc<Net>) -> Self {
-        let enc = Encoder::with_version(net.dims.feature_version);
+        let enc = Encoder::with_version(net.dims.feature_version).with_kinds(net.dims.kinds);
         Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0, cache: (std::env::var_os("TI4_NET_CACHE").is_none_or(|v| v != "0")).then(Default::default), hits: 0 }
     }
 
@@ -560,7 +560,7 @@ impl NetEvaluator {
     /// Weights that do not load, or feature widths that are not this build's.
     pub fn load(path: &Path) -> Result<Net, String> {
         let net = Net::load(path)?;
-        if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
+        if !Layout::with_kinds(net.dims.feature_version, net.dims.kinds).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
             return Err(format!("{}: the net's feature widths {:?} are not this build's", path.display(), net.dims));
         }
         Ok(net)
@@ -572,7 +572,7 @@ impl NetEvaluator {
     /// Weights that do not parse, or feature widths that are not this build's.
     pub fn from_bytes(raw: &[u8]) -> Result<Net, String> {
         let net = Net::from_bytes(raw)?;
-        if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
+        if !Layout::with_kinds(net.dims.feature_version, net.dims.kinds).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
             return Err(format!("the net's feature widths {:?} are not this build's", net.dims));
         }
         Ok(net)

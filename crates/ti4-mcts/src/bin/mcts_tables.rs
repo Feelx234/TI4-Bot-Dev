@@ -240,7 +240,7 @@ fn main() {
                                     }
                                 }
                                 // Per MCTS seat: delegated (rule bot), forced, searched, undetermined and the failed expansions' count.
-                                let counts: Vec<_> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| json!({"delegated": r.counts.delegated, "forced": r.counts.forced, "searched": r.counts.searched, "undetermined": r.counts.undetermined, "errors": r.error_samples.len()})).collect();
+                                let counts: Vec<_> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| json!({"delegated": r.counts.delegated, "forced": r.counts.forced, "searched": r.counts.searched, "undetermined": r.counts.undetermined, "errors": r.error_samples.len(), "by_kind": ti4_mcts_features::kind::TreeKind::ALL.iter().filter(|k| r.counts.by_kind[k.index()] > 0).map(|k| (k.name().to_owned(), json!(r.counts.by_kind[k.index()]))).collect::<serde_json::Map<_, _>>()})).collect();
                                 m.insert("counts".into(), json!(counts));
                                 if ti4_mcts::speed::on() {
                                     let sp: Vec<Value> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| r.speed.as_ref().map_or(Value::Null, ti4_mcts::speed::SpeedDiag::json)).collect();

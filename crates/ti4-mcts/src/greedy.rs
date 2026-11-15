@@ -116,7 +116,7 @@ pub struct Greedy {
 impl Greedy {
     #[must_use]
     pub fn new(spec: GreedySpec) -> Self {
-        let enc = Encoder::with_version(spec.net.dims.feature_version);
+        let enc = Encoder::with_version(spec.net.dims.feature_version).with_kinds(spec.net.dims.kinds);
         Self { spec, enc, buf: Encoded::default(), scratch: Scratch::default(), scratch_win: Scratch::default(), stats: GreedyStats::default(), last_win: None, last_gain2: None, last_scores: Vec::new() }
     }
 

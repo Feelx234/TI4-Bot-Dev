@@ -25,7 +25,9 @@ from .export import write_fixtures, write_weights
 from .model import POOLS, Config, Net, losses, parameter_count
 from .synth import write_synthetic
 
-TREE_KINDS = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry", "secondary", "research", "construct"]
+TREE_KINDS = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry", "secondary", "research", "construct",
+              # docs/MCTS_NEWKINDS.md (appended; `TreeKind::ALL` order)
+              "diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent"]
 
 
 def evaluate(net: Net, shards: list[Shard], index, batch: int) -> dict:

@@ -365,7 +365,7 @@ fn the_net_evaluator_maps_logits_and_the_seat_order_and_drives_a_search() {
         // The reference: the same encoding by hand, the win probabilities by seating order.
         let seen = pos.seen().unwrap();
         let mut buf = Encoded::default();
-        Encoder::with_version(net.dims.feature_version).encode_into(&seen, &choice, &mut buf);
+        Encoder::with_version(net.dims.feature_version).with_kinds(net.dims.kinds).encode_into(&seen, &choice, &mut buf);
         for v in buf.sys.iter_mut().chain(buf.seat.iter_mut()).chain(buf.obj.iter_mut()).chain(buf.glob.iter_mut()).chain(buf.opt.iter_mut()) {
             *v = npy::f16_round(*v);
         }

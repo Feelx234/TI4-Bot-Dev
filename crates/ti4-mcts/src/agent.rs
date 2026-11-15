@@ -72,6 +72,8 @@ pub struct Counts {
     pub undetermined: u64,
     /// Tree questions the greedy chooser answered.
     pub greedy: u64,
+    /// Searched questions per tree kind (`TreeKind::index`).
+    pub by_kind: [u64; ti4_mcts_features::kind::TreeKind::ALL.len()],
 }
 
 /// The search seat.
@@ -267,6 +269,7 @@ impl MctsAgent {
         }
         self.stats.add(&result.stats);
         self.counts.searched += 1;
+        self.counts.by_kind[kind.index()] += 1;
         self.counts.full += u64::from(full);
         if keep {
             self.cursor = Some(tree.root);
@@ -285,6 +288,9 @@ impl MctsAgent {
 
 impl SeatAgent for MctsAgent {
     fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+        // The tree kinds of this seat's net, the new ones at its own questions only (docs/MCTS_NEWKINDS.md); everything below (the
+        // search, the encoders' notion of a tree question, the recorder) sees this scope.
+        let _scope = ti4_mcts_features::kind::scope(self.cfg.kinds, Some(choice.actor.0));
         if pos.table().seats.len() != SEATS {
             return Err(format!("the MCTS agent plays {SEATS}-seat tables, this one has {}", pos.table().seats.len()));
         }
@@ -343,6 +349,7 @@ impl SeatAgent for MctsAgent {
     }
 
     fn observe(&mut self, pos: &Position, applied: &Applied) {
+        let _scope = ti4_mcts_features::kind::scope(self.cfg.kinds, None);
         match applied {
             Applied::Decision { seat, choice, .. } if tree_kind_of(choice).is_some() && self.last_move.is_some_and(|(s, _)| s != *seat) => {
                 self.last_move = None;

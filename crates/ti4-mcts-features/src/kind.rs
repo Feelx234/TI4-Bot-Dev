@@ -1,6 +1,8 @@
 //! Which asks the search decides (docs/MCTS_BOT_PLAN.md 2.2) and a stable name per ask kind.
 
-use ti4_engine_core::choice::{leaders, objectives, strategy, tactical, turn, Ask, Choice};
+use std::cell::Cell;
+
+use ti4_engine_core::choice::{cards, combat, leaders, legendary, objectives, relic, strategy, tactical, turn, Ask, Choice};
 
 /// The ask kinds the tree decides; every other ask is answered by the rule bot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -37,10 +39,65 @@ pub enum TreeKind {
     /// `Strategy(PlaceStructure)`: where Construction places a structure (primary and secondary). Payments, token splits and the other
     /// follow-up details stay with the rule bot.
     Construct,
+    // ---- The kinds of docs/MCTS_NEWKINDS.md (user decision 2026-11-15), appended (never reorder): searched only by a net whose header
+    // knows them ([`known`], `dims.kinds`), and only at the searching seat's own questions ([`tree_kind_of`]).
+    /// `Strategy(DiplomacySystem)`: Diplomacy's primary, the system the other seats get a command token in.
+    Diplomacy,
+    /// `Leaders(JolnarSwap)`: Rin, the Masters' Legacy (Jol-Nar hero), one question per held technology: trade it for which, or keep it.
+    /// A major kind (user 2026-11-15).
+    JolnarHero,
+    /// The targets of action cards (`Cards(Pick)`), of the legendary planets' abilities (the follow-ups of `Legendary(Offer)`, not the
+    /// offer) and of the relics (`Relic(..)` but the fragment and token-pool details).
+    Target,
+    /// `Combat(RetreatTo)` and Skilled Retreat's `Combat(Withdraw)`: which system the fleet retreats to.
+    Retreat,
+    /// Doctor Sucaban (Jol-Nar agent): `Strategy(SucabanOffer)` (exhaust or decline) and `Strategy(SucabanTrade)` (which infantry is removed
+    /// for 1 resource off the research, or stop).
+    JolnarAgent,
+}
+
+/// The tree kinds of every net before docs/MCTS_NEWKINDS.md (the one-hot of their global block is this long).
+pub const BASE_KINDS: usize = 13;
+
+thread_local! {
+    /// The tree kinds the current seat's net knows (a prefix of [`TreeKind::ALL`]) and the seat whose new-kind questions are tree
+    /// decisions (`u8::MAX`: any seat).
+    static SCOPE: Cell<(usize, u8)> = Cell::new((default_known(), u8::MAX));
+}
+
+/// The known kinds outside any [`scope`]: env `TI4_TREE_KINDS` (a count), default [`BASE_KINDS`] (nothing changes for a caller that never
+/// opens a scope).
+fn default_known() -> usize {
+    std::env::var("TI4_TREE_KINDS").ok().and_then(|v| v.parse().ok()).map_or(BASE_KINDS, |n: usize| n.clamp(BASE_KINDS, TreeKind::ALL.len()))
+}
+
+/// The tree kinds known on this thread now.
+#[must_use]
+pub fn known() -> usize {
+    SCOPE.with(|c| c.get().0)
+}
+
+/// Restores the previous scope when dropped.
+pub struct Scope(usize, u8);
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        SCOPE.with(|c| c.set((self.0, self.1)));
+    }
+}
+
+/// Until the guard drops: the first `known` kinds of [`TreeKind::ALL`] are tree kinds on this thread, the new ones (index
+/// [`BASE_KINDS`] and up) only at the questions of `own` (`None`: any seat). An MCTS seat opens this around its decisions with its net's
+/// kind count, so an old net (13 kinds) sees exactly the old tree.
+#[must_use]
+pub fn scope(known: usize, own: Option<u8>) -> Scope {
+    let k = known.clamp(BASE_KINDS, TreeKind::ALL.len());
+    let prev = SCOPE.with(|c| c.replace((k, own.unwrap_or(u8::MAX))));
+    Scope(prev.0, prev.1)
 }
 
 impl TreeKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 18] = [
         Self::Draft,
         Self::Menu,
         Self::Closing,
@@ -54,6 +111,11 @@ impl TreeKind {
         Self::Secondary,
         Self::Research,
         Self::Construct,
+        Self::Diplomacy,
+        Self::JolnarHero,
+        Self::Target,
+        Self::Retreat,
+        Self::JolnarAgent,
     ];
 
     #[must_use]
@@ -72,6 +134,11 @@ impl TreeKind {
             Self::Secondary => "secondary",
             Self::Research => "research",
             Self::Construct => "construct",
+            Self::Diplomacy => "diplomacy",
+            Self::JolnarHero => "jolnar_hero",
+            Self::Target => "target",
+            Self::Retreat => "retreat",
+            Self::JolnarAgent => "jolnar_agent",
         }
     }
 
@@ -80,12 +147,18 @@ impl TreeKind {
     pub const fn index(self) -> usize {
         self as usize
     }
+
+    /// A kind of docs/MCTS_NEWKINDS.md (unknown to the nets before it).
+    #[must_use]
+    pub const fn is_new(self) -> bool {
+        self.index() >= BASE_KINDS
+    }
 }
 
-/// The tree kind of an ask, by the table of the plan; `None` for the asks the rule bot answers. The option count is not
-/// looked at here (an ask with one option after the filter is never a node: the caller decides that).
+/// The tree kind of an ask over ALL kinds (no scope), by the table of the plan; `None` for the asks the rule bot answers. The option
+/// count is not looked at here (an ask with one option after the filter is never a node: the caller decides that).
 #[must_use]
-pub const fn tree_kind(ask: &Ask) -> Option<TreeKind> {
+pub const fn ask_tree_kind(ask: &Ask) -> Option<TreeKind> {
     match ask {
         Ask::Strategy(strategy::Ask::Draft) => Some(TreeKind::Draft),
         Ask::Strategy(strategy::Ask::ImperialScore) => Some(TreeKind::Imperial),
@@ -101,14 +174,59 @@ pub const fn tree_kind(ask: &Ask) -> Option<TreeKind> {
         Ask::Strategy(strategy::Ask::Follow { .. } | strategy::Ask::CrisisPact { .. }) => Some(TreeKind::Secondary),
         Ask::Strategy(strategy::Ask::ResearchTechnology { .. }) => Some(TreeKind::Research),
         Ask::Strategy(strategy::Ask::PlaceStructure { .. }) => Some(TreeKind::Construct),
+        // docs/MCTS_NEWKINDS.md.
+        Ask::Strategy(strategy::Ask::DiplomacySystem) => Some(TreeKind::Diplomacy),
+        Ask::Leaders(leaders::Ask::JolnarSwap { .. }) => Some(TreeKind::JolnarHero),
+        Ask::Cards(cards::Ask::Pick { .. })
+        | Ask::Legendary(
+            legendary::Ask::Exterrix { .. }
+            | legendary::Ask::ArmsVault
+            | legendary::Ask::PlaceOnPlanet { .. }
+            | legendary::Ask::PlaceFighters
+            | legendary::Ask::Acropolis
+            | legendary::Ask::Council
+            | legendary::Ask::Maxis
+            | legendary::Ask::Salvage
+            | legendary::Ask::Aurex,
+        )
+        | Ask::Relic(
+            relic::Ask::DominusOrb
+            | relic::Ask::CrownOfEmphidia
+            | relic::Ask::Neuraloop { .. }
+            | relic::Ask::Codex
+            | relic::Ask::TitanPrototype
+            | relic::Ask::StellarConverter
+            | relic::Ask::GainTechnology { .. }
+            | relic::Ask::NanoForge,
+        ) => Some(TreeKind::Target),
+        Ask::Combat(combat::Ask::RetreatTo { .. } | combat::Ask::Withdraw { .. }) => Some(TreeKind::Retreat),
+        Ask::Strategy(strategy::Ask::SucabanOffer { .. } | strategy::Ask::SucabanTrade) => Some(TreeKind::JolnarAgent),
         _ => None,
     }
 }
 
-/// [`tree_kind`] of a choice.
+/// [`ask_tree_kind`] within the thread's known kinds ([`scope`]; no seat check).
 #[must_use]
-pub const fn tree_kind_of(choice: &Choice) -> Option<TreeKind> {
-    tree_kind(&choice.ask)
+pub fn tree_kind(ask: &Ask) -> Option<TreeKind> {
+    ask_tree_kind(ask).filter(|k| k.index() < known())
+}
+
+/// The tree kind of a choice on this thread: [`tree_kind`], and a new kind only at the scope's own seat (enemy questions of the new kinds
+/// stay with the opponent model, the rule bot: docs/MCTS_NEWKINDS.md).
+#[must_use]
+pub fn tree_kind_of(choice: &Choice) -> Option<TreeKind> {
+    tree_kind_at(&choice.ask, choice.actor.0)
+}
+
+/// [`tree_kind_of`] of an ask asked of the seat `actor`.
+#[must_use]
+pub fn tree_kind_at(ask: &Ask, actor: u8) -> Option<TreeKind> {
+    let k = ask_tree_kind(ask)?;
+    if !k.is_new() {
+        return Some(k);
+    }
+    let (n, own) = SCOPE.with(Cell::get);
+    (k.index() < n && (own == u8::MAX || own == actor)).then_some(k)
 }
 
 /// `Area.Variant` of an ask (`Tactical.Activate`, `Strategy.Draft`, `Generic.Confirm`): the area and the variant name of its
@@ -160,6 +278,45 @@ mod tests {
         assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::GainPool { left: 2 })), None, "token splits stay with the rule bot");
         for (i, k) in TreeKind::ALL.iter().enumerate() {
             assert_eq!(k.index(), i);
+            assert_eq!(k.is_new(), i >= BASE_KINDS);
         }
+        // Appended only: the old kinds keep their ids (shards and nets index them).
+        assert_eq!(TreeKind::ALL[..BASE_KINDS].iter().map(|k| k.name()).collect::<Vec<_>>().join(","), "draft,menu,closing,activate,move,score,imperial,peace,agent_planet,agent_infantry,secondary,research,construct");
+    }
+
+    #[test]
+    fn the_new_kinds_map_and_stay_off_outside_a_scope() {
+        use ti4_engine_core::generated::{ActionCard, Planet, System, Technology, Unit};
+        let cases = [
+            (Ask::Strategy(strategy::Ask::DiplomacySystem), TreeKind::Diplomacy),
+            (Ask::Leaders(leaders::Ask::JolnarSwap { held: Technology::ALL[0] }), TreeKind::JolnarHero),
+            (Ask::Cards(cards::Ask::Pick { card: ActionCard::ALL[0], what: cards::What::Player }), TreeKind::Target),
+            (Ask::Legendary(legendary::Ask::PlaceOnPlanet { source: Planet::ALL[0], unit: Unit::ALL[0] }), TreeKind::Target),
+            (Ask::Relic(relic::Ask::StellarConverter), TreeKind::Target),
+            (Ask::Combat(combat::Ask::RetreatTo { system: System::ALL[0], fleet: 2 }), TreeKind::Retreat),
+            (Ask::Combat(combat::Ask::Withdraw { system: System::ALL[0], fleet: 2 }), TreeKind::Retreat),
+            (Ask::Strategy(strategy::Ask::SucabanOffer { researcher: Seat(1), source: Seat(0), copied: false }), TreeKind::JolnarAgent),
+            (Ask::Strategy(strategy::Ask::SucabanTrade), TreeKind::JolnarAgent),
+        ];
+        for (ask, k) in cases {
+            assert_eq!(ask_tree_kind(&ask), Some(k));
+            assert_eq!(tree_kind(&ask), None, "{k:?} is off by default");
+            assert_eq!(tree_kind_at(&ask, 0), None);
+            {
+                let _s = scope(TreeKind::ALL.len(), None);
+                assert_eq!(tree_kind(&ask), Some(k));
+                assert_eq!(tree_kind_at(&ask, 3), Some(k));
+            }
+            assert_eq!(tree_kind(&ask), None, "the scope is restored");
+        }
+        assert_eq!(ask_tree_kind(&Ask::Legendary(legendary::Ask::Offer { when: legendary::When::EndOfTurn })), None, "the offer stays with the rule bot");
+        assert_eq!(ask_tree_kind(&Ask::Relic(relic::Ask::TokenPool)), None);
+        let trade = Ask::Strategy(strategy::Ask::SucabanTrade);
+        let _s = scope(TreeKind::ALL.len(), Some(2));
+        assert_eq!(tree_kind_at(&trade, 2), Some(TreeKind::JolnarAgent));
+        assert_eq!(tree_kind_at(&trade, 1), None, "a new kind branches at the own seat only");
+        assert_eq!(tree_kind_at(&Ask::Strategy(strategy::Ask::Draft), 1), Some(TreeKind::Draft), "the old kinds at every seat");
+        let _old = scope(BASE_KINDS, Some(2));
+        assert_eq!(tree_kind_at(&trade, 2), None, "a 13-kind net never searches it");
     }
 }

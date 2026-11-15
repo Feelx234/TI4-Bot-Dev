@@ -118,6 +118,8 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
     let mut encs: HashMap<usize, Encoded> = HashMap::new();
     let mut encoders: Vec<Option<Encoder>> = (0..8).map(|_| None).collect();
     let mut names = None;
+    // The tree kinds of the original shard's layout (docs/MCTS_NEWKINDS.md): kept, so a re-encoded record has the original's kind columns.
+    let kinds = schema_kinds(dir);
     let mut enc_secs = 0.0;
     let mut bad: Option<String> = None;
     let upto = if end_check { usize::MAX } else { want.keys().next_back().copied().unwrap_or(0) };
@@ -134,9 +136,9 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
             "on" => true,
             _ => log.hgate.get(actor).is_some_and(|g| *g != 0),
         };
-        let enc = encoders[actor.min(7)].get_or_insert_with(|| Encoder::with_version(version).with_home_gate(gate)).encode(&seen, choice);
+        let enc = encoders[actor.min(7)].get_or_insert_with(|| Encoder::with_version(version).with_home_gate(gate).with_kinds(kinds)).encode(&seen, choice);
         if names.is_none() {
-            names = Some(encode::column_names_v(&seen, choice, version));
+            names = Some(encode::column_names_vk(&seen, choice, version, kinds));
         }
         let k = o.meta[row * w + c_k] as usize;
         if enc.k() != k || o.meta[row * w + c_act] != actor as i64 {
@@ -215,7 +217,7 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
 
 /// Compare a new shard with the original: per file, identical bytes, or (a wider feature block) the original columns as a prefix of every row.
 fn compare(orig: &Path, new: &Path, drift: &mut BTreeMap<String, usize>, same: &mut usize) {
-    let (lo, ln) = (Layout::of(schema_version(orig)), Layout::of(schema_version(new)));
+    let (lo, ln) = (Layout::with_kinds(schema_version(orig), schema_kinds(orig)), Layout::with_kinds(schema_version(new), schema_kinds(new)));
     let (Some(lo), Some(ln)) = (lo, ln) else { return };
     let mut files: Vec<String> = std::fs::read_dir(orig).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".npy.gz")).collect();
     files.sort();
@@ -243,6 +245,11 @@ fn compare(orig: &Path, new: &Path, drift: &mut BTreeMap<String, usize>, same: &
             *drift.entry(f).or_default() += 1;
         }
     }
+}
+
+/// The `kinds` of a shard's schema (absent: the 13 old kinds).
+fn schema_kinds(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("schema.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["kinds"].as_u64()).map_or(ti4_mcts_features::kind::BASE_KINDS, |k| k as usize)
 }
 
 fn schema_version(dir: &Path) -> u32 {

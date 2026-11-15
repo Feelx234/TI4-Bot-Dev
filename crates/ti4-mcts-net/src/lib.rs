@@ -73,6 +73,9 @@ pub struct Dims {
     pub fo: usize,
     pub fg: usize,
     pub fa: usize,
+    /// The tree kinds of the ask one-hot (`dims.kinds`; absent: the 13 of every net before docs/MCTS_NEWKINDS.md). A net searches only
+    /// the kinds it knows.
+    pub kinds: usize,
 }
 
 /// A Linear layer, the weight stored transposed (`[in][out]`) so that one input row adds a contiguous output row.
@@ -793,6 +796,7 @@ impl Net {
             fo: usize_of(dm, "fo")?,
             fg: usize_of(dm, "fg")?,
             fa: usize_of(dm, "fa")?,
+            kinds: dm.get("kinds").and_then(serde_json::Value::as_u64).map_or(13, |k| k as usize),
         };
         if cfg.heads == 0 || cfg.d % cfg.heads != 0 {
             return Err(format!("d {} is not a multiple of heads {}", cfg.d, cfg.heads));

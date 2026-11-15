@@ -79,7 +79,7 @@ pub struct ShadowRow {
 
 #[derive(Debug, Clone, Default)]
 pub struct SpeedDiag {
-    pub kinds: [[KindStat; 2]; 13],
+    pub kinds: [[KindStat; 2]; TreeKind::ALL.len()],
     /// Per round (index min(round,15)): searches, attempted simulations.
     pub rounds: [[u64; 2]; 16],
     pub shadow: Vec<ShadowRow>,
@@ -354,11 +354,32 @@ mod tests {
         assert_eq!(cfg.budget_at(TreeKind::Move, true, 5, true), 32);
         // No rule: the plain budget.
         let plain = Config { sims_full: 64, sims_fast: 16, ..Config::default() };
-        for k in TreeKind::ALL {
+        for k in TreeKind::ALL.into_iter().filter(|k| !k.is_new()) {
             for full in [false, true] {
                 assert_eq!(plain.budget_at(k, full, 3, false), plain.budget(k, full));
             }
         }
+    }
+
+    #[test]
+    fn the_new_kinds_have_their_own_default_budgets() {
+        // docs/MCTS_NEWKINDS.md: target at most 16/4, Jol-Nar hero 256/64, Sucaban at least 64/16, Diplomacy and retreat the plain budget.
+        let at = |sims: (usize, usize), rules: &[&str], k: TreeKind| {
+            let cfg = Config { sims_full: sims.0, sims_fast: sims.1, kind_sims: rules.iter().map(|r| KindRule::parse(r).unwrap()).collect(), ..Config::default() };
+            (cfg.budget_at(k, true, 3, false), cfg.budget_at(k, false, 3, false))
+        };
+        assert_eq!(at((64, 16), &[], TreeKind::Target), (16, 4));
+        assert_eq!(at((8, 2), &[], TreeKind::Target), (8, 2));
+        assert_eq!(at((16, 4), &[], TreeKind::JolnarHero), (256, 64));
+        assert_eq!(at((16, 4), &[], TreeKind::JolnarAgent), (64, 16));
+        assert_eq!(at((256, 64), &[], TreeKind::JolnarAgent), (256, 64));
+        assert_eq!(at((256, 64), &[], TreeKind::Diplomacy), (256, 64));
+        assert_eq!(at((64, 16), &[], TreeKind::Retreat), (64, 16));
+        // `all` leaves the new kinds at their defaults; a rule naming one wins.
+        assert_eq!(at((64, 16), &["all@32/8"], TreeKind::JolnarHero), (256, 64));
+        assert_eq!(at((64, 16), &["all@32/8"], TreeKind::Menu), (32, 8));
+        assert_eq!(at((64, 16), &["target+jolnar_hero@64/16"], TreeKind::JolnarHero), (64, 16));
+        assert_eq!(at((64, 16), &["target+jolnar_hero@64/16"], TreeKind::Target), (64, 16));
     }
 
     #[test]

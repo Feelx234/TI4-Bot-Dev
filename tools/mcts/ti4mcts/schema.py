@@ -17,6 +17,10 @@ READABLE_VERSIONS = (1, 2, 3, 4, 5)
 #: Block widths of the versions the reach work added (docs/MCTS_REACH_FEATURES.md); the later version extends the earlier one in every block
 #: (columns appended), so a view of a version is a prefix of the wider records: `{version: (fs, fp, fo, fg)}`.
 VERSION_WIDTHS = {3: (173, 205, 28, 31), 4: (173, 218, 28, 32), 5: (189, 221, 28, 32)}
+#: The tree kinds of every net before docs/MCTS_NEWKINDS.md; a schema with more (`kinds`, 18) has `kinds - BASE_KINDS` more global columns
+#: (after every other global column) and `NK_COLS` more option columns (after every other option column).
+BASE_KINDS = 13
+NK_COLS = 29
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,7 @@ class Schema:
     fg: int
     fa: int
     meta: tuple[str, ...]
+    kinds: int = BASE_KINDS
     names: dict = field(default_factory=dict, compare=False)
 
     @classmethod
@@ -52,6 +57,7 @@ class Schema:
             fg=int(d["fg"]),
             fa=int(d["fa"]),
             meta=tuple(d["meta"]),
+            kinds=int(d.get("kinds", BASE_KINDS)),
             names=d.get("names", {}),
         )
 
@@ -73,12 +79,20 @@ class Schema:
 
     def dims(self) -> dict:
         """The dimensions a model is built for (stored in the exported weights)."""
-        return {k: getattr(self, k) for k in ("feature_version", "max_sys", "seats", "max_obj", "ptrs", "kind_buckets", "fs", "fp", "fo", "fg", "fa")}
+        d = {k: getattr(self, k) for k in ("feature_version", "max_sys", "seats", "max_obj", "ptrs", "kind_buckets", "fs", "fp", "fo", "fg", "fa")}
+        if self.kinds != BASE_KINDS:
+            # Written only for the new kinds: the header of an old net stays as it was (Rust reads a missing `kinds` as 13).
+            d["kinds"] = self.kinds
+        return d
 
     def as_version(self, version: int) -> "Schema":
         """The schema of the same shards seen as feature `version` (widths of `VERSION_WIDTHS`; the column names are dropped)."""
         fs, fp, fo, fg = VERSION_WIDTHS[version]
-        return replace(self, feature_version=version, fs=fs, fp=fp, fo=fo, fg=fg, names={})
+        extra = self.kinds - BASE_KINDS
+        if extra and VERSION_WIDTHS[version][3] != self.fg - extra:
+            # The kind columns sit after the version's global columns, so a narrower global view would not be a prefix.
+            raise ValueError(f"a {self.kinds}-kind schema of version {self.feature_version} has no prefix view as version {version}")
+        return replace(self, feature_version=version, fs=fs, fp=fp, fo=fo, fg=fg + extra, names={})
 
     def meta_index(self, name: str) -> int:
         return self.meta.index(name)

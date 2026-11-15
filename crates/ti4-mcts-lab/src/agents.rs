@@ -35,7 +35,7 @@ impl Agent {
             None if text == "random" => Ok(Self::Random),
             Some(("policy", path)) => {
                 let net = Net::load(std::path::Path::new(path))?;
-                if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
+                if !Layout::with_kinds(net.dims.feature_version, net.dims.kinds).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
                     return Err(format!("{path}: the net's feature widths {:?} are not this build's", net.dims));
                 }
                 Ok(Self::Policy(Arc::new(net)))
@@ -82,8 +82,8 @@ pub struct Table4 {
 impl Table4 {
     #[must_use]
     pub fn new(agents: Vec<Agent>, seed: u64) -> Self {
-        let version = agents.iter().find_map(|a| if let Agent::Policy(n) = a { Some(n.dims.feature_version) } else { None }).unwrap_or(encode::FEATURE_VERSION);
-        Self { agents, enc: Encoder::with_version(version), scratch: Scratch::default(), buf: Encoded::default(), seed, agreement: false, stats: NetStats::default() }
+        let (version, kinds) = agents.iter().find_map(|a| if let Agent::Policy(n) = a { Some((n.dims.feature_version, n.dims.kinds)) } else { None }).unwrap_or((encode::FEATURE_VERSION, ti4_mcts_features::kind::BASE_KINDS));
+        Self { agents, enc: Encoder::with_version(version).with_kinds(kinds), scratch: Scratch::default(), buf: Encoded::default(), seed, agreement: false, stats: NetStats::default() }
     }
 }
 

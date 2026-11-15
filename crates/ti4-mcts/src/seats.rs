@@ -322,6 +322,7 @@ impl SeatSpec {
         let mut time_ramp: Option<(f32, f32, f32)> = None;
         let mut hgate = false;
         let mut reach = false;
+        let mut kinds_key: Option<usize> = None;
         let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
@@ -363,6 +364,8 @@ impl SeatSpec {
                     }
                 }
                 "peek" => peek = v == "1",
+                // docs/MCTS_NEWKINDS.md: search at most the first N tree kinds (13: the old tree even with a net that knows more).
+                "kinds" => kinds_key = Some(v.parse().map_err(|e| bad(&e))?),
                 "prod" => match v {
                     "budget" => ch.prod = true,
                     "off" | "rule" => ch.prod = false,
@@ -479,6 +482,12 @@ impl SeatSpec {
             };
         }
         let greedy = greedy_net.map(|net| crate::greedy::GreedySpec { net, from_round: from, early_rule, criterion: crit, top_value: top, max_cands: maxc, win_net: winnet, win_weight: winw, dice, seed: cfg.seed, diag, leaf_search: gleaf, end_bonus: endb, ctemp, wscale, gscale, joint_win: jointwin, hrounds: hr });
+        // The kinds the seat searches: its net's (`dims.kinds`, 13 for every net before docs/MCTS_NEWKINDS.md), at most `kinds=`.
+        let net_kinds = match &eval {
+            Some(EvalSpec::Net(n) | EvalSpec::NetValue { net: n, .. }) => n.dims.kinds,
+            _ => ti4_mcts_features::kind::BASE_KINDS,
+        };
+        cfg.kinds = kinds_key.map_or(net_kinds, |k| k.min(net_kinds)).clamp(ti4_mcts_features::kind::BASE_KINDS, ti4_mcts_features::kind::TreeKind::ALL.len());
         Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale, w2: time_w2, ramp: time_ramp }), hgate, reach })))
     }
 
