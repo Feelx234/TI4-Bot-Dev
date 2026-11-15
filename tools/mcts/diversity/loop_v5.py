@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""The v5 diversity loop (user 2026-11-15: v5 is the default data and net): NO generation here (the v5b stream, gen_v5b.py, is the generator); a checkpoint every CK new
+v5b games: reshard the v5 shards (held-out seed % 20 == 19, whole games) -> train_reach.py W (the reach recipe: warm start from the best v5 net, version 5, old v3 shards
+zero-filled with reach_present = 0, v5 records visited more often, 3 threads) -> evaluate (fixed groups b, c 240 / d 120, paired group (a) 480, rotating recorded set
+recorded as v5, every second checkpoint the 960 bench) with hgate=1,reach=1 on the net seat -> the new net is the teacher of the NEXT tables appended to the generator.
+The v3 loop (loop.py) stays as the explicit control. usage: loop_v5.py [CK=2500] [--consumed N]   state: /root/deploytmp/diversity/loop5/state.json (resumable)"""
+import json, os, re, subprocess, sys, time, shutil, datetime
+D = "/root/deploytmp/diversity"; L = f"{D}/loop5"; V = f"{D}/v5b"; R = "/root/deploytmp/reach"; T = "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts"
+BIN = f"{D}/bin/mcts_tables"; PY = "/root/mcts-venv/bin/python"; TD = f"{T}/diversity"
+CK = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 2500
+os.makedirs(L, exist_ok=True); ST = f"{L}/state.json"
+def nlines(p):
+    try: return sum(1 for _ in open(p))
+    except Exception: return 0
+st = json.load(open(ST)) if os.path.exists(ST) else {"ck": 9, "consumed": (int(sys.argv[sys.argv.index("--consumed") + 1]) if "--consumed" in sys.argv else nlines(f"{V}/results.jsonl")),
+     "nets": [{"name": "te", "path": "/root/deploytmp/te-redo/nets/te-s3/weights.t4w"}, {"name": "w5e", "path": f"{R}/nets/reach-w5e/weights.t4w"}], "curve": []}
+def save(): json.dump(st, open(ST, "w"), indent=1)
+def log(*a): print(datetime.datetime.now(datetime.UTC).strftime("%H:%M:%S"), *a, flush=True)
+def free_gb(): s = os.statvfs("/root"); return s.f_bavail * s.f_frsize / 1e9
+def link_baselines():
+    # reference rows shared with the v3 loop (te-s3, ck9) and the reach agent's w5e bench, same seeds and tables
+    for n in ("te", "ck9"):
+        for kind in ("big", "b960"):
+            for ext in ("jsonl", "done"):
+                src = f"{D}/loop/{kind}-{n}.{ext}"; dst = f"{L}/{kind}-{n}.{ext}"
+                if os.path.exists(src) and not os.path.exists(dst): os.symlink(src, dst)
+    src = f"{R}/bench/reach-w5e.jsonl"; dst = f"{L}/b960-w5e.jsonl"
+    if os.path.exists(src) and not os.path.exists(dst): os.symlink(src, dst); open(f"{L}/b960-w5e.done", "w").write("1")
+def hg(net):
+    return ",hgate=1,reach=1" if "/reach/nets/" in net or f"{D}/nets/" in net else ""
+def run_tables(tb, res, workers="4", extra=(), env=None):
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", workers, "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi", *extra],
+                   env=dict(os.environ, TI4_MCTS_CARD_SET="te", TI4_REACH_CACHE="1", **(env or {})), stderr=open(res + ".log", "a"))
+def evaluate(name, net, prev):
+    tb = f"{L}/eval-{name}.tables.jsonl"; res = f"{L}/eval-{name}.jsonl"
+    if os.path.exists(f"{L}/eval-{name}.done"): return json.loads(open(f"{L}/eval-{name}.summary").read())
+    subprocess.run(["python3", f"{TD}/make_eval.py", tb, net, prev, "6000000", "120", "ev", "b:240,c:240,d:120"], check=True)
+    run_tables(tb, res)
+    s = subprocess.run(["python3", f"{TD}/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
+    open(f"{L}/eval-{name}.summary", "w").write(s); open(f"{L}/eval-{name}.done", "w").write("1"); return json.loads(s)
+def evaluate_rot(k, net, prev):
+    d = f"{D}/eval-rot-v5/ck{k}"; os.makedirs(f"{d}/shards", exist_ok=True); tb = f"{d}/tables.jsonl"; res = f"{d}/results.jsonl"
+    if os.path.exists(f"{d}/done"): return json.loads(open(f"{d}/summary").read())
+    subprocess.run(["python3", f"{TD}/make_eval.py", tb, net, prev, str(7000000 + 10000 * k), "60", f"evr{k}"], check=True)
+    run_tables(tb, res, extra=("--record", f"{d}/shards"), env={"MCTS_RECORD_FEATURES": "5"})
+    s = subprocess.run(["python3", f"{TD}/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
+    open(f"{d}/summary", "w").write(s); open(f"{d}/done", "w").write("1"); return json.loads(s)
+def bench(kind, name, net, n):
+    res = f"{L}/{kind}-{name}.jsonl"; tb = f"{L}/{kind}-{name}.tables.jsonl"
+    if os.path.exists(f"{L}/{kind}-{name}.done"): return res
+    rows = []
+    for i in range(n):
+        p = (i // 24) % 4 if kind == "b960" else i % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product{hg(net)}"
+        rows.append({"id": f"{kind}-{name}-{i}", "seed": (1000000 if kind == "b960" else 6100000) + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
+    open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows); run_tables(tb, res)
+    open(f"{L}/{kind}-{name}.done", "w").write("1"); return res
+def pd(a, b): return json.loads(subprocess.run(["python3", f"{TD}/paired_diff.py", a, b], capture_output=True, text=True).stdout)
+def reshard():
+    srcs = [f"{V}/shards", f"{D}/v5/shards"] + [x for x in sorted(os.listdir(f"{D}/eval-rot-v5")) if False]
+    srcs += [f"{D}/eval-rot-v5/{x}/shards" for x in (sorted(os.listdir(f"{D}/eval-rot-v5")) if os.path.isdir(f"{D}/eval-rot-v5") else [])]
+    subprocess.run([PY, f"{T}/reach/reshard_v5.py", "--src", *[s for s in srcs if os.path.isdir(s)], "--train", f"{D}/data/v5all-train", "--held", f"{D}/data/v5all-held", "--done", f"{D}/data/v5all-done.json", "--workers", "2"],
+                   stdout=open(f"{L}/reshard.log", "a"), stderr=subprocess.STDOUT, check=True)
+def train(k, init):
+    name = f"ck{k}"; out = f"{R}/nets/{name}"
+    if not (os.path.exists(f"{out}/weights.t4w") and os.path.exists(f"{out}/train.json")):
+        subprocess.run([PY, f"{T}/reach/train_reach.py", "W", name, "--version", "5", "--threads", "3", "--init", init, "--train-dir", f"{D}/data/v5all-train"],
+                       stdout=open(f"{L}/train-{name}.log", "a"), stderr=subprocess.STDOUT)
+    if os.path.exists(f"{out}/weights.t4w") and not os.path.exists(f"{D}/nets/{name}"): os.symlink(out, f"{D}/nets/{name}")
+    return f"{out}/weights.t4w"
+def next_tables(k, net):
+    # 4,000 tables with the new net as teacher (reach=1,hgate=1 via make_tables), appended to the v5b generator's list (seeds 4,400,000 + 10,000 k)
+    tj = f"{L}/teachers-{k}.json"; nets = [n for n in st["nets"] if n["name"] != "te"]
+    json.dump([{"name": n["name"], "path": n["path"], "scale": 1.0 if n["path"] == net else 0.5} for n in nets], open(tj, "w"))
+    out = f"{V}/tables-ck{k}.jsonl"
+    subprocess.run(["python3", f"{TD}/make_tables.py", out, "4000", str(4400000 + 10000 * k), f"{D}/loop/goals.json"], check=True, stderr=open(f"{L}/plan-{k}.txt", "w"),
+                   env=dict(os.environ, DIV_TEACHERS=tj, DIV_LATEST=f"ck{k}:{net}", DIV_WASTE="1", DIV_HGATE="1", DIV_FB="1"))
+    open(f"{V}/tables.jsonl", "a").writelines(open(out).readlines())   # gen_v5b.py restarts itself when the file changes (resume by table id)
+link_baselines()
+while True:
+    if free_gb() < 40: open(f"{L}/DISK_LOW", "w").write(str(free_gb())); log("DISK LOW"); time.sleep(300); continue
+    if nlines(f"{V}/results.jsonl") - st["consumed"] < CK: time.sleep(120); continue
+    k = st["ck"] + 1; st["consumed"] = nlines(f"{V}/results.jsonl"); log("checkpoint", k, "v5b games", st["consumed"])
+    init = st["nets"][-1]["path"]; prev = init; prev_name = st["nets"][-1]["name"]
+    reshard()
+    new = train(k, init)
+    if not os.path.exists(new): log("TRAIN FAILED", k); open(f"{L}/ALERT", "a").write(f"train ck{k} failed\n"); break
+    ev = evaluate(f"ck{k}", new, prev); evr = evaluate_rot(k, new, prev)
+    rn, rp, rt = bench("big", f"ck{k}", new, 480), bench("big", prev_name, prev, 480), bench("big", "te", st["nets"][0]["path"], 480)
+    big = {"ck_vs_prev": pd(rp, rn), "ck_vs_te": pd(rt, rn)}
+    b960 = None
+    if k % 2 == 0:
+        a, b, c = bench("b960", f"ck{k}", new, 960), bench("b960", prev_name, prev, 960), bench("b960", "te", st["nets"][0]["path"], 960)
+        b960 = {"ck_vs_te": pd(c, a), "ck_vs_prev": pd(b, a)}
+    st["curve"].append({"ck": k, "net": f"ck{k}", "v5b_games": st["consumed"], "eval": ev, "eval_rotating": evr, "big_a": big, "bench960": b960})
+    st["nets"].append({"name": f"ck{k}", "path": new}); st["ck"] = k; save(); next_tables(k, new); log("checkpoint", k, "done", ev)

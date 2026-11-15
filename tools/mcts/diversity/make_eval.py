@@ -9,6 +9,8 @@ import json, sys
 import re as _re
 def hg(net):
     """home gate (core-mcts-homegate-1): `hgate=1` for the net seat of checkpoints ck10 and later (their training data carries gated features); te-s3 and ck<=9 stay ungated."""
+    if "/reach/nets/" in net:  # v4/v5-header nets (v5 is the default net): hgate + reach columns
+        return ",hgate=1,reach=1"
     m = _re.search(r"/ck(\d+)/", net)
     return ",hgate=1" if m and int(m.group(1)) >= 10 else ""
 sys.argv = sys.argv
