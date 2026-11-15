@@ -46,6 +46,7 @@ def fb_spec(net):
 def net_spec(net, b):
     w = ",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else ""
     w += ",hgate=1" if HG["on"] else ""
+    w += ",reach=1" if net == "w4b" else ""  # the reach net (v5 header): the seat spec of tools/mcts/reach/bench_net.sh
     return f"mcts:net={NET[net]},{BUD[b]},m=8,gumbel=1,full=0.25,lead=product{w}"
 
 GREEDY = {
