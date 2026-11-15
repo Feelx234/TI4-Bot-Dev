@@ -45,6 +45,17 @@ pub struct Dec {
     pub dead: Vec<bool>,
     /// The ship moved before this `Move` ask in its movement step (the canonical-order constraint the candidates obey).
     pub last_move: Option<(u8, MoveKey)>,
+    /// A fused node (docs/MCTS_NEWKINDS.md): the candidates are pairs, `cands[i]` the option of this question, `second[i]` the follow-up's
+    /// pick applied right after it. `None` on every other node.
+    pub fused: Option<std::rc::Rc<crate::fuse::Fused>>,
+}
+
+impl Dec {
+    /// The follow-up pick of candidate `slot` of a fused node.
+    #[must_use]
+    pub fn second(&self, slot: usize) -> Option<Pick> {
+        self.fused.as_ref().and_then(|f| f.second(slot)).map(|x| x.0)
+    }
 }
 
 /// A chance node: the hit-count classes of a roll group.

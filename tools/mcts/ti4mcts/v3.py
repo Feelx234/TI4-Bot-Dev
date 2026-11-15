@@ -84,9 +84,37 @@ def expand_state(state: dict, old: Schema, new: Schema) -> dict:
         # [block columns, embedding columns]: the new columns go between
         out[name] = torch.cat([w[:, :n_old], add, w[:, n_old:]], dim=1)
 
+    if old.kinds != new.kinds:
+        return expand_kinds_state(state, old, new)
     widen("sys_in.weight", old.fs, new.fs)
     widen("seat_in.weight", old.fp, new.fp)
     widen("obj_in.weight", old.fo, new.fo)
     widen("glob_in.weight", old.fg, new.fg)
     assert old.fa == new.fa, "the option columns are those of version 2"
+    return out
+
+
+def expand_kinds_state(state: dict, old: Schema, new: Schema) -> dict:
+    """A net of the old tree kinds (13) as a net of more (`new.kinds`, docs/MCTS_NEWKINDS.md), the same feature version: zero columns for
+    the new kind one-hot (after every old global column: `glob_in` is `[global block, ask embedding]`, so they go at `old.fg`) and for the
+    new option columns (the end of `p1`'s input `[h, sys token, obj token, option-kind embedding, option block]`). The expanded net gives
+    exactly the old outputs on every record of an old kind (its extra columns are 0)."""
+    from .schema import extra_opt
+
+    if old.feature_version != new.feature_version or (old.fs, old.fp, old.fo) != (new.fs, new.fp, new.fo):
+        raise ValueError("expand the feature version first, then the kinds")
+    if new.kinds < old.kinds:
+        raise ValueError("kinds only grow")
+    extra = new.kinds - old.kinds
+    if new.fg != old.fg + extra:
+        raise ValueError(f"global width {new.fg} is not {old.fg} + {extra}")
+    add_fa = extra_opt(new.kinds) - extra_opt(old.kinds)
+    if new.fa != old.fa + add_fa:
+        raise ValueError(f"option width {new.fa} is not {old.fa} + {add_fa}")
+    out = dict(state)
+    w = state["glob_in.weight"]
+    out["glob_in.weight"] = torch.cat([w[:, :old.fg], torch.zeros(w.shape[0], extra, dtype=w.dtype), w[:, old.fg:]], dim=1)
+    if add_fa:
+        p = state["p1.weight"]
+        out["p1.weight"] = torch.cat([p, torch.zeros(p.shape[0], add_fa, dtype=p.dtype)], dim=1)
     return out

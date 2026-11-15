@@ -60,6 +60,18 @@ pub trait Evaluator {
     fn policy(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<Vec<f32>, String> {
         self.evaluate(pos, choice, candidates, key).map(|e| e.logits)
     }
+
+    /// A fused node (docs/MCTS_NEWKINDS.md): one logit per pair. Default: the first options' logits, each shared by its pairs (minus
+    /// `ln` of their count, so a first option's prior mass does not grow with its follow-ups).
+    ///
+    /// # Errors
+    /// As [`Self::evaluate`].
+    fn evaluate_fused(&mut self, pos: &Position, choice: &Choice, fused: &crate::fuse::Fused, key: u64) -> Result<Evaluation, String> {
+        let e = self.evaluate(pos, choice, &fused.firsts, key)?;
+        let count = |fi: usize| fused.pairs.iter().filter(|p| p.0 == fi).count().max(1) as f32;
+        let logits = fused.pairs.iter().map(|&(fi, _)| e.logits.get(fi).copied().unwrap_or(0.0) - count(fi).ln()).collect();
+        Ok(Evaluation { logits, value: e.value })
+    }
 }
 
 /// Flat priors, uniform value.
@@ -550,7 +562,7 @@ fn record_key(e: &Encoded, fs: usize, fo: usize) -> (u64, u64) {
 impl NetEvaluator {
     #[must_use]
     pub fn new(net: Arc<Net>) -> Self {
-        let enc = Encoder::with_version(net.dims.feature_version);
+        let enc = Encoder::with_version(net.dims.feature_version).with_kinds(net.dims.kinds);
         Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0, cache: (std::env::var_os("TI4_NET_CACHE").is_none_or(|v| v != "0")).then(Default::default), hits: 0 }
     }
 
@@ -560,7 +572,7 @@ impl NetEvaluator {
     /// Weights that do not load, or feature widths that are not this build's.
     pub fn load(path: &Path) -> Result<Net, String> {
         let net = Net::load(path)?;
-        if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
+        if !Layout::with_kinds(net.dims.feature_version, net.dims.kinds).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
             return Err(format!("{}: the net's feature widths {:?} are not this build's", path.display(), net.dims));
         }
         Ok(net)
@@ -572,7 +584,7 @@ impl NetEvaluator {
     /// Weights that do not parse, or feature widths that are not this build's.
     pub fn from_bytes(raw: &[u8]) -> Result<Net, String> {
         let net = Net::from_bytes(raw)?;
-        if !Layout::of(net.dims.feature_version).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
+        if !Layout::with_kinds(net.dims.feature_version, net.dims.kinds).is_some_and(|l| net.fits(l.fs, l.fp, l.fo, l.fg, l.fa, MAX_SYS, MAX_OBJ, SEATS)) {
             return Err(format!("the net's feature widths {:?} are not this build's", net.dims));
         }
         Ok(net)
@@ -614,13 +626,48 @@ impl NetEvaluator {
 }
 
 impl Evaluator for NetEvaluator {
+    fn evaluate_fused(&mut self, pos: &Position, choice: &Choice, fused: &crate::fuse::Fused, key: u64) -> Result<Evaluation, String> {
+        if !self.fused_layout() {
+            // A net without the pair columns: the default (first options' logits shared by their pairs).
+            let e = self.evaluate(pos, choice, &fused.firsts, key)?;
+            let count = |fi: usize| fused.pairs.iter().filter(|p| p.0 == fi).count().max(1) as f32;
+            let logits = fused.pairs.iter().map(|&(fi, _)| e.logits.get(fi).copied().unwrap_or(0.0) - count(fi).ln()).collect();
+            return Ok(Evaluation { logits, value: e.value });
+        }
+        let mut buf = std::mem::take(&mut self.buf);
+        crate::fuse::encode_fused(&mut self.enc, pos, choice, fused, &mut buf)?;
+        self.buf = buf;
+        let cands: Vec<usize> = (0..fused.pairs.len()).collect();
+        self.evaluate_buf(pos, choice, &cands, key)
+    }
+
     fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], _key: u64) -> Result<Evaluation, String> {
         let seen = pos.seen().ok_or("net: the position asks no question")?;
-        self.enc.encode_into(&seen, choice, &mut self.buf);
+        let look = if self.fused_layout() { crate::fuse::lookahead(pos, choice) } else { None };
+        self.enc.encode_into_look(&seen, choice, &mut self.buf, look.as_deref());
         if REACH_LOG_ON.with(|o| *o) {
             reach_log(&seen, choice, _key);
         }
         reach_cost_measure(pos, choice);
+        drop(seen);
+        self.evaluate_buf(pos, choice, candidates, _key)
+    }
+
+    fn name(&self) -> String {
+        "net".to_owned()
+    }
+}
+
+impl NetEvaluator {
+    /// Whether the net has the fused layout (look-ahead and pair columns, docs/MCTS_NEWKINDS.md).
+    #[must_use]
+    pub fn fused_layout(&self) -> bool {
+        self.net.dims.kinds > ti4_mcts_features::kind::KINDS_18
+    }
+
+    /// The forward pass of the encoding in `self.buf` and the evaluation of its rows `candidates`.
+    fn evaluate_buf(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], _key: u64) -> Result<Evaluation, String> {
+        let seen = pos.seen().ok_or("net: the position asks no question")?;
         let e = &mut self.buf;
         for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
             *v = npy::f16_round(*v);
@@ -705,10 +752,6 @@ impl Evaluator for NetEvaluator {
             }
         }
         Ok(Evaluation { logits, value })
-    }
-
-    fn name(&self) -> String {
-        "net".to_owned()
     }
 }
 

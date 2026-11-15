@@ -92,6 +92,25 @@ pub struct Config {
     /// `ptopn` simulations (0: none, the prior's pick).
     pub ptop: f32,
     pub ptopn: usize,
+    /// The tree kinds this seat searches (a prefix of `TreeKind::ALL`): its net's `dims.kinds`, or fewer with the seat key `kinds=N`
+    /// (docs/MCTS_NEWKINDS.md). Default the 13 old kinds.
+    pub kinds: usize,
+}
+
+/// The default budget of a new kind (docs/MCTS_NEWKINDS.md) that no `kb=` rule names: `None` is the seat's plain budget.
+/// * `target` (action-card, legendary, relic targets): at most 16/4 (the minor-kind budget of the S5 schedule);
+/// * `jolnar_hero` (Rin's swap, a one-off power spike; user 2026-11-15: a major kind): 256/64, the deep budget of S5's menu + activate;
+/// * `jolnar_agent` (Doctor Sucaban: a resource against board presence): at least 64/16;
+/// * `diplomacy`, `retreat`, `retreat_announce` (stay or retreat: the fleet's fate): the plain budget (S5's "rest", 64/16 on the S5 seats);
+/// * the fused `window` (play a reaction card, and which) and `legendary_use` (a free ability, and its target): at most 16/4, as the targets.
+#[must_use]
+pub const fn new_kind_sims(kind: TreeKind, plain: (usize, usize)) -> (usize, usize) {
+    match kind {
+        TreeKind::Target | TreeKind::Window | TreeKind::LegendaryUse => (if plain.0 < 16 { plain.0 } else { 16 }, if plain.1 < 4 { plain.1 } else { 4 }),
+        TreeKind::JolnarHero => (256, 64),
+        TreeKind::JolnarAgent => (if plain.0 > 64 { plain.0 } else { 64 }, if plain.1 > 16 { plain.1 } else { 16 }),
+        _ => plain,
+    }
 }
 
 impl Default for Config {
@@ -125,6 +144,7 @@ impl Default for Config {
             kind_sims: Vec::new(),
             ptop: 0.0,
             ptopn: 0,
+            kinds: ti4_mcts_features::kind::BASE_KINDS,
         }
     }
 }
@@ -133,7 +153,13 @@ impl Config {
     /// [`Self::budget`] under the budget schedule (`kind_sims`): the first rule matching (kind, round, endgame) sets the simulations.
     #[must_use]
     pub fn budget_at(&self, kind: TreeKind, full: bool, round: u32, endgame: bool) -> usize {
-        let Some(r) = self.kind_sims.iter().find(|r| r.matches(kind, round, endgame)) else { return self.budget(kind, full) };
+        let Some(r) = self.kind_sims.iter().find(|r| r.matches(kind, round, endgame)) else {
+            if kind.is_new() {
+                let (f, s) = new_kind_sims(kind, (self.sims_full, self.sims_fast));
+                return if full { f } else { s };
+            }
+            return self.budget(kind, full);
+        };
         let n = if full { r.sims.0 } else { r.sims.1 };
         if self.half_kinds && matches!(kind, TreeKind::Move | TreeKind::Closing) { (n / 2).max(1) } else { n }
     }
@@ -171,7 +197,8 @@ impl KindRule {
         let mut kinds = 0u32;
         for name in names.split('+').filter(|n| !n.is_empty()) {
             if name == "all" {
-                kinds = u32::MAX;
+                // The old kinds only: a new kind keeps its own default (`new_kind_sims`) unless a rule names it.
+                kinds |= (1u32 << ti4_mcts_features::kind::BASE_KINDS) - 1;
                 continue;
             }
             let kind = TreeKind::ALL.iter().find(|k| k.name() == name).ok_or_else(|| format!("unknown tree kind {name}"))?;
@@ -250,6 +277,9 @@ pub struct Stats {
     pub minor_answered: u64,
     pub rollout_major: u64,
     pub minor_evals: u64,
+    /// Fused nodes (docs/MCTS_NEWKINDS.md) and their pairs with a follow-up option.
+    pub fused_nodes: u64,
+    pub fused_pairs: u64,
 }
 
 /// How deep the simulations went, counted per backed-up simulation from the root to where its value came from: the major decisions
@@ -338,6 +368,8 @@ impl Stats {
         self.minor_answered += o.minor_answered;
         self.rollout_major += o.rollout_major;
         self.minor_evals += o.minor_evals;
+        self.fused_nodes += o.fused_nodes;
+        self.fused_pairs += o.fused_pairs;
     }
 
     /// The depth and speed summary as JSON (reports).
@@ -379,6 +411,10 @@ impl Stats {
 /// What a search found at the root.
 #[derive(Debug, Clone)]
 pub struct SearchResult {
+    /// A fused root (docs/MCTS_NEWKINDS.md): the chosen pair's follow-up pick and option, and the root's pairs (`cands[i]` is pair `i`'s
+    /// first option; `policy` is over the pairs).
+    pub second: Option<(Pick, ti4_engine_core::choice::Opt)>,
+    pub fused: Option<std::rc::Rc<crate::fuse::Fused>>,
     /// The chosen candidate (index into `cands`), its option index and pick.
     pub chosen: usize,
     pub option: usize,
@@ -485,9 +521,19 @@ pub fn new_root(pos: Position, cands: Vec<usize>, last_move: Option<(u8, MoveKey
 fn decision_body(pos: &Position, cands: Vec<usize>, last_move: Option<(u8, MoveKey)>, key: u64, eval: &mut dyn Evaluator, stats: &mut Stats) -> Result<Body, String> {
     let choice = pos.choice().ok_or("no question")?.clone();
     let kind = tree_kind_of(&choice).ok_or("no tree kind")?;
+    // A fused kind: the candidates become pairs when some option has an immediate follow-up of the same seat (`crate::fuse`).
+    let fused = if kind.is_fused() { crate::fuse::fuse(pos, &choice, &cands).map(std::rc::Rc::new) } else { None };
+    let cands = fused.as_ref().map_or(cands, |f| (0..f.pairs.len()).map(|p| f.first_opt(p)).collect());
     let picks: Vec<Pick> = cands.iter().map(|&i| choice.pick(i).ok_or_else(|| format!("option {i} has no pick"))).collect::<Result<_, _>>()?;
     let t = Instant::now();
-    let e = eval.evaluate(pos, &choice, &cands, key)?;
+    let e = match &fused {
+        Some(f) => {
+            stats.fused_nodes += 1;
+            stats.fused_pairs += f.fused_pairs() as u64;
+            eval.evaluate_fused(pos, &choice, f, key)?
+        }
+        None => eval.evaluate(pos, &choice, &cands, key)?,
+    };
     stats.eval_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
     stats.evals += 1;
     if e.logits.len() != cands.len() {
@@ -496,7 +542,7 @@ fn decision_body(pos: &Position, cands: Vec<usize>, last_move: Option<(u8, MoveK
     let actor = choice.actor.0;
     let v_hat = to_absolute(&e.value, usize::from(actor) % SEATS);
     let k = cands.len();
-    Ok(Body::Decision(Box::new(Dec { actor, choice, kind, cands, picks, logits: e.logits, v_hat, children: vec![None; k], dead: vec![false; k], last_move })))
+    Ok(Body::Decision(Box::new(Dec { actor, choice, kind, cands, picks, logits: e.logits, v_hat, children: vec![None; k], dead: vec![false; k], last_move, fused })))
 }
 
 /// The hit classes of a roll group, the small ones merged into the neighbour towards the mean.
@@ -570,6 +616,10 @@ impl<'a> Searcher<'a> {
             (Body::Decision(d), Edge::Pick(slot)) => {
                 let pick = d.picks[slot];
                 p.answer(pick)?;
+                // A pair of a fused node: the follow-up's pick right after (the fork asked exactly that follow-up).
+                if let Some(second) = d.second(slot) {
+                    p.answer(second)?;
+                }
                 after_pick(&d.choice, d.choice.opts.as_slice().get(d.cands[slot]))
             }
             (Body::Chance(c), Edge::Class(slot)) => {
@@ -847,7 +897,10 @@ impl<'a> Searcher<'a> {
         (0..score.len()).filter(|a| !d.dead[*a]).max_by(|a, b| score[*a].total_cmp(&score[*b]).then(b.cmp(a)))
     }
 
-    /// Visits and the actor's Q per candidate.
+    /// Visits and the actor's Q per candidate. A child that is the same seat's follow-up question of a two-step decision (a `target` or
+    /// `diplomacy` node, docs/MCTS_NEWKINDS.md: the card is played, now which target) counts with the MAX of its visited options' Q, not the
+    /// mean over every target tried: the seat will pick the best target, so the parent's option is worth that. Such nodes exist only for
+    /// a net that knows the new kinds (the old tree is unchanged).
     fn child_stats(&self, d: &Dec, actor: usize) -> (Vec<u32>, Vec<f32>) {
         let mut n = vec![0u32; d.children.len()];
         let mut q = vec![0.0f32; d.children.len()];
@@ -855,10 +908,19 @@ impl<'a> Searcher<'a> {
             if let Some(c) = c {
                 let child = self.tree.node(*c);
                 n[a] = child.n;
-                q[a] = child.q(actor).unwrap_or(0.0);
+                q[a] = self.follow_up_max(child, d.actor, actor).unwrap_or_else(|| child.q(actor).unwrap_or(0.0));
             }
         }
         (n, q)
+    }
+
+    /// The max-backup value of a follow-up node ([`Self::child_stats`]); `None` for any other node or one with no visited option.
+    fn follow_up_max(&self, child: &Node, parent_actor: u8, actor: usize) -> Option<f32> {
+        let cd = child.dec()?;
+        if cd.actor != parent_actor || !matches!(cd.kind, TreeKind::Target | TreeKind::Diplomacy) {
+            return None;
+        }
+        cd.children.iter().flatten().filter_map(|g| self.tree.node(*g).q(actor)).reduce(f32::max)
     }
 
     /// The outcome of a chance node: `argmax p(o) - n(o) / (1 + sum n)` (Stochastic MuZero's rule).
@@ -1193,6 +1255,8 @@ impl<'a> Searcher<'a> {
         self.stats.sims += sims as u64;
         self.stats.wall_ns += u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         Ok(SearchResult {
+            second: d.fused.as_ref().and_then(|f| f.second(chosen)),
+            fused: d.fused.clone(),
             chosen,
             option: d.cands[chosen],
             pick: d.picks[chosen],

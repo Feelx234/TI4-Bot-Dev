@@ -11,8 +11,13 @@ use crate::position::{Node, Position, SearchError};
 /// the closing menu, the activation (and Thunder's Edge Warfare's free one), each movement, scoring and Imperial's point, with at least
 /// two legal answers, and never a question an action card asks (the search plays on past action cards without branching).
 #[must_use]
+///
+/// The new kinds of docs/MCTS_NEWKINDS.md (searched only inside a seat's `kind::scope`) are tree decisions under an action card too: the
+/// action-card targets and Skilled Retreat are such questions.
 pub fn default_tree(pos: &Position, choice: &Choice) -> bool {
-    !crate::dummy::is_dummy(choice.actor.0) && ti4_mcts_features::kind::tree_kind_of(choice).is_some() && !matches!(choice.ctx.origin, Origin::ActionCard(_)) && pos.legal().len() >= 2
+    !crate::dummy::is_dummy(choice.actor.0)
+        && ti4_mcts_features::kind::tree_kind_of(choice).is_some_and(|k| k.is_new() || !matches!(choice.ctx.origin, Origin::ActionCard(_)))
+        && pos.legal().len() >= 2
 }
 
 /// Where [`advance_to_tree_decision`] stopped.

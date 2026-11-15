@@ -45,13 +45,35 @@ def set_target_version(v: int | None) -> None:
     TARGET_VERSION = v
 
 
+#: docs/MCTS_NEWKINDS.md: train an 18-kind net on a mix of old (13-kind) and new shards: `TI4_TARGET_KINDS=18` views every 13-kind shard
+#: as 18-kind records (zero global and option columns appended: exactly what the encoder writes for an old-kind question, and old shards
+#: hold only old-kind questions).
+TARGET_KINDS: int | None = int(os.environ["TI4_TARGET_KINDS"]) if os.environ.get("TI4_TARGET_KINDS") else None
+
+
+def set_target_kinds(k: int | None) -> None:
+    global TARGET_KINDS
+    TARGET_KINDS = k
+
+
 def target_schema(schema: Schema) -> Schema:
-    """The schema the net is built for: the shards' own, or their view as the target version."""
-    if TARGET_VERSION is None or TARGET_VERSION == schema.feature_version:
-        return schema
-    if schema.feature_version < 3:
-        raise ValueError("a feature view needs version 3 or newer shards")
-    return schema.as_version(TARGET_VERSION)
+    """The schema the net is built for: the shards' own, or their view as the target version (and kinds)."""
+    from dataclasses import replace
+
+    from .schema import extra_opt
+
+    out = schema
+    if TARGET_VERSION is not None and TARGET_VERSION != schema.feature_version:
+        if schema.feature_version < 3:
+            raise ValueError("a feature view needs version 3 or newer shards")
+        out = schema.as_version(TARGET_VERSION)
+    if TARGET_KINDS is not None and TARGET_KINDS != out.kinds:
+        if TARGET_KINDS < out.kinds:
+            raise ValueError(f"a {out.kinds}-kind shard has no view with {TARGET_KINDS} kinds")
+        # Every added column comes after the shard's columns of its block (global: the kind one-hot; option: the new-kind, look-ahead and
+        # pair columns), so the view is a zero fill.
+        out = replace(out, kinds=TARGET_KINDS, fg=out.fg + TARGET_KINDS - out.kinds, fa=out.fa + extra_opt(TARGET_KINDS) - extra_opt(out.kinds), names={})
+    return out
 
 
 def fit(x: np.ndarray, width: int) -> np.ndarray:
@@ -181,7 +203,7 @@ def make_batch(shard: Shard, rows: np.ndarray) -> dict[str, torch.Tensor]:
         "obj_mask": t(obj_id >= 0),
         "glob": t(_kept(fit(np.asarray(a["glob"][rows], dtype=np.float32), tgt.fg), "glob")),
         "ask_kind": t(np.asarray(a["ask_kind"][rows], dtype=np.int64)),
-        "opt": t(opt),
+        "opt": t(fit(opt, tgt.fa)),
         "opt_kind": t(opt_kind),
         "opt_ptr": t(opt_ptr),
         "opt_mask": t(opt_mask),

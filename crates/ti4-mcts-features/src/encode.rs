@@ -8,7 +8,7 @@
 //! column names instead of the values ([`crate::schema`]). The widths are constants ([`FS`], [`FP`], [`FO`], [`FG`], [`FA`]);
 //! a test checks that the code writes exactly that many columns.
 
-use ti4_engine_core::choice::{leaders, objectives, strategy, tactical, turn, Ask, Choice, Opt};
+use ti4_engine_core::choice::{cards, combat, leaders, legendary, objectives, relic, strategy, tactical, turn, Ask, Choice, Opt};
 use ti4_engine_core::generated::{Faction, Leader, Planet, PlanetTrait, System, Technology, TechType, UnitBaseType};
 use ti4_engine_core::query::objectives::Imagined;
 use ti4_engine_core::seen::{ProgressRow, RowFamily, Seen};
@@ -16,7 +16,7 @@ use ti4_engine_core::state::{ObjectiveRef, Phase, Piece};
 use ti4_engine_core::Seat;
 
 use crate::filter;
-use crate::kind::{self, TreeKind};
+use crate::kind::{self, TreeKind, BASE_KINDS, KINDS_18};
 use crate::v3::{self, Acc, V3Frame};
 use crate::v4::{self, V4Frame};
 
@@ -59,7 +59,7 @@ pub const FP_V2: usize = 5 + 12 + 16 + 5 + Technology::COUNT + 3 + 11 + 2;
 /// Columns per objective token, version 2.
 pub const FO_V2: usize = 6 + SEATS + 2 * SEATS;
 /// Global columns, version 2.
-pub const FG_V2: usize = 1 + 4 + 1 + 1 + (TreeKind::ALL.len() + 1) + 1 + 1;
+pub const FG_V2: usize = 1 + 4 + 1 + 1 + (BASE_KINDS + 1) + 1 + 1;
 /// Columns per option (both versions).
 pub const FA: usize = 2 + 4 + 1 + 17 + 12 + 2 + 2 + PLANET_COLS + AGENT_COLS + SECONDARY_COLS + RESEARCH_COLS;
 /// Columns per system token (the latest version).
@@ -91,21 +91,66 @@ pub struct Layout {
     pub fo: usize,
     pub fg: usize,
     pub fa: usize,
+    /// The tree kinds of the ask one-hot ([`BASE_KINDS`] for every net before docs/MCTS_NEWKINDS.md). More kinds append
+    /// `kinds - BASE_KINDS` global columns (after every other global column) and [`NK_COLS`] option columns (after every other one).
+    pub kinds: usize,
 }
 
 impl Layout {
-    /// The layout of a feature version (`None`: not known).
+    /// The layout of a feature version (`None`: not known), with the [`BASE_KINDS`] kinds.
     #[must_use]
     pub const fn of(version: u32) -> Option<Self> {
         match version {
-            2 => Some(Self { version, fs: FS_V2, fp: FP_V2, fo: FO_V2, fg: FG_V2, fa: FA }),
-            3 => Some(Self { version, fs: FS, fp: FP, fo: FO, fg: FG, fa: FA }),
-            4 => Some(Self { version, fs: FS_V4, fp: FP_V4, fo: FO_V4, fg: FG_V4, fa: FA }),
-            5 => Some(Self { version, fs: FS_V5, fp: FP_V5, fo: FO_V5, fg: FG_V5, fa: FA }),
+            2 => Some(Self { version, fs: FS_V2, fp: FP_V2, fo: FO_V2, fg: FG_V2, fa: FA, kinds: BASE_KINDS }),
+            3 => Some(Self { version, fs: FS, fp: FP, fo: FO, fg: FG, fa: FA, kinds: BASE_KINDS }),
+            4 => Some(Self { version, fs: FS_V4, fp: FP_V4, fo: FO_V4, fg: FG_V4, fa: FA, kinds: BASE_KINDS }),
+            5 => Some(Self { version, fs: FS_V5, fp: FP_V5, fo: FO_V5, fg: FG_V5, fa: FA, kinds: BASE_KINDS }),
             _ => None,
         }
     }
+
+    /// [`Self::of`] with `kinds` tree kinds (`BASE_KINDS..=TreeKind::ALL.len()`; `None` outside).
+    #[must_use]
+    pub const fn with_kinds(version: u32, kinds: usize) -> Option<Self> {
+        // The layouts that exist: the old one, the first new kinds (18), the fused kinds (21).
+        if kinds != BASE_KINDS && kinds != KINDS_18 && kinds != TreeKind::ALL.len() {
+            return None;
+        }
+        match Self::of(version) {
+            Some(mut l) => {
+                l.kinds = kinds;
+                l.fg += kinds - BASE_KINDS;
+                if kinds > BASE_KINDS {
+                    l.fa += NK_COLS;
+                }
+                if kinds > KINDS_18 {
+                    l.fa += LOOK_COLS + PAIR_COLS;
+                }
+                Some(l)
+            }
+            None => None,
+        }
+    }
+
+    /// Whether this layout has the look-ahead and pair columns (the fused kinds).
+    #[must_use]
+    pub const fn fused(&self) -> bool {
+        self.kinds > KINDS_18
+    }
 }
+
+/// The look-ahead columns of the fused layout (per option; filled by the caller, which has the position: `ti4_mcts::fuse::lookahead`):
+/// the option opens a follow-up question of the same seat, its option count (`ln(1+n)/3`), the best planet worth among them (`/6`).
+pub const LOOK_COLS: usize = 3;
+/// The pair columns of the fused layout: the follow-up option's own columns (the option block up to the new-kind columns, `FA + NK_COLS`)
+/// and a flag that the row is a pair. Zero on every row that is no pair.
+pub const PAIR_COLS: usize = FA + NK_COLS + 1;
+/// The columns of one option row before the pair columns (fused layout).
+pub const BASE_ROW: usize = FA + NK_COLS + LOOK_COLS;
+
+/// The option columns of the new kinds (docs/MCTS_NEWKINDS.md), present when a layout has more than [`BASE_KINDS`] kinds; zero on the
+/// options of the old kinds.
+pub const NK_COLS: usize = 4 + 1 + 5 + 2 + 11 + 1 + 1 + 1 + 1 + 1 + 1;
 /// The option columns of a planet an option names (Peace Accords' annexation, Ggrocuto Rinn's ready question) and of the removal answer.
 const PLANET_COLS: usize = 13;
 /// The option columns of Ggrocuto Rinn's use in the action menu.
@@ -173,6 +218,45 @@ pub struct Encoded {
     pub opt_ptr: Vec<i16>,
     /// `[K]`: the option survives the hard filter (all true outside the activations).
     pub mask: Vec<bool>,
+    /// `[K, 2]` on a fused node's record (docs/MCTS_NEWKINDS.md): per row the option of the question and the option of its follow-up
+    /// (-1: none). Empty on every other record.
+    pub opt_pair: Vec<i16>,
+}
+
+/// The rows of a fused node: one per pair `(first, second)`, `first` an option of `base`'s question, `second` an option (row) of the
+/// follow-up's encoding `follow[f]` (`None`: the first option alone). A row is `base`'s row of `first` up to the pair columns, then the
+/// follow-up row's first `FA + NK_COLS` columns and the flag 1. Pointers: `first`'s, a missing one from the follow-up option. The kind id
+/// is `first`'s. Everything else is `base`'s. `fa` is the fused layout's option width.
+#[must_use]
+pub fn fuse_rows(base: &Encoded, pairs: &[(usize, Option<(usize, usize)>)], follow: &[Encoded], fa: usize) -> Encoded {
+    let mut e = Encoded { opt: Vec::with_capacity(pairs.len() * fa), opt_kind: Vec::new(), opt_ptr: Vec::new(), mask: Vec::new(), opt_pair: Vec::new(), ..base.clone() };
+    let w2 = FA + NK_COLS;
+    for &(first, second) in pairs {
+        let row = &base.opt[first * fa..(first + 1) * fa];
+        e.opt.extend_from_slice(&row[..BASE_ROW]);
+        let mut ptr = [base.opt_ptr[first * PTRS], base.opt_ptr[first * PTRS + 1], base.opt_ptr[first * PTRS + 2]];
+        match second.and_then(|(f, j)| follow.get(f).map(|x| (x, j))) {
+            Some((fe, j)) => {
+                let fw = fe.opt.len() / fe.k().max(1);
+                e.opt.extend_from_slice(&fe.opt[j * fw..j * fw + w2]);
+                e.opt.push(1.0);
+                for (k, p) in ptr.iter_mut().enumerate() {
+                    if *p < 0 {
+                        *p = fe.opt_ptr[j * PTRS + k];
+                    }
+                }
+                e.opt_pair.extend_from_slice(&[i16::try_from(first).unwrap_or(-1), i16::try_from(j).unwrap_or(-1)]);
+            }
+            None => {
+                e.opt.extend(std::iter::repeat_n(0.0, PAIR_COLS));
+                e.opt_pair.extend_from_slice(&[i16::try_from(first).unwrap_or(-1), -1]);
+            }
+        }
+        e.opt_kind.push(base.opt_kind[first]);
+        e.opt_ptr.extend_from_slice(&ptr);
+        e.mask.push(base.mask[first]);
+    }
+    e
 }
 
 impl Encoded {
@@ -230,6 +314,8 @@ pub struct Frame {
     pub v4: Option<V4Frame>,
     /// The home gate (`docs/MCTS_HOMEGATE.md`): the objective progress of a seat that cannot score (61.16) is zeroed.
     pub hgate: bool,
+    /// The tree kinds of the layout ([`Layout::kinds`]).
+    pub kinds: usize,
 }
 
 thread_local! {
@@ -402,14 +488,14 @@ impl Frame {
         let mut systems = cache.systems.clone();
         systems.truncate(MAX_SYS);
         let homes = seats.iter().map(|seat| seen.seat(*seat).map(|v| v.faction).and_then(|f| cache.home(f))).collect();
-        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone(), v3: None, v4: None, hgate: home_gate() }
+        Self { actor, seats, systems, homes, dist: cache.dist.clone(), adj: cache.adj.clone(), board, moves: Vec::new(), slot_of: cache.slot_of.clone(), v3: None, v4: None, hgate: home_gate(), kinds: BASE_KINDS }
     }
 
     /// The widths of this frame's version.
     #[must_use]
     pub fn layout(&self) -> Layout {
         let v = if let Some(v4) = &self.v4 { if v4.is_full() { 5 } else { 4 } } else if self.v3.is_some() { 3 } else { 2 };
-        Layout::of(v).expect("a known version")
+        Layout::with_kinds(v, self.kinds).expect("a known version")
     }
 
     /// The block of a seat (0 = the actor); `None` for a seat not at the table.
@@ -666,9 +752,12 @@ fn global_block(s: &mut impl Sink, seen: &Seen<'_>, f: Option<&Frame>, choice: &
     }
     s.put(b(seen.custodians_removed()), &|| "custodians_removed".into());
     s.put(seen.revealed_objectives().len() as f32 / 10.0, &|| "revealed_objectives".into());
-    let tk = kind::tree_kind_of(choice);
-    for k in TreeKind::ALL {
-        s.put(b(tk == Some(k)), &|| format!("ask_{}", k.name()));
+    // The kind of the ask as the layout knows it (no thread scope: the encoding describes the ask). A kind beyond the layout's is a
+    // delegated ask, as for the nets before it.
+    let kinds = f.map_or(BASE_KINDS, |f| f.kinds);
+    let tk = kind::choice_tree_kind(choice).filter(|k| k.index() < kinds);
+    for k in &TreeKind::ALL[..BASE_KINDS] {
+        s.put(b(tk == Some(*k)), &|| format!("ask_{}", k.name()));
     }
     s.put(b(tk.is_none()), &|| "ask_delegated".into());
     s.put((choice.opts.len() as f32).ln_1p() / 4.0, &|| "log_options".into());
@@ -679,19 +768,25 @@ fn global_block(s: &mut impl Sink, seen: &Seen<'_>, f: Option<&Frame>, choice: &
             v4::global_extras(s);
         }
     }
+    for k in &TreeKind::ALL[BASE_KINDS..kinds] {
+        s.put(b(tk == Some(*k)), &|| format!("ask_{}", k.name()));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, o: &Opt, keep: bool, why: u8, ptr: &mut [i16; PTRS], objs: &[ObjectiveRef]) {
+fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: Option<TreeKind>, o: &Opt, keep: bool, why: u8, ptr: &mut [i16; PTRS], objs: &[ObjectiveRef], look: [f32; LOOK_COLS]) {
     s.put(b(o.is_decline()), &|| "decline".into());
     s.put(b(matches!(o, Opt::Done)), &|| "done".into());
     s.put(b(keep), &|| "kept".into());
     s.put(b(why & filter::MOVE != 0), &|| "why_move".into());
     s.put(b(why & filter::PRODUCE != 0), &|| "why_produce".into());
     s.put(b(why & filter::SHOOT != 0), &|| "why_shoot".into());
+    // A question of a new kind under a layout that knows it (docs/MCTS_NEWKINDS.md): its options also name their systems and planets.
+    let nk = f.kinds > BASE_KINDS && full.is_some_and(|k| k.is_new() && k.index() < f.kinds);
     // The system the option is about.
     let system = match o {
         Opt::Tactical(tactical::Opt::Move { origin, .. }) => Some(*origin),
+        _ if nk => filter::system_of(o).or_else(|| nk_system(o)),
         _ => filter::system_of(o),
     };
     let slot = system.and_then(|x| f.slot(x));
@@ -757,10 +852,122 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, o: &Op
         ObjectiveRef::Public(p) => f32::from(p.data().points) / 3.0,
         ObjectiveRef::Secret(_) => 1.0 / 3.0,
     }), &|| "score_vp".into());
-    planet_cols(s, seen, f, o, ptr);
+    planet_cols(s, seen, f, o, ptr, nk);
     agent_cols(s, seen, f, o);
     secondary_cols(s, seen, f, ask, o);
     research_cols(s, o);
+    if f.kinds > BASE_KINDS {
+        nk_cols(s, f, ask, o, nk);
+    }
+    if f.kinds > KINDS_18 {
+        s.put(look[0], &|| "look_follow".into());
+        s.put(look[1], &|| "look_targets".into());
+        s.put(look[2], &|| "look_best".into());
+        // The pair part: zero here; `fuse_rows` fills it on a fused node's pair rows (the names are set by `column_names_vk`).
+        for i in 0..PAIR_COLS {
+            s.put(0.0, &|| format!("pair_{i}"));
+        }
+    }
+}
+
+/// The planet an option names, of any question (the look-ahead's best-target score, `ti4_mcts::fuse::lookahead`).
+#[must_use]
+pub fn named_planet(o: &Opt) -> Option<Planet> {
+    match o {
+        Opt::Cards(cards::Opt::Spot(_, planet) | cards::Opt::Troop { planet, .. })
+        | Opt::Legendary(legendary::Opt::Take(_, planet) | legendary::Opt::OnPlanet(planet, _))
+        | Opt::Strategy(strategy::Opt::Infantry { planet: Some(planet), .. } | strategy::Opt::Annex(_, planet) | strategy::Opt::Structure { planet, .. } | strategy::Opt::Ready(planet, _))
+        | Opt::Relic(relic::Opt::Planet(planet, _) | relic::Opt::Destroy(planet, _) | relic::Opt::Attach(planet, _))
+        | Opt::Leaders(leaders::Opt::Planet(planet, _) | leaders::Opt::HeroPlanet(planet, _) | leaders::Opt::Devour(_, planet) | leaders::Opt::YinSpot(_, planet)) => Some(*planet),
+        _ => None,
+    }
+}
+
+/// The system an option of a new kind names beyond [`filter::system_of`] (retreats, card and legendary targets).
+fn nk_system(o: &Opt) -> Option<System> {
+    match o {
+        Opt::Combat(combat::Opt::RetreatTo { system, .. } | combat::Opt::Withdraw { system, .. })
+        | Opt::Cards(cards::Opt::System(system) | cards::Opt::Ship { system, .. })
+        | Opt::Legendary(legendary::Opt::InSystem(system) | legendary::Opt::Ship(_, system))
+        | Opt::Leaders(leaders::Opt::System(system)) => Some(*system),
+        _ => None,
+    }
+}
+
+/// [`NK_COLS`] columns (docs/MCTS_NEWKINDS.md), zero unless `nk`: the seat an option names (relative one-hot), its technology (colour,
+/// prerequisites; for Rin's swap also the held technology's prerequisites), its unit (base type one-hot, whether the actor's), a count
+/// (ships already in a retreat's system, a number), an action card, a yes answer, Doctor Sucaban's exhaust and whether the actor is the
+/// researcher.
+fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
+    let seat = if nk {
+        match o {
+            Opt::Cards(cards::Opt::Seat(x) | cards::Opt::Steal { from: x, .. } | cards::Opt::Perform { holder: Some(x), .. })
+            | Opt::Relic(relic::Opt::Builder(x)) => Some(*x),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let r = seat.and_then(|x| f.rel(x));
+    for i in 0..SEATS {
+        s.put(b(r == Some(i)), &|| format!("nk_seat_r{i}"));
+    }
+    let tech = if nk {
+        match o {
+            Opt::Cards(cards::Opt::Tech(t) | cards::Opt::Steal { tech: t, .. }) | Opt::Leaders(leaders::Opt::Trade(t)) | Opt::Relic(relic::Opt::Tech(t)) => Some(*t),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let pre = |t: Technology| {
+        let p = t.data().prerequisites;
+        (u32::from(p.blue) + u32::from(p.green) + u32::from(p.red) + u32::from(p.yellow)) as f32 / 3.0
+    };
+    s.put(b(tech.is_some()), &|| "nk_tech".into());
+    for t in TECH_TYPES {
+        s.put(b(tech.is_some_and(|x| x.data().types.contains(&t))), &|| format!("nk_tech_{t:?}"));
+    }
+    s.put(tech.map_or(0.0, pre), &|| "nk_tech_prerequisites".into());
+    let held = match ask {
+        Ask::Leaders(leaders::Ask::JolnarSwap { held }) if nk => Some(*held),
+        _ => None,
+    };
+    s.put(held.map_or(0.0, pre), &|| "nk_held_prerequisites".into());
+    let (unit, mine) = if nk {
+        match o {
+            Opt::Cards(cards::Opt::Ship { kind, owner, .. }) => (Some(*kind), Some(*owner == f.actor)),
+            Opt::Cards(cards::Opt::Troop { kind, .. } | cards::Opt::Kind(kind)) | Opt::Legendary(legendary::Opt::Ship(kind, _)) => (Some(*kind), None),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    for base in BASES {
+        s.put(b(unit.is_some_and(|u| u.data().base_type == base)), &|| format!("nk_unit_{base:?}"));
+    }
+    s.put(b(mine == Some(true)), &|| "nk_unit_mine".into());
+    let count = if nk {
+        match o {
+            Opt::Combat(combat::Opt::RetreatTo { there, .. } | combat::Opt::Withdraw { there, .. }) => f32::from(*there) / 4.0,
+            Opt::Cards(cards::Opt::Count(n)) => f32::from(*n) / 4.0,
+            _ => 0.0,
+        }
+    } else {
+        0.0
+    };
+    s.put(count, &|| "nk_count".into());
+    let card = nk && matches!(o, Opt::Cards(cards::Opt::Card(_)) | Opt::Relic(relic::Opt::Take(..)) | Opt::Legendary(legendary::Opt::Salvage(_)));
+    s.put(b(card), &|| "nk_action_card".into());
+    let yes = nk && matches!(o, Opt::Cards(cards::Opt::Answer(true)) | Opt::Relic(relic::Opt::Purge) | Opt::Strategy(strategy::Opt::Exhaust));
+    s.put(b(yes), &|| "nk_yes".into());
+    s.put(b(nk && matches!(o, Opt::Strategy(strategy::Opt::Exhaust))), &|| "nk_sucaban_exhaust".into());
+    let researcher = match ask {
+        Ask::Strategy(strategy::Ask::SucabanOffer { researcher, .. }) if nk => Some(*researcher == f.actor),
+        Ask::Strategy(strategy::Ask::SucabanTrade) if nk => Some(true),
+        _ => None,
+    };
+    s.put(b(researcher == Some(true)), &|| "nk_researcher_self".into());
 }
 
 /// The actor's ready resources and influence, and the resources + influence of its exhausted planets.
@@ -831,8 +1038,25 @@ fn research_cols(s: &mut impl Sink, o: &Opt) {
     s.put(b(structure == Some(true)), &|| "structure_pds".into());
 }
 
-/// The planet an option names and its system: Peace Accords' `Annex`, a leader's `Planet` (Ggrocuto Rinn's ready question).
-fn option_planet(f: &Frame, o: &Opt) -> Option<(Option<System>, Planet)> {
+/// The planet an option names and its system: Peace Accords' `Annex`, a leader's `Planet` (Ggrocuto Rinn's ready question); with `nk`
+/// (a question of a new kind, docs/MCTS_NEWKINDS.md) also the planets of card, legendary, relic and Doctor Sucaban options.
+fn option_planet(f: &Frame, o: &Opt, nk: bool) -> Option<(Option<System>, Planet)> {
+    let on_map = |planet: &Planet| f.systems.iter().copied().find(|x| x.data().planets.contains(planet));
+    if nk {
+        let named = match o {
+            Opt::Cards(cards::Opt::Spot(system, planet) | cards::Opt::Troop { system, planet, .. })
+            | Opt::Legendary(legendary::Opt::Take(system, planet))
+            | Opt::Strategy(strategy::Opt::Infantry { system, planet: Some(planet) }) => Some((Some(*system), *planet)),
+            Opt::Legendary(legendary::Opt::OnPlanet(planet, at)) => Some((at.0.or_else(|| on_map(planet)), *planet)),
+            Opt::Relic(relic::Opt::Planet(planet, shown) | relic::Opt::Destroy(planet, shown) | relic::Opt::Attach(planet, shown)) => {
+                Some((shown.system.or_else(|| on_map(planet)), *planet))
+            }
+            _ => None,
+        };
+        if named.is_some() {
+            return named;
+        }
+    }
     match o {
         Opt::Strategy(strategy::Opt::Annex(system, planet) | strategy::Opt::Structure { system, planet, .. }) => Some((Some(*system), *planet)),
         Opt::Leaders(leaders::Opt::Planet(planet, shown)) => {
@@ -844,8 +1068,8 @@ fn option_planet(f: &Frame, o: &Opt) -> Option<(Option<System>, Planet)> {
 
 /// [`PLANET_COLS`] columns: the named planet's printed worth, its controller, whether it is exhausted, the ground forces on it; and the
 /// answers of the removal question. The planet's system becomes the option's system pointer.
-fn planet_cols(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt, ptr: &mut [i16; PTRS]) {
-    let named = option_planet(f, o);
+fn planet_cols(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt, ptr: &mut [i16; PTRS], nk: bool) {
+    let named = option_planet(f, o, nk);
     if let Some(slot) = named.and_then(|(system, _)| system).and_then(|x| f.slot(x)) {
         ptr[0] = slot as i16;
     }
@@ -974,6 +1198,7 @@ pub struct Encoder {
     map: MapCache,
     version: u32,
     hgate: bool,
+    kinds: usize,
 }
 
 impl Default for Encoder {
@@ -987,7 +1212,20 @@ impl Encoder {
     /// An encoder of a feature version (2 or 3).
     #[must_use]
     pub fn with_version(version: u32) -> Self {
-        Self { map: MapCache::default(), version, hgate: home_gate() }
+        Self { map: MapCache::default(), version, hgate: home_gate(), kinds: BASE_KINDS }
+    }
+
+    /// This encoder with `kinds` tree kinds in its layout ([`Layout::with_kinds`]; a net's `dims.kinds`).
+    #[must_use]
+    pub const fn with_kinds(mut self, kinds: usize) -> Self {
+        self.kinds = kinds;
+        self
+    }
+
+    /// The tree kinds of this encoder's layout.
+    #[must_use]
+    pub const fn kinds(&self) -> usize {
+        self.kinds
     }
 
     /// This encoder with the home gate on or off (default: [`home_gate`] at construction).
@@ -1013,9 +1251,15 @@ impl Encoder {
 
     /// [`encode_into`].
     pub fn encode_into(&mut self, seen: &Seen<'_>, choice: &Choice, e: &mut Encoded) {
+        self.encode_into_look(seen, choice, e, None);
+    }
+
+    /// [`Self::encode_into`] with the look-ahead columns of the fused layout per option (`None`: zero; ignored by the other layouts).
+    pub fn encode_into_look(&mut self, seen: &Seen<'_>, choice: &Choice, e: &mut Encoded, look: Option<&[[f32; LOOK_COLS]]>) {
         let mut f = Frame::cached_v(seen, choice.actor, &mut self.map, self.version);
         f.hgate = self.hgate;
-        encode_frame(seen, choice, &f, e);
+        f.kinds = self.kinds;
+        encode_frame_look(seen, choice, &f, e, look);
     }
 }
 
@@ -1046,6 +1290,10 @@ pub fn encode_into_v(seen: &Seen<'_>, choice: &Choice, e: &mut Encoded, version:
 
 /// The encoding on a frame already built (the version is the frame's: version 3 when it has the version-3 frame).
 fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
+    encode_frame_look(seen, choice, f, e, None);
+}
+
+fn encode_frame_look(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded, look: Option<&[[f32; LOOK_COLS]]>) {
     debug_assert_eq!(seen.me(), choice.actor, "the view must be the actor's");
     e.sys.clear();
     e.sys_id.clear();
@@ -1084,6 +1332,8 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
     global_block(&mut Vals(&mut e.glob), seen, Some(f), choice);
     e.ask_kind = bucket(&kind::ask_name(&choice.ask));
     let kept = filter::is_activation(&choice.ask).then(|| filter::activate_with(choice, &f.board, |system| f.movable(system)));
+    let full = kind::choice_tree_kind(choice);
+    e.opt_pair.clear();
     e.opt.clear();
     e.opt_kind.clear();
     e.opt_ptr.clear();
@@ -1092,7 +1342,8 @@ fn encode_frame(seen: &Seen<'_>, choice: &Choice, f: &Frame, e: &mut Encoded) {
         let keep = kept.as_ref().is_none_or(|k| k.keep[i]);
         let why = kept.as_ref().map_or(0, |k| k.why[i]);
         let mut ptr = [-1i16; PTRS];
-        option_block(&mut Vals(&mut e.opt), seen, f, &choice.ask, o, keep, why, &mut ptr, &objs);
+        let lk = look.and_then(|l| l.get(i).copied()).unwrap_or([0.0; LOOK_COLS]);
+        option_block(&mut Vals(&mut e.opt), seen, f, &choice.ask, full, o, keep, why, &mut ptr, &objs, lk);
         e.opt_kind.push(bucket(&opt_name(o)));
         e.opt_ptr.extend_from_slice(&ptr);
         e.mask.push(keep);
@@ -1108,7 +1359,14 @@ pub fn column_names(seen: &Seen<'_>, choice: &Choice) -> [Vec<String>; 5] {
 /// [`column_names`] of a feature version.
 #[must_use]
 pub fn column_names_v(seen: &Seen<'_>, choice: &Choice, version: u32) -> [Vec<String>; 5] {
-    let f = Frame::new_v(seen, choice.actor, version);
+    column_names_vk(seen, choice, version, BASE_KINDS)
+}
+
+/// [`column_names_v`] of a layout with `kinds` tree kinds.
+#[must_use]
+pub fn column_names_vk(seen: &Seen<'_>, choice: &Choice, version: u32, kinds: usize) -> [Vec<String>; 5] {
+    let mut f = Frame::new_v(seen, choice.actor, version);
+    f.kinds = kinds;
     let mut sys = Names::default();
     system_block(&mut sys, seen, &f, 0, f.systems.first().copied(), &mut [[0; 11]; SEATS], &mut Acc::default());
     let mut seat = Names::default();
@@ -1120,6 +1378,14 @@ pub fn column_names_v(seen: &Seen<'_>, choice: &Choice, version: u32) -> [Vec<St
     global_block(&mut glob, seen, Some(&f), choice);
     let mut opt = Names::default();
     let mut ptr = [-1i16; PTRS];
-    option_block(&mut opt, seen, &f, &choice.ask, &Opt::Done, true, 0, &mut ptr, &[]);
-    [sys.0, seat.0, obj.0, glob.0, opt.0]
+    option_block(&mut opt, seen, &f, &choice.ask, kind::choice_tree_kind(choice), &Opt::Done, true, 0, &mut ptr, &[], [0.0; LOOK_COLS]);
+    let mut opt = opt.0;
+    if f.kinds > KINDS_18 {
+        // The pair part names the follow-up option's columns.
+        let base: Vec<String> = opt[..FA + NK_COLS].iter().map(|n| format!("pair_{n}")).collect();
+        opt.truncate(BASE_ROW);
+        opt.extend(base);
+        opt.push("pair_has_second".into());
+    }
+    [sys.0, seat.0, obj.0, glob.0, opt]
 }

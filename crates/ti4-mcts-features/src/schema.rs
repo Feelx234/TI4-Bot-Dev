@@ -25,12 +25,14 @@ fn list(items: &[String]) -> String {
 /// The schema text. `names` are the column names of the five blocks (system, seat, objective, global, option), if known.
 #[must_use]
 pub fn json(names: Option<&[Vec<String>; 5]>, layout: Layout) -> String {
-    let Layout { version: feature_version, fs, fp, fo, fg, fa } = layout;
+    let Layout { version: feature_version, fs, fp, fo, fg, fa, kinds } = layout;
+    // Written only for a layout with the new kinds (docs/MCTS_NEWKINDS.md): the schema of an old layout stays byte for byte.
+    let kinds_line = if kinds == crate::kind::BASE_KINDS { String::new() } else { format!("  \"kinds\": {kinds},\n") };
     let empty: [Vec<String>; 5] = Default::default();
     let n = names.unwrap_or(&empty);
     let meta: Vec<String> = META.iter().map(|s| (*s).to_owned()).collect();
     format!(
-        "{{\n  \"feature_version\": {feature_version},\n  \"max_sys\": {MAX_SYS},\n  \"seats\": {SEATS},\n  \"max_obj\": {MAX_OBJ},\n  \"ptrs\": {PTRS},\n  \"adj_bytes\": {ADJ_BYTES},\n  \"kind_buckets\": {KIND_BUCKETS},\n  \"fs\": {fs},\n  \"fp\": {fp},\n  \"fo\": {fo},\n  \"fg\": {fg},\n  \"fa\": {fa},\n  \"meta\": {},\n  \"names\": {{\n    \"sys\": {},\n    \"seat\": {},\n    \"obj\": {},\n    \"glob\": {},\n    \"opt\": {}\n  }}\n}}\n",
+        "{{\n  \"feature_version\": {feature_version},\n  \"max_sys\": {MAX_SYS},\n  \"seats\": {SEATS},\n  \"max_obj\": {MAX_OBJ},\n  \"ptrs\": {PTRS},\n  \"adj_bytes\": {ADJ_BYTES},\n  \"kind_buckets\": {KIND_BUCKETS},\n  \"fs\": {fs},\n  \"fp\": {fp},\n  \"fo\": {fo},\n  \"fg\": {fg},\n  \"fa\": {fa},\n{kinds_line}  \"meta\": {},\n  \"names\": {{\n    \"sys\": {},\n    \"seat\": {},\n    \"obj\": {},\n    \"glob\": {},\n    \"opt\": {}\n  }}\n}}\n",
         list(&meta),
         list(&n[0]),
         list(&n[1]),

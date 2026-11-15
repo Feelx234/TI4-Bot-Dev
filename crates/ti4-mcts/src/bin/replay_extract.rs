@@ -70,6 +70,8 @@ struct Orig {
     vp: Vec<f32>,
     zo: Option<Vec<f32>>,
     tl: Option<Vec<f32>>,
+    /// The pair list of fused records (docs/MCTS_NEWKINDS.md), `[K, 2]`.
+    opt_pair: Option<Vec<i64>>,
 }
 
 fn load_orig(dir: &Path) -> Result<Orig, String> {
@@ -86,6 +88,7 @@ fn load_orig(dir: &Path) -> Result<Orig, String> {
         vp: rd("vp")?.f,
         zo: rd("zo").ok().map(|a| a.f),
         tl: rd("tl").ok().map(|a| a.f),
+        opt_pair: rd("opt_pair").ok().map(|a| a.i),
     })
 }
 
@@ -118,6 +121,8 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
     let mut encs: HashMap<usize, Encoded> = HashMap::new();
     let mut encoders: Vec<Option<Encoder>> = (0..8).map(|_| None).collect();
     let mut names = None;
+    // The tree kinds of the original shard's layout (docs/MCTS_NEWKINDS.md): kept, so a re-encoded record has the original's kind columns.
+    let kinds = schema_kinds(dir);
     let mut enc_secs = 0.0;
     let mut bad: Option<String> = None;
     let upto = if end_check { usize::MAX } else { want.keys().next_back().copied().unwrap_or(0) };
@@ -134,9 +139,26 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
             "on" => true,
             _ => log.hgate.get(actor).is_some_and(|g| *g != 0),
         };
-        let enc = encoders[actor.min(7)].get_or_insert_with(|| Encoder::with_version(version).with_home_gate(gate)).encode(&seen, choice);
+        let encoder = encoders[actor.min(7)].get_or_insert_with(|| Encoder::with_version(version).with_home_gate(gate).with_kinds(kinds));
+        // A fused record: its pairs at the replayed position; a fused layout's other records: the look-ahead columns (docs/MCTS_NEWKINDS.md).
+        let (a, b) = (o.opt_off[row] as usize, o.opt_off[row + 1] as usize);
+        let pairs: Option<Vec<(usize, Option<usize>)>> = o.opt_pair.as_ref().map(|op| (a..b).map(|j| (op[2 * j] as usize, usize::try_from(op[2 * j + 1]).ok())).collect());
+        let mut enc = Encoded::default();
+        match pairs.filter(|p| p.iter().any(|x| x.1.is_some())) {
+            Some(prs) => {
+                let ok = ti4_mcts::fuse::from_pairs(p, choice, &prs).is_some_and(|f| ti4_mcts::fuse::encode_fused(encoder, p, choice, &f, &mut enc).is_ok());
+                if !ok {
+                    bad.get_or_insert(format!("decision {n}: the fused pairs do not replay"));
+                    return;
+                }
+            }
+            None => {
+                let look = if kinds > ti4_mcts_features::kind::KINDS_18 { ti4_mcts::fuse::lookahead(p, choice) } else { None };
+                encoder.encode_into_look(&seen, choice, &mut enc, look.as_deref());
+            }
+        }
         if names.is_none() {
-            names = Some(encode::column_names_v(&seen, choice, version));
+            names = Some(encode::column_names_vk(&seen, choice, version, kinds));
         }
         let k = o.meta[row * w + c_k] as usize;
         if enc.k() != k || o.meta[row * w + c_act] != actor as i64 {
@@ -215,7 +237,7 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
 
 /// Compare a new shard with the original: per file, identical bytes, or (a wider feature block) the original columns as a prefix of every row.
 fn compare(orig: &Path, new: &Path, drift: &mut BTreeMap<String, usize>, same: &mut usize) {
-    let (lo, ln) = (Layout::of(schema_version(orig)), Layout::of(schema_version(new)));
+    let (lo, ln) = (Layout::with_kinds(schema_version(orig), schema_kinds(orig)), Layout::with_kinds(schema_version(new), schema_kinds(new)));
     let (Some(lo), Some(ln)) = (lo, ln) else { return };
     let mut files: Vec<String> = std::fs::read_dir(orig).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".npy.gz")).collect();
     files.sort();
@@ -243,6 +265,11 @@ fn compare(orig: &Path, new: &Path, drift: &mut BTreeMap<String, usize>, same: &
             *drift.entry(f).or_default() += 1;
         }
     }
+}
+
+/// The `kinds` of a shard's schema (absent: the 13 old kinds).
+fn schema_kinds(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("schema.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["kinds"].as_u64()).map_or(ti4_mcts_features::kind::BASE_KINDS, |k| k as usize)
 }
 
 fn schema_version(dir: &Path) -> u32 {

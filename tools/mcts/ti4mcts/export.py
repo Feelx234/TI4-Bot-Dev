@@ -86,11 +86,12 @@ def load_net(path: str | Path, schema: Schema) -> Net:
     net = Net(schema, Config.from_dict(header["config"]))
     state = {k: torch.from_numpy(np.array(v)) for k, v in weights.items()}
     old = header.get("dims", {})
-    if old.get("fs") is not None and any(int(old[k]) != getattr(schema, k) for k in ("fs", "fp", "fo", "fg")):
-        # A net of another feature version on a newer schema (version 2 -> 3): zero input columns for the new features.
+    if old.get("fs") is not None and (any(int(old[k]) != getattr(schema, k) for k in ("fs", "fp", "fo", "fg", "fa")) or int(old.get("kinds", 13)) != schema.kinds):
+        # A net of another feature version on a newer schema (version 2 -> 3), or of the old 13 tree kinds on a schema with the new ones
+        # (docs/MCTS_NEWKINDS.md): zero input columns for the new features.
         from . import v3
 
-        state = v3.expand_state(state, Schema.from_dict({**schema.to_dict(), **{k: old[k] for k in ("feature_version", "fs", "fp", "fo", "fg", "fa")}}), schema)
+        state = v3.expand_state(state, Schema.from_dict({**schema.to_dict(), **{k: old[k] for k in ("feature_version", "fs", "fp", "fo", "fg", "fa")}, "kinds": int(old.get("kinds", 13))}), schema)
     net.load_state_dict(state)
     return net.eval()
 

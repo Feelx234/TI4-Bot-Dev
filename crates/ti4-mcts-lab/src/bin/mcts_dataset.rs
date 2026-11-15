@@ -40,7 +40,7 @@ use ti4_mcts_lab::{aligned, mix, outcome, rule_bot, start, unit, Asked, Decide, 
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// The default recording probability per tree kind (index = `TreeKind::index`): about 110 records per game.
-const RATES: [f64; KINDS] = [0.4, 0.12, 0.07, 0.3, 0.15, 1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 1.0, 0.5];
+const RATES: [f64; KINDS] = [0.4, 0.12, 0.07, 0.3, 0.15, 1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 /// The tree kinds.
 const KINDS: usize = TreeKind::ALL.len();
 

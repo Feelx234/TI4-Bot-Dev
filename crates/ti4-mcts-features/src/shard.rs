@@ -172,7 +172,13 @@ impl ShardWriter {
         let layout = self
             .done
             .first()
-            .and_then(|d| [2u32, 3, 4, 5].into_iter().filter_map(Layout::of).find(|l| l.fs * MAX_SYS == d.0.enc.sys.len() && l.fp * SEATS == d.0.enc.seat.len() && l.fg == d.0.enc.glob.len()))
+            .and_then(|d| {
+                // Every version, with the old and the full kind count (docs/MCTS_NEWKINDS.md).
+                [2u32, 3, 4, 5]
+                    .into_iter()
+                    .flat_map(|v| [crate::kind::BASE_KINDS, crate::kind::KINDS_18, crate::kind::TreeKind::ALL.len()].into_iter().filter_map(move |k| Layout::with_kinds(v, k)))
+                    .find(|l| l.fs * MAX_SYS == d.0.enc.sys.len() && l.fp * SEATS == d.0.enc.seat.len() && l.fg == d.0.enc.glob.len())
+            })
             .or_else(|| Layout::of(FEATURE_VERSION))
             .expect("the latest layout exists");
         let (fs, fp, fo, fg, fa) = (layout.fs, layout.fp, layout.fo, layout.fg, layout.fa);
@@ -191,6 +197,9 @@ impl ShardWriter {
         let mut vp = Vec::with_capacity(n * SEATS);
         let mut meta = Vec::with_capacity(n * META.len());
         let with_zo = self.done.iter().any(|d| d.3.is_some());
+        // The pair list of fused records (docs/MCTS_NEWKINDS.md): written only when a record has one; other rows are (option, -1).
+        let with_pairs = self.done.iter().any(|d| !d.0.enc.opt_pair.is_empty());
+        let mut opt_pair: Vec<i16> = Vec::new();
         let mut zo = Vec::with_capacity(if with_zo { n * SEATS } else { 0 });
         for (r, zr, vr, or) in &self.done {
             if with_zo {
@@ -209,6 +218,13 @@ impl ShardWriter {
             opt.extend_from_slice(&e.opt);
             opt_kind.extend_from_slice(&e.opt_kind);
             opt_ptr.extend_from_slice(&e.opt_ptr);
+            if with_pairs {
+                if e.opt_pair.len() == 2 * e.k() {
+                    opt_pair.extend_from_slice(&e.opt_pair);
+                } else {
+                    opt_pair.extend((0..e.k()).flat_map(|j| [i16::try_from(j).unwrap_or(-1), -1]));
+                }
+            }
             opt_mask.extend(e.mask.iter().map(|m| u8::from(*m)));
             pi.extend_from_slice(&r.pi);
             opt_off.push(u32::try_from(opt_kind.len()).unwrap_or(u32::MAX));
@@ -266,6 +282,9 @@ impl ShardWriter {
         put(&dir.join("z.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&z))?;
         put(&dir.join("vp.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&vp))?;
         put(&dir.join("meta.npy"), Dtype::I64, &[n, META.len()], &npy::i64_bytes(&meta))?;
+        if with_pairs {
+            put(&dir.join("opt_pair.npy"), Dtype::I16, &[k, 2], &npy::i16_bytes(&opt_pair))?;
+        }
         if with_zo {
             put(&dir.join("zo.npy"), Dtype::F16, &[n, SEATS], &npy::f16_bytes(&zo))?;
         }

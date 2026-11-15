@@ -41,8 +41,10 @@
 use ti4_chance::{Kind, Request};
 use ti4_mcts_features::kind::TreeKind;
 
-/// The major tree kinds (every tree kind but `Move`).
-pub const MAJOR: [TreeKind; 12] = [
+/// The major tree kinds: every old tree kind but `Move`, and of the new kinds of docs/MCTS_NEWKINDS.md the Jol-Nar hero (user
+/// 2026-11-15); the other new kinds (Diplomacy's system, targets, retreats, Doctor Sucaban) are minor here (inside a round tree the policy
+/// answers them; at the real root the default search with their own budget).
+pub const MAJOR: [TreeKind; 13] = [
     TreeKind::Draft,
     TreeKind::Menu,
     TreeKind::Closing,
@@ -55,11 +57,15 @@ pub const MAJOR: [TreeKind; 12] = [
     TreeKind::Secondary,
     TreeKind::Research,
     TreeKind::Construct,
+    TreeKind::JolnarHero,
 ];
 
 /// Whether a tree kind is a major decision (the one place that says so).
 #[must_use]
 pub const fn is_major(kind: TreeKind) -> bool {
+    if kind.is_new() {
+        return matches!(kind, TreeKind::JolnarHero);
+    }
     !matches!(kind, TreeKind::Move)
 }
 
@@ -220,7 +226,8 @@ mod tests {
             assert_eq!(is_major(k), MAJOR.contains(&k), "{k:?}");
         }
         assert!(!is_major(TreeKind::Move));
-        assert_eq!(MAJOR.len(), TreeKind::ALL.len() - 1);
+        assert_eq!(MAJOR.len(), ti4_mcts_features::kind::BASE_KINDS - 1 + 1, "the old kinds but Move, and the Jol-Nar hero");
+        assert!(is_major(TreeKind::JolnarHero) && !is_major(TreeKind::Target) && !is_major(TreeKind::JolnarAgent));
     }
 
     #[test]
