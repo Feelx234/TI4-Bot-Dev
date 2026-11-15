@@ -46,6 +46,50 @@ struct Cell {
     here_ground: f32,
 }
 
+
+/// What one seat could bring into one destination, straight from the engine's reach (nothing of the state around): the cacheable part.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReachCell {
+    /// Ships that can move in.
+    pub n: u16,
+    /// Their summed expected hits and hit points (accumulated in the engine's order).
+    pub hits: f32,
+    pub hp: f32,
+    /// Their summed cargo capacity.
+    pub cargo: i64,
+    /// The frame slots (bit `min(slot, 63)`) the ships start in.
+    pub origins: u64,
+}
+
+/// One seat's reach into each destination of `slots` (indexes of the frame's systems), computed by the engine.
+fn seat_table(seen: &Seen<'_>, f: &Frame, seat: ti4_engine_core::ids::Seat, slots: &[usize], dests: &[ti4_engine_core::generated::System]) -> Vec<ReachCell> {
+    let mut table = vec![ReachCell::default(); slots.len()];
+    seen.movable_each(seat, dests, |i, origin, kind, capacity| {
+        let c = &mut table[i];
+        c.n += 1;
+        c.hits += hits_of(kind);
+        c.hp += hull(kind);
+        c.cargo += capacity;
+        if let Some(o) = f.slot(origin) {
+            c.origins |= 1u64 << o.min(63);
+        }
+    });
+    table
+}
+
+/// The reach tables of the four seat blocks (a seat not at the table: empty), through the thread's [`crate::reach_cache`] when it is on.
+fn reach_tables(seen: &Seen<'_>, f: &Frame, slots: &[usize], full: bool) -> Vec<std::rc::Rc<[ReachCell]>> {
+    let dests: Vec<_> = slots.iter().map(|s| f.systems[*s]).collect();
+    let layout = crate::reach_cache::layout_id(&f.systems, slots);
+    let mut facts = None;
+    (0..SEATS)
+        .map(|r| {
+            let Some(seat) = f.seats.get(r).copied() else { return std::rc::Rc::from(vec![ReachCell::default(); slots.len()]) };
+            crate::reach_cache::table(seen, seat, layout, full, &mut facts, || seat_table(seen, f, seat, slots, &dests))
+        })
+        .collect()
+}
+
 /// What the version-4 columns need from the whole map, computed once per record.
 #[derive(Debug, Clone, Default)]
 pub struct V4Frame {
@@ -56,6 +100,8 @@ pub struct V4Frame {
     held: Vec<(u8, bool)>,
     /// The full variant (version 5: every system) or the lite one (version 4: the homes and Mecatol only).
     full: bool,
+    /// Each seat block's reach table (the cacheable part).
+    tables: Vec<std::rc::Rc<[ReachCell]>>,
 }
 
 fn hits_of(u: ti4_engine_core::generated::Unit) -> f32 {
@@ -106,10 +152,7 @@ impl V4Frame {
                 }
             }
         }
-        // The reach: for each seat, every system at once.
-        let mut cargo = vec![[0i64; SEATS]; n];
-        let mut origins = vec![[0u64; SEATS]; n];
-        // Lite: only the destinations the seat columns read (the homes and Mecatol); full: every system.
+        // The reach: for each seat, every system at once (the lite variant: the homes and Mecatol only).
         let mut slots: Vec<usize> = if full {
             (0..n).collect()
         } else {
@@ -120,20 +163,19 @@ impl V4Frame {
             s
         };
         slots.retain(|s| *s < n);
-        let dests: Vec<_> = slots.iter().map(|s| f.systems[*s]).collect();
-        for r in 0..SEATS {
-            let Some(seat) = f.seats.get(r).copied() else { continue };
-            seen.movable_each(seat, &dests, |i, origin, kind, capacity| {
+        let tables = reach_tables(seen, f, &slots, full);
+        let mut cargo = vec![[0i64; SEATS]; n];
+        let mut origins = vec![[0u64; SEATS]; n];
+        for (r, table) in tables.iter().enumerate() {
+            for (i, rc) in table.iter().enumerate() {
                 let d = slots[i];
                 let c = &mut cells[d][r];
-                c.n += 1;
-                c.hits += hits_of(kind);
-                c.hp += hull(kind);
-                cargo[d][r] += capacity;
-                if let Some(o) = f.slot(origin) {
-                    origins[d][r] |= 1u64 << o.min(63);
-                }
-            });
+                c.n = rc.n;
+                c.hits = rc.hits;
+                c.hp = rc.hp;
+                cargo[d][r] = rc.cargo;
+                origins[d][r] = rc.origins;
+            }
         }
         // Landable ground forces: the cargo space of the ships, the ground forces that stand where they start.
         for &d in &slots {
@@ -167,7 +209,18 @@ impl V4Frame {
                 })
             })
             .collect();
-        Self { cells, win, held, full }
+        Self { cells, win, held, full, tables }
+    }
+
+    /// A digest of seat block `r`'s reach table (what the engine's reach gave for that seat; for the redundancy measurements).
+    #[must_use]
+    pub fn table_digest(&self, r: usize) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for c in self.tables.get(r).map_or(&[][..], |t| &t[..]) {
+            (c.n, c.hits.to_bits(), c.hp.to_bits(), c.cargo, c.origins).hash(&mut h);
+        }
+        h.finish()
     }
 
     #[must_use]
