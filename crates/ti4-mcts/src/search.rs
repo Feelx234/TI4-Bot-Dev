@@ -85,6 +85,13 @@ pub struct Config {
     pub fbstart: u8,
     /// `fbopp=rel|lead|both`: the fallback components use the rivals' readings (needs a seat-general head): relative speed `E_rival[T_k] - E_own[T_k]` and/or the fastest rival's `E[T_10]`.
     pub fbopp: u8,
+    /// Budget schedule over kind x game phase (`kb=KINDS@F/f[@rA-B][@end|@noend]`, repeatable, the first matching rule wins; lane
+    /// speed-c, default none): the `FULL/FAST` simulations replacing `sims_full` / `sims_fast` (the `Move` / `Closing` halving still applies).
+    pub kind_sims: Vec<KindRule>,
+    /// Sharp-prior shortcut (`ptop=0.95`, `ptopn=N`; lane speed-c, default off): a root whose top prior is at least `ptop` gets at most
+    /// `ptopn` simulations (0: none, the prior's pick).
+    pub ptop: f32,
+    pub ptopn: usize,
 }
 
 impl Default for Config {
@@ -115,16 +122,85 @@ impl Default for Config {
             fbtol: 0.0,
             fbstart: 0,
             fbopp: 0,
+            kind_sims: Vec::new(),
+            ptop: 0.0,
+            ptopn: 0,
         }
     }
 }
 
 impl Config {
+    /// [`Self::budget`] under the budget schedule (`kind_sims`): the first rule matching (kind, round, endgame) sets the simulations.
+    #[must_use]
+    pub fn budget_at(&self, kind: TreeKind, full: bool, round: u32, endgame: bool) -> usize {
+        let Some(r) = self.kind_sims.iter().find(|r| r.matches(kind, round, endgame)) else { return self.budget(kind, full) };
+        let n = if full { r.sims.0 } else { r.sims.1 };
+        if self.half_kinds && matches!(kind, TreeKind::Move | TreeKind::Closing) { (n / 2).max(1) } else { n }
+    }
+
     /// The simulations for a decision of `kind`: `full` or fast, halved for `Move` / `Closing` (at least 1).
     #[must_use]
     pub fn budget(&self, kind: TreeKind, full: bool) -> usize {
         let n = if full { self.sims_full } else { self.sims_fast };
         if self.half_kinds && matches!(kind, TreeKind::Move | TreeKind::Closing) { (n / 2).max(1) } else { n }
+    }
+}
+
+/// One rule of the budget schedule: tree kinds (bit `TreeKind::index()`), rounds `lo..=hi`, the endgame condition (`Some(true)`: some
+/// seat has 7+ VP, `Some(false)`: none has), the simulations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KindRule {
+    pub kinds: u32,
+    pub lo: u32,
+    pub hi: u32,
+    pub end: Option<bool>,
+    pub sims: (usize, usize),
+}
+
+impl KindRule {
+    /// Parse `KINDS@F/f[@rA-B][@rA+][@end|@noend]` (`KINDS`: `all` or names joined by `+`).
+    ///
+    /// # Errors
+    /// A malformed rule.
+    pub fn parse(v: &str) -> Result<Self, String> {
+        let mut parts = v.split('@');
+        let names = parts.next().unwrap_or_default();
+        let sims = parts.next().ok_or("want KINDS@FULL/FAST")?;
+        let (f, s) = sims.split_once('/').unwrap_or((sims, sims));
+        let sims = (f.parse().map_err(|e| format!("{e}"))?, s.parse().map_err(|e| format!("{e}"))?);
+        let mut kinds = 0u32;
+        for name in names.split('+').filter(|n| !n.is_empty()) {
+            if name == "all" {
+                kinds = u32::MAX;
+                continue;
+            }
+            let kind = TreeKind::ALL.iter().find(|k| k.name() == name).ok_or_else(|| format!("unknown tree kind {name}"))?;
+            kinds |= 1 << kind.index();
+        }
+        let (mut lo, mut hi, mut end) = (0u32, u32::MAX, None);
+        for p in parts {
+            if p == "end" {
+                end = Some(true);
+            } else if p == "noend" {
+                end = Some(false);
+            } else if let Some(r) = p.strip_prefix('r') {
+                if let Some(a) = r.strip_suffix('+') {
+                    lo = a.parse().map_err(|e| format!("{e}"))?;
+                } else {
+                    let (a, b) = r.split_once('-').unwrap_or((r, r));
+                    lo = a.parse().map_err(|e| format!("{e}"))?;
+                    hi = b.parse().map_err(|e| format!("{e}"))?;
+                }
+            } else {
+                return Err(format!("unknown schedule condition {p}"));
+            }
+        }
+        Ok(Self { kinds, lo, hi, end, sims })
+    }
+
+    #[must_use]
+    pub fn matches(&self, kind: TreeKind, round: u32, endgame: bool) -> bool {
+        self.kinds & (1 << kind.index()) != 0 && (self.lo..=self.hi).contains(&round) && self.end.is_none_or(|e| e == endgame)
     }
 }
 

@@ -402,7 +402,7 @@ fn reach_log(seen: &Seen<'_>, choice: &Choice, key: u64) {
 }
 
 /// On-CPU time of this thread in ns (`/proc/thread-self/schedstat`: a loaded box does not inflate it; the read itself costs a few us, the same for every version measured).
-fn thread_cpu_ns() -> u64 {
+pub fn thread_cpu_ns() -> u64 {
     std::fs::read_to_string("/proc/thread-self/schedstat").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok())).unwrap_or(0)
 }
 
@@ -464,13 +464,15 @@ pub struct NetEvaluator {
     scratch: Scratch,
     /// Forward passes made (accounting).
     pub passes: u64,
+    /// The exact output cache (`TI4_MCTS_EVAL_CACHE=1`, lane speed-c).
+    pub cache: Option<crate::speed::EvalCache>,
 }
 
 impl NetEvaluator {
     #[must_use]
     pub fn new(net: Arc<Net>) -> Self {
         let enc = Encoder::with_version(net.dims.feature_version);
-        Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
+        Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0, cache: crate::speed::EvalCache::enabled().then(crate::speed::EvalCache::default) }
     }
 
     /// Load a `.t4w` file and check that it fits this build's features.
@@ -544,7 +546,23 @@ impl Evaluator for NetEvaluator {
         for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
             *v = npy::f16_round(*v);
         }
-        let out = self.net.forward(&self.buf, &mut self.scratch);
+        crate::speed::note_eval(&self.buf, _key);
+        let out = match self.cache.as_mut() {
+            None => self.net.forward(&self.buf, &mut self.scratch),
+            Some(c) => {
+                let k = crate::speed::EvalCache::key(&self.buf);
+                match c.get(k) {
+                    Some(o) => o,
+                    None => {
+                        let o = self.net.forward(&self.buf, &mut self.scratch);
+                        if let Some(c) = self.cache.as_mut() {
+                            c.put(k, &o);
+                        }
+                        o
+                    }
+                }
+            }
+        };
         self.passes += 1;
         let logits = candidates.iter().map(|&c| out.logits.get(c).copied().ok_or_else(|| format!("net: no logit for option {c}"))).collect::<Result<Vec<_>, _>>()?;
         let win = out.win_probs();

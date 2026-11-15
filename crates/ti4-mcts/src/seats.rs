@@ -425,6 +425,9 @@ impl SeatSpec {
                 "hgate" => hgate = v == "1",
                 "reach" => reach = v == "1",
                 "reuse" => cfg.reuse = v == "1",
+                "kb" => cfg.kind_sims.push(crate::search::KindRule::parse(v).map_err(|e| bad(&e))?),
+                "ptop" => cfg.ptop = v.parse().map_err(|e| bad(&e))?,
+                "ptopn" => cfg.ptopn = v.parse().map_err(|e| bad(&e))?,
                 "waste" => cfg.waste.set_mode(v).map_err(|e| bad(&e))?,
                 "wpen" => cfg.waste.pen = v.parse().map_err(|e| bad(&e))?,
                 "tokv" => cfg.waste.tokv = v.parse().map_err(|e| bad(&e))?,
@@ -498,6 +501,8 @@ pub struct SeatReport {
     pub leaf: Option<crate::greedy::GreedyStats>,
     /// The goal wrappers' counters of the seat, outermost first (`crate::goals`).
     pub goals: Vec<crate::goals::GoalReport>,
+    /// Lane speed-c's counters (`TI4_MCTS_SPEED=1`).
+    pub speed: Option<crate::speed::SpeedDiag>,
 }
 
 /// A game with seat specs.
@@ -591,6 +596,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
         if let Some(r) = seats.get_mut(usize::from(seat)) {
             r.counts = a.counts;
             r.stats = a.stats;
+            r.speed = crate::speed::on().then(|| std::mem::take(&mut a.speed));
             r.error_samples = std::mem::take(&mut a.error_samples);
             r.greedy = a.greedy.as_ref().map(|g| g.stats);
             r.leaf = a.gleaf.as_ref().map(|g| g.greedy.stats);
@@ -740,6 +746,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
         if let Some(r) = seats.get_mut(usize::from(seat)) {
             r.counts = a.counts;
             r.stats = a.stats;
+            r.speed = crate::speed::on().then(|| std::mem::take(&mut a.speed));
             r.error_samples = std::mem::take(&mut a.error_samples);
         }
         if let Some(rec) = a.recorder.take() {
