@@ -24,18 +24,21 @@ NK_COLS = 29
 #: The fused layout (21 kinds, docs/MCTS_NEWKINDS.md "Fusion") appends to every option row the look-ahead columns and the pair columns
 #: (the follow-up option's first `FA + NK_COLS` columns and a flag), FA being the option width of the 13-kind layout (81).
 KINDS_18 = 18
-ALL_KINDS = 21
+KINDS_21 = 21
+#: The token split (docs/MCTS_TOKENSPLIT.md) appends `TS_COLS` option columns after the pair columns: 22 kinds.
+ALL_KINDS = 22
 FA_BASE = 81
 LOOK_COLS = 3
 PAIR_COLS = FA_BASE + NK_COLS + 1
-LAYOUT_KINDS = (BASE_KINDS, KINDS_18, ALL_KINDS)
+TS_COLS = 10
+LAYOUT_KINDS = (BASE_KINDS, KINDS_18, KINDS_21, ALL_KINDS)
 
 
 def extra_opt(kinds: int) -> int:
     """Option columns a layout of `kinds` kinds has beyond the 13-kind layout."""
     if kinds not in LAYOUT_KINDS:
         raise ValueError(f"no layout with {kinds} kinds (have {LAYOUT_KINDS})")
-    return (NK_COLS if kinds > BASE_KINDS else 0) + (LOOK_COLS + PAIR_COLS if kinds > KINDS_18 else 0)
+    return (NK_COLS if kinds > BASE_KINDS else 0) + (LOOK_COLS + PAIR_COLS if kinds > KINDS_18 else 0) + (TS_COLS if kinds > KINDS_21 else 0)
 
 
 @dataclass(frozen=True)

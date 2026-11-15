@@ -176,7 +176,7 @@ impl ShardWriter {
                 // Every version, with the old and the full kind count (docs/MCTS_NEWKINDS.md).
                 [2u32, 3, 4, 5]
                     .into_iter()
-                    .flat_map(|v| [crate::kind::BASE_KINDS, crate::kind::KINDS_18, crate::kind::TreeKind::ALL.len()].into_iter().filter_map(move |k| Layout::with_kinds(v, k)))
+                    .flat_map(|v| [crate::kind::BASE_KINDS, crate::kind::KINDS_18, crate::kind::KINDS_21, crate::kind::TreeKind::ALL.len()].into_iter().filter_map(move |k| Layout::with_kinds(v, k)))
                     .find(|l| l.fs * MAX_SYS == d.0.enc.sys.len() && l.fp * SEATS == d.0.enc.seat.len() && l.fg == d.0.enc.glob.len())
             })
             .or_else(|| Layout::of(FEATURE_VERSION))

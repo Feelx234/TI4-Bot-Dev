@@ -231,7 +231,7 @@ mod tests {
     use super::*;
     use ti4_engine_search::agent::{RuleBotAgent, SeatAgent};
     use ti4_engine_search::{mcts_spec, start};
-    use ti4_mcts_features::encode::{Encoder, Layout, PAIR_COLS};
+    use ti4_mcts_features::encode::{Encoder, Layout, BASE_ROW, PAIR_COLS};
 
     /// Rule-bot games: at every question of a fused kind, the pairs are the follow-ups' options of exactly the first options whose fork asks
     /// the same seat's expected follow-up at once; applying a pair (both picks) equals the engine answering the two questions in turn, and
@@ -298,10 +298,13 @@ mod tests {
                         assert_eq!(e.opt.len(), f.pairs.len() * fa);
                         assert_eq!(e.opt_pair.len(), 2 * f.pairs.len());
                         for (p, pr) in f.pairs.iter().enumerate() {
-                            assert_eq!(e.opt[p * fa + fa - 1], if pr.1.is_some() { 1.0 } else { 0.0 }, "the pair flag");
+                            // The pair part ends at `BASE_ROW + PAIR_COLS` (the token-split columns of layout 22 follow it).
+                            let end = p * fa + BASE_ROW + PAIR_COLS;
+                            assert_eq!(e.opt[end - 1], if pr.1.is_some() { 1.0 } else { 0.0 }, "the pair flag");
                             if pr.1.is_none() {
-                                assert!(e.opt[(p + 1) * fa - PAIR_COLS..(p + 1) * fa].iter().all(|x| *x == 0.0));
+                                assert!(e.opt[end - PAIR_COLS..end].iter().all(|x| *x == 0.0));
                             }
+                            assert!(e.opt[end..(p + 1) * fa].iter().all(|x| *x == 0.0), "no token-split columns on a fused row");
                         }
                         // The same pairs again from the stored list (the replay's path).
                         let rows: Vec<(usize, Option<usize>)> = f.pairs.iter().map(|&(fi, j)| (f.firsts[fi], j)).collect();

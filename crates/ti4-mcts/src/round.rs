@@ -43,7 +43,9 @@ use ti4_mcts_features::kind::TreeKind;
 
 /// The major tree kinds: every old tree kind but `Move`, and of the new kinds of docs/MCTS_NEWKINDS.md the Jol-Nar hero (user
 /// 2026-11-15); the other new kinds (Diplomacy's system, targets, retreats, Doctor Sucaban) are minor here (inside a round tree the policy
-/// answers them; at the real root the default search with their own budget).
+/// answers them; at the real root the default search with their own budget). The token split (docs/MCTS_TOKENSPLIT.md) is minor too: at
+/// the status phase the round horizon (the next strategy phase) comes right after it, so a round tree would be one ply of leaf values,
+/// the default search's; inside an action-phase round tree it would only split the visits just before the horizon.
 pub const MAJOR: [TreeKind; 13] = [
     TreeKind::Draft,
     TreeKind::Menu,
@@ -227,7 +229,7 @@ mod tests {
         }
         assert!(!is_major(TreeKind::Move));
         assert_eq!(MAJOR.len(), ti4_mcts_features::kind::BASE_KINDS - 1 + 1, "the old kinds but Move, and the Jol-Nar hero");
-        assert!(is_major(TreeKind::JolnarHero) && !is_major(TreeKind::Target) && !is_major(TreeKind::JolnarAgent));
+        assert!(is_major(TreeKind::JolnarHero) && !is_major(TreeKind::Target) && !is_major(TreeKind::JolnarAgent) && !is_major(TreeKind::TokenSplit));
     }
 
     #[test]

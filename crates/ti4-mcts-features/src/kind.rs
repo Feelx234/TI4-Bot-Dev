@@ -63,12 +63,24 @@ pub enum TreeKind {
     LegendaryUse,
     /// `Combat(AnnounceRetreat)`: stay or announce a retreat (fused with the destination when it is asked at once, else two-step).
     RetreatAnnounce,
+    // ---- docs/MCTS_TOKENSPLIT.md (user decision 2026-11-15), appended: the command-token allocations. Every such question of the engine
+    // is ONE question whose options are complete allocations (the multi-ask conversion, docs/MULTIASK1_RESUME.md), so no fusion is
+    // needed; the search caps the candidates ([`TOKEN_SPLIT_CAP`], `ti4_mcts::canon`).
+    /// The command-token split: the status phase's redistribution `Strategy(StatusRedistribute)` (81.5; the status gain itself asks
+    /// nothing), Warfare's `Strategy(WarfareRedistribute)` (and Thunder's Edge Warfare's two), and every gain split `Strategy(GainPool)`
+    /// (Leadership, Summit, explorations, agenda riders...). Each option is a complete allocation.
+    TokenSplit,
 }
+
+/// The candidates a [`TreeKind::TokenSplit`] node keeps at most (the rule bot's split and the cheapest other ones, `ti4_mcts::canon`).
+pub const TOKEN_SPLIT_CAP: usize = 12;
 
 /// The tree kinds of every net before docs/MCTS_NEWKINDS.md (the one-hot of their global block is this long).
 pub const BASE_KINDS: usize = 13;
 /// The kinds of the first new layout (no fusion): 18.
 pub const KINDS_18: usize = 18;
+/// The kinds of the fused layout (docs/MCTS_NEWKINDS.md): 21. The token split (docs/MCTS_TOKENSPLIT.md) makes 22.
+pub const KINDS_21: usize = 21;
 
 thread_local! {
     /// The tree kinds the current seat's net knows (a prefix of [`TreeKind::ALL`]) and the seat whose new-kind questions are tree
@@ -108,7 +120,7 @@ pub fn scope(known: usize, own: Option<u8>) -> Scope {
 }
 
 impl TreeKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Draft,
         Self::Menu,
         Self::Closing,
@@ -130,6 +142,7 @@ impl TreeKind {
         Self::Window,
         Self::LegendaryUse,
         Self::RetreatAnnounce,
+        Self::TokenSplit,
     ];
 
     #[must_use]
@@ -156,6 +169,7 @@ impl TreeKind {
             Self::Window => "window",
             Self::LegendaryUse => "legendary_use",
             Self::RetreatAnnounce => "retreat_announce",
+            Self::TokenSplit => "token_split",
         }
     }
 
@@ -227,6 +241,14 @@ pub const fn ask_tree_kind(ask: &Ask) -> Option<TreeKind> {
         Ask::Reaction(reaction::Ask::PlayCard { .. }) => Some(TreeKind::Window),
         Ask::Legendary(legendary::Ask::Offer { .. }) => Some(TreeKind::LegendaryUse),
         Ask::Combat(combat::Ask::AnnounceRetreat { .. }) => Some(TreeKind::RetreatAnnounce),
+        // docs/MCTS_TOKENSPLIT.md.
+        Ask::Strategy(
+            strategy::Ask::StatusRedistribute { .. }
+            | strategy::Ask::WarfareRedistribute { .. }
+            | strategy::Ask::TeWarfareRedistribute { .. }
+            | strategy::Ask::TeWarfareRedistributeAfter { .. }
+            | strategy::Ask::GainPool { .. },
+        ) => Some(TreeKind::TokenSplit),
         _ => None,
     }
 }
@@ -314,7 +336,7 @@ mod tests {
         assert_eq!(tree_kind(&Ask::Strategy(follow)), Some(TreeKind::Secondary));
         assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::ResearchTechnology { cost: 4, owned: 2, decline: true })), Some(TreeKind::Research));
         assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::PlaceStructure { step: 0, only_pds: false })), Some(TreeKind::Construct));
-        assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::GainPool { left: 2 })), None, "token splits stay with the rule bot");
+        assert_eq!(tree_kind(&Ask::Strategy(strategy::Ask::GainPool { left: 2 })), None, "token splits are a new kind: off outside a scope");
         for (i, k) in TreeKind::ALL.iter().enumerate() {
             assert_eq!(k.index(), i);
             assert_eq!(k.is_new(), i >= BASE_KINDS);
@@ -354,6 +376,21 @@ mod tests {
         assert_eq!(ask_tree_kind(&Ask::Reaction(reaction::Ask::Window { event: ti4_engine_core::state::EventKind::ActionCardPlayed, relation: reaction::Relation::When })), None, "a window is a kind by its options (choice_tree_kind)");
         assert!(TreeKind::ALL.iter().filter(|k| k.is_fused()).map(|k| k.index()).eq([18, 19, 20]));
         assert_eq!(ask_tree_kind(&Ask::Relic(relic::Ask::TokenPool)), None);
+        // docs/MCTS_TOKENSPLIT.md: every complete-allocation token question, id 21, not fused.
+        for ask in [
+            strategy::Ask::StatusRedistribute { total: 5, floor: 2 },
+            strategy::Ask::WarfareRedistribute { total: 5, floor: 2 },
+            strategy::Ask::TeWarfareRedistribute { total: 5, floor: 0 },
+            strategy::Ask::TeWarfareRedistributeAfter { total: 5, floor: 0 },
+            strategy::Ask::GainPool { left: 3 },
+        ] {
+            assert_eq!(ask_tree_kind(&Ask::Strategy(ask)), Some(TreeKind::TokenSplit), "{ask:?}");
+            let _s = scope(KINDS_21, None);
+            assert_eq!(tree_kind(&Ask::Strategy(ask)), None, "a 21-kind net never searches it");
+        }
+        assert_eq!(TreeKind::TokenSplit.index(), 21);
+        assert!(!TreeKind::TokenSplit.is_fused() && TreeKind::TokenSplit.is_new());
+        assert_eq!(ask_tree_kind(&Ask::Strategy(strategy::Ask::WarfareRecall)), None);
         let trade = Ask::Strategy(strategy::Ask::SucabanTrade);
         let _s = scope(TreeKind::ALL.len(), Some(2));
         assert_eq!(tree_kind_at(&trade, 2), Some(TreeKind::JolnarAgent));

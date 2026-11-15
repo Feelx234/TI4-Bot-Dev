@@ -103,6 +103,8 @@ pub struct Config {
 /// * `jolnar_agent` (Doctor Sucaban: a resource against board presence): at least 64/16;
 /// * `diplomacy`, `retreat`, `retreat_announce` (stay or retreat: the fleet's fate): the plain budget (S5's "rest", 64/16 on the S5 seats);
 /// * the fused `window` (play a reaction card, and which) and `legendary_use` (a free ability, and its target): at most 16/4, as the targets.
+/// * `token_split` (docs/MCTS_TOKENSPLIT.md: the status redistribution, Warfare's, the gain splits; a strategic choice about once per round):
+///   the plain budget (64/16 on the S5 seats).
 #[must_use]
 pub const fn new_kind_sims(kind: TreeKind, plain: (usize, usize)) -> (usize, usize) {
     match kind {
