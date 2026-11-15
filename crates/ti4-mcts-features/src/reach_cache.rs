@@ -77,6 +77,11 @@ pub fn mode() -> Mode {
 /// Set this thread's mode (`None`: back to the env default). Clears the cache.
 pub fn set_mode(mode: Option<Mode>) {
     MODE.with(|m| *m.borrow_mut() = mode);
+    COUNTS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.map.clear();
+        c.entries = 0;
+    });
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.map.clear();
@@ -176,4 +181,55 @@ pub fn table(seen: &Seen<'_>, seat: Seat, layout: u64, full: bool, facts: &mut O
         snap(&c);
     });
     table
+}
+
+/// The per-destination counts of `Seen::movable_counts` (the version-2/3 `moves` column of the actor, every encode), cached like the tables:
+/// the count of destination `d` is the number of ships `Seen::movable_each` reports for `d` (the same seat reach and fleet, the same
+/// route search), so [`ReachFacts`] is a sound key for it too. Its own map (bounded like the tables; not in [`Stats`], which stay the tables' own).
+/// docs/MCTS_SPEED_A.md.
+pub fn movable_counts(seen: &Seen<'_>, seat: Seat, systems: &[System]) -> Vec<u16> {
+    let (cap, verify) = match mode() {
+        Mode::Off => return seen.movable_counts(seat, systems),
+        Mode::On(n) => (n, false),
+        Mode::Verify(n) => (n, true),
+    };
+    let facts = seen.reach_facts();
+    let key = facts.board_of(seat) ^ layout_id(systems, &[]).rotate_left(23) ^ (u64::from(seat.0) << 56) ^ (1u64 << 54);
+    let hit = COUNTS.with(|c| {
+        let c = c.borrow();
+        c.map.get(&key).and_then(|v| v.iter().find(|e| e.facts.same_rest(&facts) && e.systems[..] == *systems)).map(|e| e.counts.clone())
+    });
+    if let Some(counts) = hit {
+        if verify {
+            assert!(seen.movable_counts(seat, systems) == counts, "reach cache: cached movable counts differ from the recomputed ones (seat {})", seat.0);
+        }
+        return counts;
+    }
+    let counts = seen.movable_counts(seat, systems);
+    COUNTS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.entries >= cap {
+            c.map.clear();
+            c.entries = 0;
+        }
+        c.map.entry(key).or_default().push(CountEntry { facts, systems: systems.into(), counts: counts.clone() });
+        c.entries += 1;
+    });
+    counts
+}
+
+struct CountEntry {
+    facts: ReachFacts,
+    systems: Box<[System]>,
+    counts: Vec<u16>,
+}
+
+#[derive(Default)]
+struct Counts {
+    map: HashMap<u64, Vec<CountEntry>>,
+    entries: usize,
+}
+
+thread_local! {
+    static COUNTS: RefCell<Counts> = RefCell::new(Counts::default());
 }

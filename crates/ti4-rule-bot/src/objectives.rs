@@ -239,6 +239,15 @@ fn goal_of(seen: &dyn View, card: CardProgress, secret: bool) -> Goal {
 /// Every objective the seat can still score, as it would stand after `imagined`.
 #[must_use]
 pub fn goals(seen: &dyn SeatView, me: &PlayerId, imagined: &Imagined<'_>) -> Vec<Goal> {
+    // The real board's list, once per decision (`backward::with_verdict_memo`; the browser build computes it each time).
+    #[cfg(not(target_arch = "wasm32"))]
+    if imagined.is_empty() {
+        return crate::backward::memo_goals(seen, me, || goals_uncached(seen, me, imagined));
+    }
+    goals_uncached(seen, me, imagined)
+}
+
+fn goals_uncached(seen: &dyn SeatView, me: &PlayerId, imagined: &Imagined<'_>) -> Vec<Goal> {
     let observed = seen.observed();
     let scored = observed.scored_by(me);
     let mut out: Vec<Goal> = observed

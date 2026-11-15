@@ -169,7 +169,56 @@ struct Category {
     /// For an id that has newer printings (`{id}{suffix}` with a suffix of [`NEWER_PRINTINGS`]):
     /// their record indices, in suffix order. Spares [`ContentStore::resolve_id`] building every
     /// candidate id.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     newer: BTreeMap<String, Vec<usize>>,
+    /// The same two indexes hashed, for the lookups ([`ContentStore::get`], [`ContentStore::resolve_id`]: the rule bot and the engine ask by
+    /// id thousands of times per decision of a search); the maps above stay the ones iterated. Not in the browser build (its size budget).
+    #[cfg(not(target_arch = "wasm32"))]
+    hashed: Hashed,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Default)]
+struct Hashed {
+    by_id: std::collections::HashMap<Box<str>, usize, std::hash::BuildHasherDefault<IdHasher>>,
+    newer: std::collections::HashMap<Box<str>, Vec<usize>, std::hash::BuildHasherDefault<IdHasher>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Hashed {
+    fn of(by_id: &BTreeMap<String, usize>, newer: &BTreeMap<String, Vec<usize>>) -> Self {
+        Self {
+            by_id: by_id.iter().map(|(k, v)| (Box::from(k.as_str()), *v)).collect(),
+            newer: newer.iter().map(|(k, v)| (Box::from(k.as_str()), v.clone())).collect(),
+        }
+    }
+}
+
+/// A small multiply-rotate hasher for the short ids (the hashed index only answers lookups: its order is never read).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default, Clone, Copy)]
+struct IdHasher(u64);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::hash::Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            h = (h.rotate_left(5) ^ u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).wrapping_mul(K);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// The loaded content corpus.
@@ -296,6 +345,8 @@ impl ContentStore {
                 category,
                 Category {
                     records,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    hashed: Hashed::of(&by_id, &newer),
                     by_id,
                     newer,
                 },
@@ -418,7 +469,11 @@ impl ContentStore {
     #[must_use]
     pub fn get(&self, category: ContentType, id: &str) -> Option<&Record> {
         let category = self.categories.get(&category)?;
-        category.by_id.get(id).map(|&i| &category.records[i])
+        #[cfg(not(target_arch = "wasm32"))]
+        let found = category.hashed.by_id.get(id);
+        #[cfg(target_arch = "wasm32")]
+        let found = category.by_id.get(id);
+        found.map(|&i| &category.records[i])
     }
 
     /// An identity index for a category within a source scope.
@@ -473,7 +528,11 @@ impl ContentStore {
         // Thunder's Edge hero, not the one it replaced.
         if !NEWER_PRINTINGS.iter().any(|suffix| id.ends_with(suffix))
             && let Some(newer) = self.categories.get(&category).and_then(|entry| {
-                entry.newer.get(id)?.iter().find_map(|&index| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let newer = entry.hashed.newer.get(id)?;
+                #[cfg(target_arch = "wasm32")]
+                let newer = entry.newer.get(id)?;
+                newer.iter().find_map(|&index| {
                     let record = &entry.records[index];
                     record.in_sources(sources).then(|| record.id()).flatten()
                 })

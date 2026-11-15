@@ -1756,20 +1756,7 @@ fn cheapest_planet(choice: &Choice, need: f64) -> Option<usize> {
     }
     // Smallest total >= need (then fewest planets); everything when out of reach.
     let n = planets.len().min(16);
-    let mut best: Option<(i64, usize, u32)> = None;
-    for mask in 1u32..(1u32 << n) {
-        let total: i64 = (0..n)
-            .filter(|b| mask >> b & 1 == 1)
-            .map(|b| planets[b].1)
-            .sum();
-        if (total as f64) < need {
-            continue;
-        }
-        let count = mask.count_ones() as usize;
-        if best.is_none_or(|(t, c, _)| (total, count) < (t, c)) {
-            best = Some((total, count, mask));
-        }
-    }
+    let best = best_subset(&planets, n, need);
     let chosen = match best {
         Some((_, _, mask)) => (0..n)
             .filter(|b| mask >> b & 1 == 1)
@@ -1781,6 +1768,36 @@ fn cheapest_planet(choice: &Choice, need: f64) -> Option<usize> {
             .max_by_key(|(i, v)| (*v, std::cmp::Reverse(*i))),
     }?;
     Some(chosen.0)
+}
+
+/// The smallest subset total of the first `n` planets that reaches `need` (then the fewest planets; the first such mask in mask order):
+/// `(total, count, mask)`.
+fn best_subset(planets: &[(usize, i64)], n: usize, need: f64) -> Option<(i64, usize, u32)> {
+    let mut best: Option<(i64, usize, u32)> = None;
+    // The subset sums in mask order, each from the mask without its lowest planet (one addition per mask instead of `n`; the same
+    // totals, visited in the same order, so the same tie-break: docs/MCTS_SPEED_A.md).
+    // (The browser build keeps the plain sum per mask: its size budget.)
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut sums = vec![0i64; 1usize << n];
+    for mask in 1u32..(1u32 << n) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let total = {
+            let low = mask.trailing_zeros() as usize;
+            let total = sums[(mask & (mask - 1)) as usize] + planets[low].1;
+            sums[mask as usize] = total;
+            total
+        };
+        #[cfg(target_arch = "wasm32")]
+        let total: i64 = (0..n).filter(|b| mask >> b & 1 == 1).map(|b| planets[b].1).sum();
+        if (total as f64) < need {
+            continue;
+        }
+        let count = mask.count_ones() as usize;
+        if best.is_none_or(|(t, c, _)| (total, count) < (t, c)) {
+            best = Some((total, count, mask));
+        }
+    }
+    best
 }
 
 // -- riders --------------------------------------------------------------------------------------
@@ -2087,6 +2104,38 @@ fn log_rider(
 
 #[cfg(test)]
 mod tests {
+    /// [`best_subset`] (one addition per mask) gives the same subset as the sum of every mask's planets (its first form).
+    #[test]
+    fn best_subset_is_the_plain_enumeration() {
+        fn plain(planets: &[(usize, i64)], n: usize, need: f64) -> Option<(i64, usize, u32)> {
+            let mut best: Option<(i64, usize, u32)> = None;
+            for mask in 1u32..(1u32 << n) {
+                let total: i64 = (0..n).filter(|b| mask >> b & 1 == 1).map(|b| planets[b].1).sum();
+                if (total as f64) < need {
+                    continue;
+                }
+                let count = mask.count_ones() as usize;
+                if best.is_none_or(|(t, c, _)| (total, count) < (t, c)) {
+                    best = Some((total, count, mask));
+                }
+            }
+            best
+        }
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..3000 {
+            let n = (next() % 13) as usize + 1;
+            let planets: Vec<(usize, i64)> = (0..n).map(|i| (i * 2 + 1, (next() % 5) as i64 + 1)).collect();
+            let need = (next() % 30) as f64 * 0.5;
+            assert_eq!(best_subset(&planets, n, need), plain(&planets, n, need), "{planets:?} {need}");
+        }
+    }
+
     use super::*;
     use ti4_engine::choice::Observed;
     use ti4_content::ContentStore;
