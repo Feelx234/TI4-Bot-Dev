@@ -19,6 +19,10 @@ name = "mcts_eval"
 path = "src/bin/mcts_eval.rs"
 
 [[bin]]
+name = "mcts_reach_profile"
+path = "src/bin/mcts_reach_profile.rs"
+
+[[bin]]
 name = "mcts_encode_bench"
 path = "src/bin/mcts_encode_bench.rs"
 

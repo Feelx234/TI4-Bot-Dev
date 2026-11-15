@@ -39,6 +39,7 @@ mod board;
 mod facts;
 mod hand;
 mod objectives;
+pub mod reach_sig;
 mod reach;
 
 pub use agenda::{AgendaFacts, InvasionFacts};

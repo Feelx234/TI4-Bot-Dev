@@ -391,6 +391,7 @@ pub struct Searcher<'a> {
 /// A position that asks no tree question, or the evaluator's error.
 pub fn new_root(pos: Position, cands: Vec<usize>, last_move: Option<(u8, MoveKey)>, key: u64, eval: &mut dyn Evaluator, stats: &mut Stats) -> Result<Tree, String> {
     let mut tree = Tree::default();
+    crate::eval::reach_log_mark("R");
     let decisions = pos.decisions();
     let body = decision_body(&pos, cands, last_move, key, eval, stats)?;
     let v = match &body {
@@ -926,6 +927,7 @@ impl<'a> Searcher<'a> {
                 Edge::Class(s) => (s, 2),
             };
             let key = child_key(self.tree.node(cur).key, slot, tag);
+            crate::eval::reach_log_parent(self.tree.node(cur).key);
             let made = self.derive(cur, edge, key).map_err(|e| e.to_string()).and_then(|(pos, halted, steps)| self.make_node(pos, halted, key, steps));
             match made {
                 Ok((mut node, v, line)) => {
