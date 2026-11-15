@@ -75,7 +75,7 @@ def adapt_mask(s: Shard, rows: np.ndarray):
         return None
     if _ADAPT is None or _ADAPT[0] != path:
         _ADAPT = (path, np.array(sorted({int(x) for x in open(path).read().split()}), dtype=np.int64))
-    minor = [TREE_KINDS.index(k) for k in ("secondary", "score", "imperial", "peace", "agent_planet", "agent_infantry", "research", "construct")]
+    minor = [TREE_KINDS.index(k) for k in ("secondary", "score", "imperial", "peace", "agent_planet", "agent_infantry", "research", "construct", "target", "window", "legendary_use") if k in TREE_KINDS]  # the cheap 16/4 kinds of the adaptive schedule (21-kind layout adds target, window, legendary_use)
     seeds = s.meta("seed").astype(np.int64)[rows]
     kinds = s.meta("tree_kind").astype(np.int64)[rows]
     return np.isin(seeds, _ADAPT[1]) & np.isin(kinds, minor)
