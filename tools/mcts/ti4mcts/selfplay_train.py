@@ -62,11 +62,33 @@ def load_sp(path: Path, per_game: float) -> Shard:
     return s
 
 
+_ADAPT = None
+
+
+def adapt_mask(s: Shard, rows: np.ndarray):
+    """Rows whose policy target came from the adaptive search schedule's cheap budget: records of games of tables tagged `sched=adaptive` (seeds listed in the file
+    `TI4_ADAPT_SEEDS`) for the minor kinds searched at 16/4 (secondary, score, imperial, peace, agent_planet, agent_infantry, research, construct). Their policy loss is
+    masked (weight 0); the value targets stay. `None` when the variable is unset (default: nothing masked)."""
+    global _ADAPT
+    path = os.environ.get("TI4_ADAPT_SEEDS")
+    if not path:
+        return None
+    if _ADAPT is None or _ADAPT[0] != path:
+        _ADAPT = (path, np.array(sorted({int(x) for x in open(path).read().split()}), dtype=np.int64))
+    minor = [TREE_KINDS.index(k) for k in ("secondary", "score", "imperial", "peace", "agent_planet", "agent_infantry", "research", "construct")]
+    seeds = s.meta("seed").astype(np.int64)[rows]
+    kinds = s.meta("tree_kind").astype(np.int64)[rows]
+    return np.isin(seeds, _ADAPT[1]) & np.isin(kinds, minor)
+
+
 def batch_of(s: Shard, rows: np.ndarray, w_policy: float) -> dict:
     rows = np.sort(rows)
     b = make_batch(s, rows)
     b["w_value"] = torch.from_numpy(s.w_value[rows])
     b["w_policy"] = torch.full((len(rows),), float(w_policy))
+    m = adapt_mask(s, rows)
+    if m is not None and m.any():
+        b["w_policy"][torch.from_numpy(m)] = 0.0
     if getattr(s, "zo", None) is not None:
         b["zo"] = torch.from_numpy(np.asarray(s.zo[rows], dtype=np.float32))
     return b

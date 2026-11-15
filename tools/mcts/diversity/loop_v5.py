@@ -60,11 +60,19 @@ def reshard():
     srcs += [f"{D}/eval-rot-v5/{x}/shards" for x in (sorted(os.listdir(f"{D}/eval-rot-v5")) if os.path.isdir(f"{D}/eval-rot-v5") else [])]
     subprocess.run([PY, f"{T}/reach/reshard_v5.py", "--src", *[s for s in srcs if os.path.isdir(s)], "--train", f"{D}/data/v5all-train", "--held", f"{D}/data/v5all-held", "--done", f"{D}/data/v5all-done.json", "--workers", "2"],
                    stdout=open(f"{L}/reshard.log", "a"), stderr=subprocess.STDOUT, check=True)
+def adaptive_seeds():
+    # games of tables tagged sched=adaptive (the cheap 16/4 minor kinds): their policy loss for those kinds is masked by selfplay_train (TI4_ADAPT_SEEDS)
+    seeds = []
+    for l in open(f"{V}/tables.jsonl"):
+        t = json.loads(l)
+        if t.get("sched") == "adaptive": seeds.append(t["seed"])
+    open(f"{V}/adaptive_seeds.txt", "w").write(" ".join(map(str, seeds)))
+    return f"{V}/adaptive_seeds.txt"
 def train(k, init):
     name = f"ck{k}"; out = f"{R}/nets/{name}"
     if not (os.path.exists(f"{out}/weights.t4w") and os.path.exists(f"{out}/train.json")):
         subprocess.run([PY, f"{T}/reach/train_reach.py", "W", name, "--version", "5", "--threads", "3", "--init", init, "--train-dir", f"{D}/data/v5all-train"],
-                       stdout=open(f"{L}/train-{name}.log", "a"), stderr=subprocess.STDOUT)
+                       stdout=open(f"{L}/train-{name}.log", "a"), stderr=subprocess.STDOUT, env=dict(os.environ, TI4_ADAPT_SEEDS=adaptive_seeds()))
     if os.path.exists(f"{out}/weights.t4w") and not os.path.exists(f"{D}/nets/{name}"): os.symlink(out, f"{D}/nets/{name}")
     return f"{out}/weights.t4w"
 def next_tables(k, net):
