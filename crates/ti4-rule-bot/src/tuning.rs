@@ -168,6 +168,8 @@ tuning! {
     quash_last_threshold: f64 = 30.0, "v7 staging (xxcha_quash): value points the forecast must lose for a Quash that spends the last strategy token";
     xxcha_agent_rule: bool = false, "v7 staging (off in v1-v6): Ggrocuto Rinn is never used (not even by the random fallback) while no planet of the seat is exhausted, so no rival planet is readied; its infantry removal only ever takes a rival's infantry";
     xxcha_commander: bool = false, "v7 staging (off in v1-v6): an Xxcha seat values influence more while Elder Qanoj is locked (unlock: 12 influence controlled) and every planet a little more once it is unlocked (one more vote each)";
+    commander_free_infantry: bool = false, "leaderfix staging (off in every version; docs/MCTS_LEADERFIX.md): the reaction of Claire Gibson (Sol commander, `solcommander:GROUND_COMBAT_STARTED`) is always accepted (a free infantry; the core offers it only on a controlled planet with infantry left)";
+    jolnar_commander_reroll: bool = false, "leaderfix staging (off in every version): Agnlan Oln's per-die reroll question is accepted exactly for a die that misses (like the Munitions rule), declined for a hit";
     commander_influence_weight: f64 = 0.5, "v7 staging (xxcha_commander): extra planet worth per influence while Elder Qanoj is locked";
     commander_vote_worth: f64 = 0.5, "v7 staging (xxcha_commander): extra worth of every planet once Elder Qanoj is unlocked";
     prod_tg_pay: bool = false, "v7 staged production knob (docs/MCTS_PRODUCTION_STAGE0.md, off): from round prod_tg_round on a bill is paid with trade goods before planets";
@@ -410,6 +412,8 @@ fn v1() -> Tuning {
         quash_last_threshold: 30.0,
         xxcha_agent_rule: false,
         xxcha_commander: false,
+        commander_free_infantry: false,
+        jolnar_commander_reroll: false,
         commander_influence_weight: 0.5,
         commander_vote_worth: 0.5,
         prod_tg_pay: false,
@@ -559,7 +563,8 @@ mod tests {
         for v in 1..=MAX_BOT_VERSION {
             let t = for_version(v);
             assert!(
-                !t.xxcha_peace_accords && !t.xxcha_quash && !t.xxcha_agent_rule && !t.xxcha_commander,
+                !t.xxcha_peace_accords && !t.xxcha_quash && !t.xxcha_agent_rule && !t.xxcha_commander
+                    && !t.commander_free_infantry && !t.jolnar_commander_reroll,
                 "the v7 staging knobs are off in v{v}"
             );
         }

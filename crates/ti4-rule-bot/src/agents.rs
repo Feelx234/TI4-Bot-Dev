@@ -142,6 +142,7 @@ pub fn decide(choice: &Choice, seen: &dyn View, me: &PlayerId, held: usize) -> O
         // Kept: an own use was measured to break the replay of later rounds (a Ssruu copy of
         // Sucaban is offered on replay that the live game did not offer; seeds 19 and 30 of the
         // turn-one survey, `FACTION_AGENTS_EARLY.md`), and its value in rounds 1-3 is low.
+        // Kept declined (a real trade-off, to be tree-searched: docs/MCTS_LEADERFIX.md).
         Some("doctor_sucaban_exhaust" | "doctor_sucaban_borrowed_exhaust") => return decline(),
         Some("doctor_sucaban_remove_infantry") => {
             return spare_site(choice, seen, me, |id| {
@@ -179,6 +180,17 @@ pub fn decide(choice: &Choice, seen: &dyn View, me: &PlayerId, held: usize) -> O
 /// nothing else to choose, decline; otherwise no opinion.
 fn reaction(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
     let trigger = choice.context.as_ref().and_then(|c| c.trigger.as_ref());
+    // Knob `commander_free_infantry`: Claire Gibson's free infantry is always taken (the core
+    // offers it only on a planet the seat controls with infantry left in the supply).
+    if tuning::commander_free_infantry() {
+        if let Some(index) = choice
+            .options
+            .iter()
+            .position(|o| o.id.contains("solcommander:GROUND_COMBAT_STARTED"))
+        {
+            return Some(index);
+        }
+    }
     let mut unwanted = 0;
     for (index, option) in choice.options.iter().enumerate() {
         let Some(agent) = agent_of(&option.id) else {
@@ -1405,6 +1417,31 @@ mod tests {
         tuning::with(staging(), || {
             assert_eq!(decide(&ready, &seen, &me(), 0), Some(0));
             assert_eq!(decide(&remove, &seen, &me(), 0), Some(1), "never the bot's own infantry");
+        });
+    }
+
+    fn leaderfix(f: impl Fn(&mut tuning::Tuning)) -> tuning::Tuning {
+        let mut t = tuning::for_version(6);
+        f(&mut t);
+        t
+    }
+
+    #[test]
+    fn claire_gibson_is_always_accepted_under_the_knob() {
+        let hub = hub();
+        let state = game(&["a", "b"]);
+        let seen = observe(&state, &hub);
+        let claire = window(
+            "leader:sol:solcommander:GROUND_COMBAT_STARTED:after",
+            "GROUND_COMBAT_STARTED",
+            &me(),
+            TriggerKind::Other,
+        );
+        tuning::with(tuning::for_version(6), || {
+            assert_eq!(decide(&claire, &seen, &me(), 0), None, "off: the generic fallthrough");
+        });
+        tuning::with(leaderfix(|t| t.commander_free_infantry = true), || {
+            assert_eq!(decide(&claire, &seen, &me(), 0), Some(0));
         });
     }
 }
