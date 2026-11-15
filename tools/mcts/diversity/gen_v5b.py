@@ -12,7 +12,8 @@ def busy():
     return any(("train_reach.py" in l and "python" in l) or l.startswith("/bin/bash ./bench_net.sh") for l in out.splitlines())
 def free_gb():
     st = os.statvfs("/root"); return st.f_bavail * st.f_frsize / 1e9
-cur, last = 6 if busy() else 14, 0
+CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0  # user cap (speed agents): a fixed worker count in all states while the file exists
+cur, last = CAP or (6 if busy() else 14), 0
 def start(w):
     return subprocess.Popen(["nice", "-n", "3", BIN, "--tables", f"{V}/tables.jsonl", "--out", f"{V}/results.jsonl", "--workers", str(w), "--bot-version", "7", "--no-support-trade",
                              "--record", f"{V}/shards", "--answer-log", f"{V}/answers.jsonl"], env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="5", TI4_REACH_CACHE="1"), stderr=open(f"{V}/gen.log", "a"))
@@ -21,7 +22,8 @@ while p.poll() is None:
     time.sleep(60)
     if free_gb() < 45:
         p.terminate(); p.wait(60); open(f"{V}/DISK_LOW", "w").write(str(free_gb())); print(time.strftime("%H:%M"), "DISK LOW, stopped", flush=True); break
-    w = 6 if busy() else 14
+    CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0
+    w = CAP or (6 if busy() else 14)
     if w != cur and time.time() - last > 1200:
         p.terminate(); p.wait(60); cur = w; p = start(cur); last = time.time(); print(time.strftime("%H:%M"), "workers", cur, flush=True)
 print("done")
