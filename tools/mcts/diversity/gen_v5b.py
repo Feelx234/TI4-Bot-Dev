@@ -15,7 +15,7 @@ def free_gb():
 CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0  # user cap (speed agents): a fixed worker count in all states while the file exists
 cur, last = CAP or (6 if busy() else 14), 0
 def start(w):
-    return subprocess.Popen(["nice", "-n", "3", BIN, "--tables", f"{V}/tables.jsonl", "--out", f"{V}/results.jsonl", "--workers", str(w), "--bot-version", "7", "--no-support-trade",
+    return subprocess.Popen(["nice", "-n", "3", BIN, "--tables", f"{V}/tables.jsonl", "--out", f"{V}/results.jsonl", "--workers", str(w), "--bot-version", "8", "--no-support-trade",
                              "--record", f"{V}/shards", "--answer-log", f"{V}/answers.jsonl"], env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="5", TI4_REACH_CACHE="1"), stderr=open(f"{V}/gen.log", "a"))
 TMT = [os.path.getmtime(f"{V}/tables.jsonl")]
 p = start(cur); last = time.time(); print(time.strftime("%H:%M"), "start", cur, flush=True)

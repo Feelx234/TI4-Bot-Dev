@@ -210,6 +210,8 @@ fn main() {
                                         let _ = f.flush();
                                     }
                                 }
+                                // the leader fixes of the rule bot on this thread (docs/MCTS_LEADERFIX.md): bench result files with different flags must not be compared
+                                m.insert("leaders".into(), json!(ti4_rule_bot::tuning::commander_free_infantry() && ti4_rule_bot::tuning::jolnar_commander_reroll()));
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
                                 m.insert("error".into(), json!(g.error));

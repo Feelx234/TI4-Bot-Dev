@@ -203,6 +203,7 @@ pub fn for_version(version: u32) -> Tuning {
         4 => Tuning::default(),
         5 => v5(),
         7 => v7(),
+        8 => v8(),
         _ => v6(),
     }
 }
@@ -259,6 +260,19 @@ pub fn v7() -> Tuning {
         xxcha_agent_rule: true,
         xxcha_commander: true,
         ..v6()
+    }
+}
+
+/// Version 8, **staging only** (user decision 2026-11-15; [`BOT_VERSION`] and [`MAX_BOT_VERSION`] stay 6, the browser host refuses it): version 7 plus the leader
+/// fixes of `docs/MCTS_LEADERFIX.md`: `commander_free_infantry` (Claire Gibson's free infantry is always accepted) and `jolnar_commander_reroll` (Agnlan Oln's
+/// reroll only for a missed die). It applies to every rule-bot answer of the table: the rule-bot seats, the rule answers inside net seats and the search forks.
+/// The harness flag `--leaders off` (after `--bot-version 8`) restores the version-7 answers, `--leaders on` switches them on in another version.
+#[must_use]
+pub fn v8() -> Tuning {
+    Tuning {
+        commander_free_infantry: true,
+        jolnar_commander_reroll: true,
+        ..v7()
     }
 }
 
@@ -555,8 +569,11 @@ mod tests {
         );
         assert!(for_version(6).muaat_keeps_note && !for_version(5).muaat_keeps_note);
         assert!(for_version(6).rift_risk && !for_version(5).rift_risk && !for_version(1).rift_risk);
-        assert_eq!(for_version(8), for_version(6));
+        assert_eq!(for_version(9), for_version(6));
         assert_eq!(for_version(7), v7());
+        assert_eq!(for_version(8), v8());
+        assert!(for_version(8).commander_free_infantry && for_version(8).jolnar_commander_reroll && !for_version(7).commander_free_infantry);
+        assert_eq!(Tuning { commander_free_infantry: false, jolnar_commander_reroll: false, ..v8() }, v7());
         for v in 1..=7 {
             assert!(!for_version(v).no_support_trade, "no_support_trade is off in v{v}");
         }

@@ -38,7 +38,7 @@ def run_job(name, spec):
     else:
         tb = tables_b960(name, spec[0], spec[1])
     CURRENT[0] = tb
-    p = subprocess.Popen(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi"],
+    p = subprocess.Popen(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "8", "--no-support-trade", "--rule-leadership-multi"],
                          env=dict(os.environ, TI4_MCTS_CARD_SET="te"), stderr=open(f"{L}/x-{name}.log", "a"))
     while p.poll() is None:
         time.sleep(30)

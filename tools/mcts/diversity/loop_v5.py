@@ -18,18 +18,12 @@ def save(): json.dump(st, open(ST, "w"), indent=1)
 def log(*a): print(datetime.datetime.now(datetime.UTC).strftime("%H:%M:%S"), *a, flush=True)
 def free_gb(): s = os.statvfs("/root"); return s.f_bavail * s.f_frsize / 1e9
 def link_baselines():
-    # reference rows shared with the v3 loop (te-s3, ck9) and the reach agent's w5e bench, same seeds and tables
-    for n in ("te", "ck9"):
-        for kind in ("big", "b960"):
-            for ext in ("jsonl", "done"):
-                src = f"{D}/loop/{kind}-{n}.{ext}"; dst = f"{L}/{kind}-{n}.{ext}"
-                if os.path.exists(src) and not os.path.exists(dst): os.symlink(src, dst)
-    src = f"{R}/bench/reach-w5e.jsonl"; dst = f"{L}/b960-w5e.jsonl"
-    if os.path.exists(src) and not os.path.exists(dst): os.symlink(src, dst); open(f"{L}/b960-w5e.done", "w").write("1")
+    # (leaders switch 2026-11-15: the old bench references b960-*/big-* are leaders-off and are NOT linked; the loop recomputes its references with leaders on, files named *-L)
+    pass
 def hg(net):
     return ",hgate=1,reach=1" if "/reach/nets/" in net or f"{D}/nets/" in net else ""
 def run_tables(tb, res, workers="4", extra=(), env=None):
-    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", workers, "--bot-version", "7", "--no-support-trade", "--rule-leadership-multi", *extra],
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", workers, "--bot-version", "8", "--no-support-trade", "--rule-leadership-multi", *extra],
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te", TI4_REACH_CACHE="1", **(env or {})), stderr=open(res + ".log", "a"))
 def evaluate(name, net, prev):
     tb = f"{L}/eval-{name}.tables.jsonl"; res = f"{L}/eval-{name}.jsonl"
@@ -46,14 +40,14 @@ def evaluate_rot(k, net, prev):
     s = subprocess.run(["python3", f"{TD}/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
     open(f"{d}/summary", "w").write(s); open(f"{d}/done", "w").write("1"); return json.loads(s)
 def bench(kind, name, net, n):
-    res = f"{L}/{kind}-{name}.jsonl"; tb = f"{L}/{kind}-{name}.tables.jsonl"
-    if os.path.exists(f"{L}/{kind}-{name}.done"): return res
+    res = f"{L}/{kind}-{name}-L.jsonl"; tb = f"{L}/{kind}-{name}-L.tables.jsonl"   # -L: leaders on (bot version 8)
+    if os.path.exists(f"{L}/{kind}-{name}-L.done"): return res
     rows = []
     for i in range(n):
         p = (i // 24) % 4 if kind == "b960" else i % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product{hg(net)}"
         rows.append({"id": f"{kind}-{name}-{i}", "seed": (1000000 if kind == "b960" else 6100000) + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows); run_tables(tb, res)
-    open(f"{L}/{kind}-{name}.done", "w").write("1"); return res
+    open(f"{L}/{kind}-{name}-L.done", "w").write("1"); return res
 def pd(a, b): return json.loads(subprocess.run(["python3", f"{TD}/paired_diff.py", a, b], capture_output=True, text=True).stdout)
 def reshard():
     srcs = [f"{V}/shards", f"{D}/v5/shards"] + [x for x in sorted(os.listdir(f"{D}/eval-rot-v5")) if False]
