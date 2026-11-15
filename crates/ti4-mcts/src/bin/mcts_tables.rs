@@ -61,6 +61,8 @@ fn main() {
     let input = PathBuf::from(get("--tables").unwrap_or_else(|| fail("--tables IN.jsonl".to_owned())));
     let out = PathBuf::from(get("--out").unwrap_or_else(|| fail("--out OUT.jsonl".to_owned())));
     let workers: usize = get("--workers").and_then(|v| v.parse().ok()).unwrap_or(4).max(1);
+    let starts_log: Option<PathBuf> = get("--starts-log").map(PathBuf::from);
+    ti4_engine_search::driver::set_watchdog(get("--game-timeout").and_then(|v| v.parse().ok()).unwrap_or(0), get("--max-decisions").and_then(|v| v.parse().ok()).unwrap_or(0));
     let limits = Limits { max_steps: 20_000, max_rounds: get("--max-rounds").and_then(|v| v.parse().ok()).unwrap_or(12) };
     let record = get("--record").map(PathBuf::from);
     prod_flags_from_args(&args, record.as_deref().or(out.parent())).unwrap_or_else(|e| fail(e));
@@ -109,6 +111,7 @@ fn main() {
         for wid in 0..workers {
             let (tables, next, sink, finished, record, alog_sink) = (&tables, &next, &sink, &finished, &record, &alog_sink);
             let lead_log = args.iter().any(|a| a == "--lead-log");
+            let starts_log = &starts_log;
             let trace_play = args.iter().any(|a| a == "--trace-play");
             let time_labels = args.iter().any(|a| a == "--time-labels");
             let time_gamma: f32 = get("--time-gamma").and_then(|v| v.parse().ok()).unwrap_or(0.0);
@@ -118,6 +121,13 @@ fn main() {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(t) = tables.get(i) else { break };
+                        if let Some(p) = &starts_log {
+                            // the table this worker starts (a generator watchdog reads it: started minus finished = in flight)
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                                let id = t.line.get("id").and_then(Value::as_str).unwrap_or("");
+                                let _ = writeln!(f, "{id}");
+                            }
+                        }
                         let t0 = Instant::now();
                         let mut line = t.line.clone();
                         let m = line.as_object_mut().expect("a table line is an object");

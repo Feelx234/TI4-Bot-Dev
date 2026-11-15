@@ -23,7 +23,7 @@ def link_baselines():
 def hg(net):
     return ",hgate=1,reach=1" if ("/reach/nets/" in net or f"{D}/nets/" in net or "/newkinds/" in net or "-k21" in net) else ""
 def run_tables(tb, res, workers="4", extra=(), env=None):
-    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", workers, "--bot-version", "9", "--no-support-trade", "--rule-leadership-multi", *extra],
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", workers, "--bot-version", "9", "--no-support-trade", "--rule-leadership-multi", "--game-timeout", "1800", "--max-decisions", "15000", *extra],
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te", TI4_REACH_CACHE="1", **(env or {})), stderr=open(res + ".log", "a"))
 def evaluate(name, net, prev):
     tb = f"{L}/eval-{name}.tables.jsonl"; res = f"{L}/eval-{name}.jsonl"

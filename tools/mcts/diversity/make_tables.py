@@ -92,7 +92,8 @@ for _b, _w in (("16/4", 3), ("64/16", 12), ("256/64", 8)):
             _d[("te", _b)] = _d[("te", _b)] * 0.25
 if ("te", "r256/64") in W_SOLO:
     W_SOLO[(LATEST, "r256/64")] = W_SOLO.pop(("te", "r256/64"))
-GREEDY["hyb"] = GREEDY["hyb"].replace(NET["te"], LATEST_PATH)
+# a greedy hybrid seat keeps a 13-kind net: with a 21-kind (k21) net it hung inside a decision (v5c, 2026-11-15); k21 latest -> the v5 reach net W5f
+GREEDY["hyb"] = GREEDY["hyb"].replace(NET["te"], "/root/deploytmp/reach/nets/reach-w5f/weights.t4w" if "-k21" in LATEST_PATH else LATEST_PATH)
 W_GREEDY = {"g1ply": 4, "hyb": 4, "s2": 3}
 LM = "leadership_multi=true"
 VARIANTS = {  # rule-bot variants (v7 + no_support_trade is the base; user 2026-11-12: leadership_multi is the DEFAULT, off in about 22 % of the rule seats)

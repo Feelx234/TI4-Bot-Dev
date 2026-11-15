@@ -37,10 +37,29 @@ pub struct Record {
 /// Play `pos` on with `agents[seat]` answering the questions of each seat, to the end or the limits. `record` receives every answer
 /// in order (a replay of it through [`replay`] is the same game). `observe`: every agent is told every answer and every roll (off for
 /// agents that keep no tree: it costs a clone of the answer per seat).
+/// Watchdog of a game (the harness flags `--game-timeout SECS` and `--max-decisions N`, default off): a game that runs longer or answers more
+/// questions than the cap ends with an error instead of hanging a worker (the v5c hang of 2026-11-15: a rule-bot answer loop under the v9 heuristics).
+static WATCHDOG: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+/// `TI4_STEP_TRACE=N`: from decision N on, print every decision (seat, ask, answer) to stderr (diagnosis of a loop).
+static TRACE_FROM: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+
+/// Set the watchdog (seconds of wall time per game, decisions per game; 0 = off).
+pub fn set_watchdog(secs: u64, decisions: u64) {
+    let _ = WATCHDOG.set((secs, decisions));
+}
+
 pub fn play(pos: &mut Position, agents: &mut [Box<dyn SeatAgent>], limits: Limits, observe: bool, mut record: impl FnMut(&Position, &Record)) -> Ended {
     let mut error = None;
+    let mut recent: Vec<(u8, String, String)> = Vec::new();
+    let started = std::time::Instant::now();
+    let (wd_secs, wd_decisions) = WATCHDOG.get().copied().unwrap_or((0, 0));
+    let trace_from = *TRACE_FROM.get_or_init(|| std::env::var("TI4_STEP_TRACE").ok().and_then(|v| v.parse().ok()));
     loop {
         if pos.steps() >= limits.max_steps || pos.round() > limits.max_rounds {
+            break;
+        }
+        if (wd_secs > 0 && started.elapsed().as_secs() >= wd_secs) || (wd_decisions > 0 && pos.decisions() as u64 >= wd_decisions) {
+            error = Some(format!("watchdog: {} s, {} decisions, round {}", started.elapsed().as_secs(), pos.decisions(), pos.round()));
             break;
         }
         match pos.node() {
@@ -67,9 +86,27 @@ pub fn play(pos: &mut Position, agents: &mut [Box<dyn SeatAgent>], limits: Limit
                         break;
                     }
                 };
+                let ask = format!("{:?}", choice.ask);
+                // Loop guard (v5c hang 2026-11-15): a reaction window whose slot is answered with the same ability again and again while the follow-up card
+                // choice is declined (state unchanged, the window offers the slot again) is a cycle; the third identical answer becomes the window's decline.
+                let mut decision = decision;
+                if matches!(choice.ask, ti4_engine_core::choice::Ask::Reaction(_)) {
+                    let key = (seat, ask.clone(), format!("{:?}", decision.answer));
+                    if recent.iter().filter(|r| **r == key).count() >= 2
+                        && let Some(i) = choice.decline_index()
+                    {
+                        decision.answer = Answer::Index(i);
+                    }
+                    recent.push(key);
+                    if recent.len() > 8 {
+                        recent.remove(0);
+                    }
+                }
                 let answer = decision.answer.clone();
                 let logging = crate::answerlog::active();
-                let ask = format!("{:?}", choice.ask);
+                if trace_from.is_some_and(|n| pos.decisions() >= n) {
+                    eprintln!("trace d{} seat {seat} round {} ask {ask} answer {answer:?}", pos.decisions(), pos.round());
+                }
                 let pick = if observe { pos.resolve(&answer) } else { None };
                 if let Err(e) = pos.apply(decision) {
                     error = Some(format!("seat {seat}: {e} (ask {ask}, answer {answer:?})"));

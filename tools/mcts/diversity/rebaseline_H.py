@@ -17,7 +17,7 @@ for name in (sys.argv[1:] or ["ck9", "w5f", "ck10", "ck10k21"]):
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows)
     while True:
         while float(open("/proc/loadavg").read().split()[0]) > 12: time.sleep(120)
-        p = subprocess.Popen(["nice", "-n", "10", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "9", "--no-support-trade", "--rule-leadership-multi"],
+        p = subprocess.Popen(["nice", "-n", "10", BIN, "--tables", tb, "--out", res, "--workers", "4", "--bot-version", "9", "--no-support-trade", "--game-timeout", "1200", "--max-decisions", "15000", "--rule-leadership-multi"],
                              env=dict(os.environ, TI4_MCTS_CARD_SET="te", TI4_REACH_CACHE="1"), stderr=open(res + ".log", "a"))
         while p.poll() is None:
             time.sleep(60)

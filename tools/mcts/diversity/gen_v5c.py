@@ -5,6 +5,9 @@ answers.jsonl, MANIFEST.json). Workers: 5 baseline; 9-10 while the 1-minute load
 trains. A change of workers restarts the generator (resume by table id) at most every 20 minutes."""
 import json, os, subprocess, sys, time
 D = "/root/deploytmp/diversity"; V = f"{D}/v5c"; BIN = f"{D}/bin/mcts_tables"
+def nlines(p):
+    try: return sum(1 for _ in open(p))
+    except Exception: return 0
 load = lambda: float(open("/proc/loadavg").read().split()[0])
 def busy():
     """The reach agent's big jobs: a train_reach.py python process or a bench_net.sh shell."""
@@ -15,20 +18,34 @@ def free_gb():
 CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0  # user cap (speed agents): a fixed worker count in all states while the file exists
 cur, last = CAP or (6 if busy() else 14), 0
 def start(w):
-    return subprocess.Popen(["nice", "-n", "3", BIN, "--tables", f"{V}/tables.jsonl", "--out", f"{V}/results.jsonl", "--workers", str(w), "--bot-version", "9", "--no-support-trade",
+    return subprocess.Popen(["nice", "-n", "3", BIN, "--tables", f"{V}/tables.jsonl", "--out", f"{V}/results.jsonl", "--workers", str(w), "--bot-version", "9", "--no-support-trade", "--game-timeout", "1200", "--max-decisions", "15000", "--starts-log", f"{V}/starts.log",
                              "--record", f"{V}/shards", "--answer-log", f"{V}/answers.jsonl"], env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="5", MCTS_RECORD_KINDS="21", TI4_REACH_CACHE="1"), stderr=open(f"{V}/gen.log", "a"))
 TMT = [os.path.getmtime(f"{V}/tables.jsonl")]
 p = start(cur); last = time.time(); print(time.strftime("%H:%M"), "start", cur, flush=True)
+def inflight():
+    done = set()
+    for l in open(f"{V}/results.jsonl"):
+        try: done.add(json.loads(l)["id"])
+        except Exception: pass
+    starts = [x.strip() for x in open(f"{V}/starts.log")] if os.path.exists(f"{V}/starts.log") else []
+    return [i for i in dict.fromkeys(starts) if i not in done]
+def drop_hung(ids):
+    # tables that were in flight when the stream stalled: removed from the list (they hang a worker inside a decision), logged
+    open(f"{V}/hung.txt", "a").write("".join(f"{i} {time.strftime('%H:%M')}\n" for i in ids))
+    keep = [l for l in open(f"{V}/tables.jsonl") if json.loads(l)["id"] not in set(ids)]
+    open(f"{V}/tables.jsonl", "w").writelines(keep)
+last_n, last_t = nlines(f"{V}/results.jsonl"), time.time()
 while p.poll() is None:
     time.sleep(60)
+    n = nlines(f"{V}/results.jsonl")
+    if n != last_n: last_n, last_t = n, time.time()
+    elif time.time() - last_t > 900:  # no finished game for 15 minutes: every worker is stuck (or the games are huge): drop the in-flight tables and restart
+        hung = inflight(); p.terminate(); p.wait(60); drop_hung(hung); print(time.strftime("%H:%M"), "STALL: dropped", len(hung), "tables", hung, flush=True)
+        p = start(cur); last = time.time(); last_n, last_t = nlines(f"{V}/results.jsonl"), time.time(); continue
     if free_gb() < 45:
         p.terminate(); p.wait(60); open(f"{V}/DISK_LOW", "w").write(str(free_gb())); print(time.strftime("%H:%M"), "DISK LOW, stopped", flush=True); break
     CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0
     w = CAP or (6 if busy() else 14)
-    try: mt = os.path.getmtime(f"{V}/tables.jsonl")
-    except Exception: mt = TMT[0]
-    if mt != TMT[0] and time.time() - last > 300:  # the v5 loop appended tables: restart to read them (resume by table id)
-        TMT[0] = mt; p.terminate(); p.wait(60); p = start(cur); last = time.time(); print(time.strftime("%H:%M"), "tables changed, restart", cur, flush=True); continue
     if w != cur and time.time() - last > 1200:
         p.terminate(); p.wait(60); cur = w; p = start(cur); last = time.time(); print(time.strftime("%H:%M"), "workers", cur, flush=True)
 print("done")
