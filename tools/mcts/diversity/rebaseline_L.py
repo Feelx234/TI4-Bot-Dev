@@ -4,7 +4,7 @@ on, net at 64/16 lead=product + hgate/reach by hg()) for ck9 and the best v5 net
 reuses). 4 workers, resumable by table id, runs only while the 1-minute load is below 12. usage: rebaseline_L.py [names...]  (default ck9 w5e)"""
 import json, os, subprocess, sys, time
 D = "/root/deploytmp/diversity"; L = f"{D}/loop5"; BIN = f"{D}/bin/mcts_tables"
-NETS = {"ck9": f"{D}/nets/ck9/weights.t4w", "w5e": "/root/deploytmp/reach/nets/reach-w5e/weights.t4w", "te": "/root/deploytmp/te-redo/nets/te-s3/weights.t4w"}
+NETS = {"ck9": f"{D}/nets/ck9/weights.t4w", "w5e": "/root/deploytmp/reach/nets/reach-w5e/weights.t4w", "w5f": "/root/deploytmp/reach/nets/reach-w5f/weights.t4w", "te": "/root/deploytmp/te-redo/nets/te-s3/weights.t4w"}
 def hg(net): return ",hgate=1,reach=1" if "/reach/nets/" in net else (",hgate=1" if "/nets/ck" in net and int(net.split("/nets/ck")[1].split("/")[0]) >= 10 else "")
 os.makedirs(L, exist_ok=True)
 for name in (sys.argv[1:] or ["ck9", "w5e"]):

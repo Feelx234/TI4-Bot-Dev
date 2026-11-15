@@ -50,8 +50,9 @@ def bench(kind, name, net, n):
     open(f"{L}/{kind}-{name}-L.done", "w").write("1"); return res
 def pd(a, b): return json.loads(subprocess.run(["python3", f"{TD}/paired_diff.py", a, b], capture_output=True, text=True).stdout)
 def reshard():
-    srcs = [f"{V}/shards", f"{D}/v5/shards"] + [x for x in sorted(os.listdir(f"{D}/eval-rot-v5")) if False]
-    srcs += [f"{D}/eval-rot-v5/{x}/shards" for x in (sorted(os.listdir(f"{D}/eval-rot-v5")) if os.path.isdir(f"{D}/eval-rot-v5") else [])]
+    srcs = [f"{V}/shards", f"{D}/v5/shards"]
+    rot = f"{D}/eval-rot-v5"
+    srcs += [f"{rot}/{x}/shards" for x in (sorted(os.listdir(rot)) if os.path.isdir(rot) else [])]
     subprocess.run([PY, f"{T}/reach/reshard_v5.py", "--src", *[s for s in srcs if os.path.isdir(s)], "--train", f"{D}/data/v5all-train", "--held", f"{D}/data/v5all-held", "--done", f"{D}/data/v5all-done.json", "--workers", "2"],
                    stdout=open(f"{L}/reshard.log", "a"), stderr=subprocess.STDOUT, check=True)
 def adaptive_seeds():
@@ -78,14 +79,14 @@ def next_tables(k, net):
                    env=dict(os.environ, DIV_TEACHERS=tj, DIV_LATEST=f"ck{k}:{net}", DIV_WASTE="1", DIV_HGATE="1", DIV_FB="1"))
     open(f"{V}/tables.jsonl", "a").writelines(open(out).readlines())   # gen_v5b.py restarts itself when the file changes (resume by table id)
 link_baselines()
-while True:
-    if free_gb() < 40: open(f"{L}/DISK_LOW", "w").write(str(free_gb())); log("DISK LOW"); time.sleep(300); continue
-    if nlines(f"{V}/results.jsonl") - st["consumed"] < CK: time.sleep(120); continue
+def checkpoint():
     k = st["ck"] + 1; st["consumed"] = nlines(f"{V}/results.jsonl"); log("checkpoint", k, "v5b games", st["consumed"])
     init = st["nets"][-1]["path"]; prev = init; prev_name = st["nets"][-1]["name"]
-    reshard()
+    log("stage reshard"); reshard()
+    log("stage train", init)
     new = train(k, init)
-    if not os.path.exists(new): log("TRAIN FAILED", k); open(f"{L}/ALERT", "a").write(f"train ck{k} failed\n"); break
+    if not os.path.exists(new): raise RuntimeError(f"training of ck{k} produced no weights: see {L}/train-ck{k}.log")
+    log("stage evaluate")
     ev = evaluate(f"ck{k}", new, prev); evr = evaluate_rot(k, new, prev)
     rn, rp, rt = bench("big", f"ck{k}", new, 480), bench("big", prev_name, prev, 480), bench("big", "te", st["nets"][0]["path"], 480)
     big = {"ck_vs_prev": pd(rp, rn), "ck_vs_te": pd(rt, rn)}
@@ -94,4 +95,19 @@ while True:
         a, b, c = bench("b960", f"ck{k}", new, 960), bench("b960", prev_name, prev, 960), bench("b960", "te", st["nets"][0]["path"], 960)
         b960 = {"ck_vs_te": pd(c, a), "ck_vs_prev": pd(b, a)}
     st["curve"].append({"ck": k, "net": f"ck{k}", "v5b_games": st["consumed"], "eval": ev, "eval_rotating": evr, "big_a": big, "bench960": b960})
-    st["nets"].append({"name": f"ck{k}", "path": new}); st["ck"] = k; save(); next_tables(k, new); log("checkpoint", k, "done", ev)
+    st["nets"].append({"name": f"ck{k}", "path": new}); st["ck"] = k; save()
+    log("stage next tables"); next_tables(k, new); log("checkpoint", k, "done", ev)
+import traceback
+last_hb = 0; pending = False
+while True:
+    try:
+        if time.time() - last_hb > 600:
+            log("heartbeat: ck", st["ck"], "v5b games", nlines(f"{V}/results.jsonl"), "consumed", st["consumed"], "free GB", round(free_gb()))
+            last_hb = time.time()
+        if free_gb() < 40: open(f"{L}/DISK_LOW", "w").write(str(free_gb())); log("DISK LOW"); time.sleep(300); continue
+        if not pending and nlines(f"{V}/results.jsonl") - st["consumed"] < CK: time.sleep(120); continue
+        pending = True            # a failed stage is retried (training resumes from its checkpoint, finished evaluations are cached)
+        checkpoint(); pending = False
+    except Exception as e:
+        log("ERROR in the checkpoint cycle (retry in 5 minutes):", repr(e)); traceback.print_exc()
+        open(f"{L}/ALERT", "a").write(f"{datetime.datetime.now(datetime.UTC)} {e!r}\n"); time.sleep(300)
