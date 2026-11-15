@@ -46,4 +46,12 @@ Cards: the codex `xxchahero` (Xxekir Grom: combine resources and influence, a pa
 
 ## Measurement
 
-(filled in below)
+120 paired games (seeds 1,000,000..1,000,119, ck9 net at its table seat, `sims=64/16,m=8,gumbel=0,lead=product,hgate=1`, 3 rule bots v7, te cards, `--no-support-trade --rule-leadership-multi`, 2 workers each), knobs off vs `--bot-set commander_free_infantry=true,jolnar_commander_reroll=true`. Each arm wrote an answer log; `leader_usage` replays its own games (reports: `docs/mcts_data/leaderfix_off_report.txt`, `leaderfix_on_report.txt`). All 240 games finished, no errors.
+
+| counter | off | on |
+|---|---|---|
+| Claire Gibson `GroundCombatStarted` reaction accepted, net seat | 43/94 (46 %) | 77/77 (100 %) |
+| same, rule-bot seats | 59/138 (43 %) | 134/134 (100 %) |
+| Agnlan Oln RerollDie accepted (Jol-Nar, net / rule seats) | 511/1084 (47 %) / 103/186 (55 %) | 400/972 (41 %) / 95/203 (47 %) |
+
+The reroll counter is a share of per-die questions, so it falls when the knob replaces the coin flip by "misses only" (about half the dice hit); it shows the answers changed, not a gain. Result (net seat, paired, +- SE): win share delta -0.067 +- 0.048, VP delta -0.29 +- 0.18 (off win share 71.7 %). The games diverge from the first changed answer (only 24 of 120 end with identical VPs), so this is noise at n=120; the goal was only to show the accept counts changed and nothing broke. Note the free infantry can also fall on the net's opponents (the Sol seat is a rule bot in 90 of 120 games).
