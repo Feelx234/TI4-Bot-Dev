@@ -39,6 +39,7 @@ pub mod round;
 pub mod search;
 pub mod seats;
 pub mod selfplay;
+pub mod speed;
 pub mod tree;
 pub mod value;
 pub mod waste;

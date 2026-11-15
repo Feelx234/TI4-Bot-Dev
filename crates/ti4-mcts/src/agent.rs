@@ -97,6 +97,8 @@ pub struct MctsAgent {
     pub last: Option<SearchResult>,
     /// The first failed expansions' messages (at most 4; diagnostics).
     pub error_samples: Vec<String>,
+    /// Lane speed-c's counters (`TI4_MCTS_SPEED=1`; `crate::speed`).
+    pub speed: crate::speed::SpeedDiag,
     tree: Option<Tree>,
     cursor: Option<NodeId>,
     last_move: Option<(u8, MoveKey)>,
@@ -119,6 +121,7 @@ impl MctsAgent {
             gleaf: None,
             last: None,
             error_samples: Vec::new(),
+            speed: crate::speed::SpeedDiag::default(),
             tree: None,
             cursor: None,
             last_move: None,
@@ -169,7 +172,9 @@ impl MctsAgent {
         let decisions = pos.decisions() as u64;
         let mut rng = SearchRng::at(self.cfg.seed, &[decisions, u64::from(actor), 0x726f_6f74]);
         let full = crate::gumbel::uniform(&mut rng) < self.cfg.full_fraction;
-        let budget = self.cfg.budget(kind, full);
+        let round_now = pos.round();
+        let max_vp = pos.vp().iter().copied().max().unwrap_or(0);
+        let budget = self.cfg.budget_at(kind, full, round_now, max_vp >= 7);
         let mut root_pos = self.determinizer.root(pos, choice.actor, &mut rng);
         // A safety net: a determinised scoring question once refused options the game takes (about 2 searches per self-play game:
         // the redealt secrets made a seat the status window had skipped scoreable). Fixed in `determinize` (the draw is conditioned on
@@ -187,6 +192,13 @@ impl MctsAgent {
             root_pos = pos.fork_search();
         }
         root_pos.trim_ledger();
+        let diag = crate::speed::on();
+        if diag {
+            crate::speed::begin_search();
+        }
+        let shadows = crate::speed::shadow_budgets();
+        self.speed.seen += 1;
+        let shadow_pos = (!shadows.is_empty() && self.cfg.round.is_none() && (self.speed.seen - 1) % crate::speed::shadow_every() == 0).then(|| root_pos.fork_search());
         let mut stats = Stats::default();
         // Round mode: a major question gets the round-deep search (a fresh tree; round trees are not kept); a minor one (a `Move`) the
         // default search as before.
@@ -205,6 +217,8 @@ impl MctsAgent {
             Some(g) if use_g => g,
             _ => self.eval.as_mut(),
         };
+        let reused_n = reused.as_ref().map(|t| t.node(t.root).n);
+        let fresh_key = child_key(self.cfg.seed ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
         let tree = match reused {
             Some(mut t) => {
                 stats.reused += 1;
@@ -213,20 +227,44 @@ impl MctsAgent {
                 t.node_mut(root).pos = Some(root_pos);
                 t
             }
-            None => {
-                let key = child_key(self.cfg.seed ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
-                new_root(root_pos, cands, lm, key, ev, &mut stats)?
-            }
+            None => new_root(root_pos, cands.clone(), lm, fresh_key, ev, &mut stats)?,
         };
+        // The sharp-prior shortcut (`ptop`, default off).
+        let budget = match tree.node(tree.root).dec() {
+            Some(d) if cfg.ptop > 0.0 && crate::gumbel::softmax(&d.logits).iter().copied().fold(0.0f32, f32::max) >= cfg.ptop => budget.min(cfg.ptopn),
+            _ => budget,
+        };
+        let rng_shadow = shadow_pos.as_ref().map(|_| rng.clone());
         let mut s = Searcher::new(&cfg, ev, tree);
         s.stats = stats;
         let result = s.run(budget, &mut rng, full)?;
-        if let Some(e) = s.first_error.take()
+        let first_error = s.first_error.take();
+        let tree = s.tree;
+        if let (Some(sp), Some(rng0)) = (shadow_pos, rng_shadow) {
+            // Fresh-tree searches of the same root per shadow budget (recorded only; nothing of the agent changes).
+            crate::speed::pause(true);
+            let mut lines = Vec::new();
+            for &(f, fa) in &shadows {
+                let scfg = Config { sims_full: f, sims_fast: fa, kind_sims: Vec::new(), ptop: 0.0, ..cfg.clone() };
+                let b = scfg.budget(kind, full);
+                let mut st = Stats::default();
+                let Ok(t) = new_root(sp.fork_search(), cands.clone(), lm, fresh_key, ev, &mut st) else { break };
+                let mut ss = Searcher::new(&scfg, ev, t);
+                let Ok(r) = ss.run(b, &mut rng0.clone(), full) else { break };
+                lines.push(crate::speed::RootLine::of(&r));
+            }
+            crate::speed::pause(false);
+            let top = crate::speed::argmax(&result.prior);
+            self.speed.shadow.push(crate::speed::ShadowRow { kind: u8::try_from(kind.index()).unwrap_or(0), full, round: round_now, max_vp, top_prior: top, prior_max_pm: (result.prior.get(top).copied().unwrap_or(0.0) * 1000.0).round() as u16, reused: reused_n.is_some(), real: crate::speed::RootLine::of(&result), shadow: lines });
+        }
+        if diag {
+            self.speed.note(kind, full, round_now, &result, reused_n);
+        }
+        if let Some(e) = first_error
             && self.error_samples.len() < 4
         {
             self.error_samples.push(format!("decision {decisions} seat {actor}: {e}"));
         }
-        let tree = s.tree;
         self.stats.add(&result.stats);
         self.counts.searched += 1;
         self.counts.full += u64::from(full);

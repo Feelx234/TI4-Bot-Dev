@@ -402,7 +402,7 @@ fn reach_log(seen: &Seen<'_>, choice: &Choice, key: u64) {
 }
 
 /// On-CPU time of this thread in ns (`/proc/thread-self/schedstat`: a loaded box does not inflate it; the read itself costs a few us, the same for every version measured).
-fn thread_cpu_ns() -> u64 {
+pub fn thread_cpu_ns() -> u64 {
     std::fs::read_to_string("/proc/thread-self/schedstat").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok())).unwrap_or(0)
 }
 
@@ -625,6 +625,7 @@ impl Evaluator for NetEvaluator {
         for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
             *v = npy::f16_round(*v);
         }
+        crate::speed::note_eval(&self.buf, _key);
         let out = match self.cache.as_mut() {
             None => {
                 self.passes += 1;

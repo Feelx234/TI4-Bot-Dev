@@ -130,6 +130,8 @@ fn main() {
                         if alog_sink.is_some() {
                             ti4_engine_search::answerlog::begin();
                         }
+                        ti4_mcts::speed::begin_game();
+                        let cpu0 = ti4_mcts::eval::thread_cpu_ns();
                         let played = play_table_recording(t.seed, &t.specs, limits, record.as_ref().map(|_| 0), None);
                         let answers = ti4_engine_search::answerlog::take();
                         match played {
@@ -238,6 +240,12 @@ fn main() {
                                 // Per MCTS seat: delegated (rule bot), forced, searched, undetermined and the failed expansions' count.
                                 let counts: Vec<_> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| json!({"delegated": r.counts.delegated, "forced": r.counts.forced, "searched": r.counts.searched, "undetermined": r.counts.undetermined, "errors": r.error_samples.len()})).collect();
                                 m.insert("counts".into(), json!(counts));
+                                if ti4_mcts::speed::on() {
+                                    let sp: Vec<Value> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| r.speed.as_ref().map_or(Value::Null, ti4_mcts::speed::SpeedDiag::json)).collect();
+                                    m.insert("speed".into(), json!(sp));
+                                    m.insert("evals_rep".into(), json!(ti4_mcts::speed::eval_counts()));
+                                    m.insert("cpu_s".into(), json!(ti4_mcts::eval::thread_cpu_ns().saturating_sub(cpu0) as f64 / 1e9));
+                                }
                             }
                         }
                         m.insert("seconds".into(), json!(t0.elapsed().as_secs_f64()));
