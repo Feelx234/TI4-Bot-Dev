@@ -120,6 +120,7 @@ pub mod answers;
 pub mod backward;
 mod decider;
 pub mod faction_plans;
+pub mod heuristics;
 pub mod planner;
 pub mod random;
 mod rift;
@@ -432,6 +433,10 @@ pub fn pick(choice: &Choice, seen: &dyn SeatView, rng: &mut ChaCha8Rng) -> Optio
         return Some(index);
     }
     // -- end objective layer hook --
+    // -- heuristics of bot version 9 (heuristics.rs, knobs capacity_removal_rule, other_rerolls, legendary_rule, window_cards) --
+    if let Some(index) = heuristics::pick(choice, seen, &me) {
+        return Some(index);
+    }
     // -- agent layer hook (agents.rs) --
     if let Some(index) = agents::pick(choice, seen, &me) {
         return Some(index);
@@ -557,10 +562,10 @@ pub fn pick(choice: &Choice, seen: &dyn SeatView, rng: &mut ChaCha8Rng) -> Optio
     }
     // Bot version 2: nothing else wanted at the end of a turn, end it (a random free option
     // spends an agent or opens a trade for nothing); a legendary planet's ability is always used.
-    if tuning::end_turn_rule() {
+    if tuning::end_turn_rule() || tuning::legendary_rule() {
         match subtype {
             Some("end_turn") => return choice.options.iter().position(|o| o.id == "end_turn"),
-            Some("legendary_end_of_turn") => {
+            Some("legendary_end_of_turn") if tuning::end_turn_rule() => {
                 return choice.options.iter().position(|o| !o.is_decline());
             }
             _ => {}

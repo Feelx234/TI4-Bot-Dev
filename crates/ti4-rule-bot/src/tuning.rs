@@ -170,6 +170,10 @@ tuning! {
     xxcha_commander: bool = false, "v7 staging (off in v1-v6): an Xxcha seat values influence more while Elder Qanoj is locked (unlock: 12 influence controlled) and every planet a little more once it is unlocked (one more vote each)";
     commander_free_infantry: bool = false, "leaderfix staging (off in every version; docs/MCTS_LEADERFIX.md): the reaction of Claire Gibson (Sol commander, `solcommander:GROUND_COMBAT_STARTED`) is always accepted (a free infantry; the core offers it only on a controlled planet with infantry left)";
     jolnar_commander_reroll: bool = false, "leaderfix staging (off in every version): Agnlan Oln's per-die reroll question is accepted exactly for a die that misses (like the Munitions rule), declined for a hit";
+    capacity_removal_rule: bool = false, "v9 heuristic (off in v1-v8; docs/MCTS_HEURISTICS.md): over capacity the seat removes the cheapest unit (value table; fighters weigh more while hostile ships share the system, ground forces while the planet is contested)";
+    other_rerolls: bool = false, "v9 heuristic (off in v1-v8): Fire Team and the Crown of Thalnos (relic, law) per die and War Funding answered by rule instead of by chance (misses only; Thalnos only for cheap units; War Funding always)";
+    legendary_rule: bool = false, "v9 heuristic (off in v1-v8): the legendary planets' offer and follow-ups answered by rule (every ability used but the Galactic Council; targets by planet worth); also the end-turn question of a rule seat ends the turn";
+    window_cards: bool = false, "v9 heuristic (off in v1-v8): an action card in a reaction window is played only when its effect is positive there (per-card table in heuristics.rs); unknown cards are kept";
     commander_influence_weight: f64 = 0.5, "v7 staging (xxcha_commander): extra planet worth per influence while Elder Qanoj is locked";
     commander_vote_worth: f64 = 0.5, "v7 staging (xxcha_commander): extra worth of every planet once Elder Qanoj is unlocked";
     prod_tg_pay: bool = false, "v7 staged production knob (docs/MCTS_PRODUCTION_STAGE0.md, off): from round prod_tg_round on a bill is paid with trade goods before planets";
@@ -204,6 +208,7 @@ pub fn for_version(version: u32) -> Tuning {
         5 => v5(),
         7 => v7(),
         8 => v8(),
+        9 => v9(),
         _ => v6(),
     }
 }
@@ -273,6 +278,30 @@ pub fn v8() -> Tuning {
         commander_free_infantry: true,
         jolnar_commander_reroll: true,
         ..v7()
+    }
+}
+
+/// The four heuristic knobs of [`v9`] (`--heuristics on|off` of the MCTS binaries, `docs/MCTS_HEURISTICS.md`).
+pub const HEURISTIC_KNOBS: &[&str] = &["capacity_removal_rule", "other_rerolls", "legendary_rule", "window_cards"];
+
+/// The value of one knob of this thread's tuning, as text (`None`: no such key).
+#[must_use]
+pub fn entry(key: &str) -> Option<String> {
+    CURRENT.with(|c| c.get().entries().into_iter().find(|(k, _)| *k == key).map(|(_, v)| v))
+}
+
+/// Version 9, **staging only** (user decision 2026-11-15; [`BOT_VERSION`] and [`MAX_BOT_VERSION`] stay 6, the browser host refuses it): version 8 plus the four
+/// heuristics of `docs/MCTS_HEURISTICS.md` for asks that were a coin flip: the unit lost over capacity (`capacity_removal_rule`), the other rerolls
+/// (`other_rerolls`), the legendary planets (`legendary_rule`, with the end-turn question of a rule seat) and the action cards of the reaction windows
+/// (`window_cards`). The harness flag `--heuristics off` (after `--bot-version 9`) restores the version-8 answers, `--heuristics on` switches them on in another version.
+#[must_use]
+pub fn v9() -> Tuning {
+    Tuning {
+        capacity_removal_rule: true,
+        other_rerolls: true,
+        legendary_rule: true,
+        window_cards: true,
+        ..v8()
     }
 }
 
@@ -428,6 +457,10 @@ fn v1() -> Tuning {
         xxcha_commander: false,
         commander_free_infantry: false,
         jolnar_commander_reroll: false,
+        capacity_removal_rule: false,
+        other_rerolls: false,
+        legendary_rule: false,
+        window_cards: false,
         commander_influence_weight: 0.5,
         commander_vote_worth: 0.5,
         prod_tg_pay: false,
@@ -569,7 +602,17 @@ mod tests {
         );
         assert!(for_version(6).muaat_keeps_note && !for_version(5).muaat_keeps_note);
         assert!(for_version(6).rift_risk && !for_version(5).rift_risk && !for_version(1).rift_risk);
-        assert_eq!(for_version(9), for_version(6));
+        assert_eq!(for_version(9), v9());
+        assert_eq!(for_version(10), for_version(6));
+        assert_eq!(Tuning { capacity_removal_rule: false, other_rerolls: false, legendary_rule: false, window_cards: false, ..v9() }, v8());
+        for v in 1..=8 {
+            let t = for_version(v);
+            assert!(!t.capacity_removal_rule && !t.other_rerolls && !t.legendary_rule && !t.window_cards, "the v9 heuristics are off in v{v}");
+        }
+        assert!(for_version(9).capacity_removal_rule && for_version(9).other_rerolls && for_version(9).legendary_rule && for_version(9).window_cards);
+        for k in HEURISTIC_KNOBS {
+            assert!(for_version(9).entries().iter().any(|(key, v)| key == k && v == "true"), "{k}");
+        }
         assert_eq!(for_version(7), v7());
         assert_eq!(for_version(8), v8());
         assert!(for_version(8).commander_free_infantry && for_version(8).jolnar_commander_reroll && !for_version(7).commander_free_infantry);

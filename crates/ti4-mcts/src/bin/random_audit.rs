@@ -47,7 +47,9 @@ fn main() {
         .stack_size(64 << 20)
         .spawn(move || {
             // The tuning of the v5 games: bot version 7, no Support trades, Leadership's several-token purchase.
+            // Default version 7 (the v5 games); `--bot-version N`, `--bot-set k=v` and `--heuristics on|off` (docs/MCTS_HEURISTICS.md) change it.
             ti4_mcts::seats::set_bot_version(7).expect("version");
+            ti4_mcts::seats::bot_version_from_args(&args).expect("bot flags");
             ti4_mcts::seats::set_no_support_trade(true);
             ti4_mcts::seats::set_rule_leadership_multi(true);
             ti4_mcts::seats::install_tuning();

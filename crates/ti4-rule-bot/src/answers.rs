@@ -637,7 +637,7 @@ fn retreat_to(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> 
 
 /// A per-die reroll question: the first die that misses is redrawn (a hit can only be lost), else
 /// decline.
-fn reroll_a_miss(choice: &Choice) -> Option<usize> {
+pub(crate) fn reroll_a_miss(choice: &Choice) -> Option<usize> {
     let misses = |o: &ChoiceOption| {
         let (Some(face), Some(on)) = (
             o.payload.get("face").and_then(serde_json::Value::as_i64),

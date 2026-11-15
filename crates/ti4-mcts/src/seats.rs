@@ -68,7 +68,7 @@ static BOT_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// # Errors
 /// Any other number.
 pub fn set_bot_version(version: u32) -> Result<(), String> {
-    if !(1..=ti4_rule_bot::tuning::MAX_BOT_VERSION).contains(&version) && version != 7 && version != 8 {
+    if !(1..=ti4_rule_bot::tuning::MAX_BOT_VERSION).contains(&version) && version != 7 && version != 8 && version != 9 {
         return Err(format!("bot version {version}: 1 to {} or the staging 7", ti4_rule_bot::tuning::MAX_BOT_VERSION));
     }
     BOT_VERSION.store(version, std::sync::atomic::Ordering::SeqCst);
@@ -177,6 +177,18 @@ pub fn bot_set_from_args(args: &[String]) -> Result<(), String> {
         let mut ov = OVERRIDES.lock().expect("overrides lock");
         for k in ["commander_free_infantry", "jolnar_commander_reroll"] {
             ov.push((k.to_owned(), on.to_owned()));
+        }
+    }
+    // `--heuristics off|on`: the four heuristic knobs of bot version 9 (docs/MCTS_HEURISTICS.md) switched off (`--bot-version 9 --heuristics off` is version 8) or on in another version.
+    if let Some(v) = args.iter().position(|a| a == "--heuristics").and_then(|i| args.get(i + 1)) {
+        let on = match v.as_str() {
+            "on" => "true",
+            "off" => "false",
+            _ => return Err(format!("--heuristics {v}: want on or off")),
+        };
+        let mut ov = OVERRIDES.lock().expect("overrides lock");
+        for k in ti4_rule_bot::tuning::HEURISTIC_KNOBS {
+            ov.push(((*k).to_owned(), on.to_owned()));
         }
     }
     Ok(())
