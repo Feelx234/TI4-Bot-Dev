@@ -1,0 +1,77 @@
+games 120
+
+faction kind | games unlocked/total | median unlock round | uses per game (agent exhausts, hero purges) | decider
+jolnar   Agent     | 120/120 = 100% | - | 0.00 | {'rule': 90, 'net': 30}
+jolnar   Commander | 110/120 = 92% | 4.0 | - | {'rule': 90, 'net': 30}
+jolnar   Hero      | 117/120 = 98% | 4 | 0.75 | {'rule': 90, 'net': 30}
+letnev   Agent     | 120/120 = 100% | - | 4.65 | {'rule': 90, 'net': 30}
+letnev   Commander | 74/120 = 62% | 4.0 | - | {'rule': 90, 'net': 30}
+letnev   Hero      | 113/120 = 94% | 4 | 0.71 | {'rule': 90, 'net': 30}
+sol      Agent     | 120/120 = 100% | - | 3.08 | {'rule': 90, 'net': 30}
+sol      Commander | 117/120 = 98% | 2 | - | {'rule': 90, 'net': 30}
+sol      Hero      | 116/120 = 97% | 4.0 | 0.74 | {'rule': 90, 'net': 30}
+xxcha    Agent     | 120/120 = 100% | - | 3.67 | {'net': 30, 'rule': 90}
+xxcha    Commander | 111/120 = 92% | 2 | - | {'net': 30, 'rule': 90}
+xxcha    Hero      | 114/120 = 95% | 4.0 | 0.00 | {'net': 30, 'rule': 90}
+
+offers: faction, label, decider -> offers, accepted
+jolnar   ask:JolnarSwap                                                         net       195     170  87.2%
+jolnar   ask:JolnarSwap                                                         rule      435     362  83.2%
+jolnar   menu:RinTheMastersLegacy                                               net       321      26   8.1%
+jolnar   menu:RinTheMastersLegacy                                               rule      769      62   8.1%
+jolnar   origin:Content(Leader(AgnlanOln)):Combat(RerollDie                     net       972     400  41.2%
+jolnar   origin:Content(Leader(AgnlanOln)):Combat(RerollDie                     rule      203      95  46.8%
+jolnar   origin:Content(Leader(DoctorSucaban)):Strategy(SucabanOffer            net       393       0   0.0%
+jolnar   origin:Content(Leader(DoctorSucaban)):Strategy(SucabanOffer            rule     1144       0   0.0%
+jolnar   react:GroundCombatStarted                                              net         2       2 100.0%
+jolnar   react:GroundCombatStarted                                              rule        4       4 100.0%
+letnev   ask:RoundAgentUnit                                                     net       147     147 100.0%
+letnev   ask:RoundAgentUnit                                                     rule      411     411 100.0%
+letnev   ask:SustainCommander                                                   net        29      29 100.0%
+letnev   ask:SustainCommander                                                   rule      187     187 100.0%
+letnev   menu:DarktalonTreilla                                                  net       242      28  11.6%
+letnev   menu:DarktalonTreilla                                                  rule      641      62   9.7%
+letnev   react:CombatRoundStarted                                               net       323     147  45.5%
+letnev   react:CombatRoundStarted                                               rule      980     411  41.9%
+sol      ask:RoundAgentUnit                                                     net       121     121 100.0%
+sol      ask:RoundAgentUnit                                                     rule      249     249 100.0%
+sol      menu:JaceX4thAirLegion                                                 net       302      28   9.3%
+sol      menu:JaceX4thAirLegion                                                 rule      876      58   6.6%
+sol      react:GroundCombatRoundStarted                                         net       169     121  71.6%
+sol      react:GroundCombatRoundStarted                                         rule      632     249  39.4%
+sol      react:GroundCombatStarted                                              net        77      77 100.0%
+sol      react:GroundCombatStarted                                              rule      134     134 100.0%
+xxcha    ask:XxchaInfantry                                                      net        67      10  14.9%
+xxcha    ask:XxchaInfantry                                                      rule      150       0   0.0%
+xxcha    ask:XxchaPlanet                                                        net       170     170 100.0%
+xxcha    ask:XxchaPlanet                                                        rule      271     271 100.0%
+xxcha    menu:GgrocutoRinn                                                      net      1147     170  14.8%
+xxcha    menu:GgrocutoRinn                                                      rule     3053     271   8.9%
+xxcha    react:GroundCombatStarted                                              net         7       7 100.0%
+xxcha    react:GroundCombatStarted                                              rule       10      10 100.0%
+
+by seat controller: faction kind controller | seat-games | unlocked (commander/hero) | uses (agent exhausts / hero purges) per seat-game
+jolnar   Agent     net   | 30 | 0 | 0.00
+jolnar   Agent     rule  | 90 | 0 | 0.00
+jolnar   Commander net   | 30 | 29 | 0.00
+jolnar   Commander rule  | 90 | 81 | 0.00
+jolnar   Hero      net   | 30 | 30 | 0.87
+jolnar   Hero      rule  | 90 | 87 | 0.69
+letnev   Agent     net   | 30 | 0 | 4.90
+letnev   Agent     rule  | 90 | 0 | 4.57
+letnev   Commander net   | 30 | 16 | 0.00
+letnev   Commander rule  | 90 | 58 | 0.00
+letnev   Hero      net   | 30 | 29 | 0.83
+letnev   Hero      rule  | 90 | 84 | 0.61
+sol      Agent     net   | 30 | 0 | 4.03
+sol      Agent     rule  | 90 | 0 | 2.77
+sol      Commander net   | 30 | 29 | 0.00
+sol      Commander rule  | 90 | 88 | 0.00
+sol      Hero      net   | 30 | 29 | 0.93
+sol      Hero      rule  | 90 | 87 | 0.64
+xxcha    Agent     net   | 30 | 0 | 5.67
+xxcha    Agent     rule  | 90 | 0 | 3.01
+xxcha    Commander net   | 30 | 30 | 0.00
+xxcha    Commander rule  | 90 | 81 | 0.00
+xxcha    Hero      net   | 30 | 29 | 0.00
+xxcha    Hero      rule  | 90 | 85 | 0.00

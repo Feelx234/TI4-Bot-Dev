@@ -144,23 +144,9 @@ pub fn pick_with(
                 choice.options.iter().position(ChoiceOption::is_decline)
             }
         }
-        "munitions_reroll_die" => {
-            // Only a die that misses is worth redrawing; a hit can only be lost.
-            let misses = |o: &ChoiceOption| {
-                let (Some(face), Some(on)) = (
-                    o.payload.get("face").and_then(serde_json::Value::as_i64),
-                    o.payload.get("hits_on").and_then(serde_json::Value::as_i64),
-                ) else {
-                    return false;
-                };
-                face < on
-            };
-            choice
-                .options
-                .iter()
-                .position(|o| o.kind == "reroll_die" && misses(o))
-                .or_else(|| choice.options.iter().position(ChoiceOption::is_decline))
-        }
+        "munitions_reroll_die" => reroll_a_miss(choice),
+        // Knob `jolnar_commander_reroll`: Agnlan Oln's per-die question, the same rule.
+        "jolnar_commander_reroll" if tuning::jolnar_commander_reroll() => reroll_a_miss(choice),
         "ready_planet" if tuning::misc_rule() => ready_best_planet(choice, seen),
         "peace_accords_annex" if tuning::xxcha_peace_accords() => peace_accords(choice, seen, me),
         "quash" if tuning::xxcha_quash() => quash(choice, seen, me),
@@ -649,6 +635,25 @@ fn retreat_to(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> 
         .map(|(i, _)| i)
 }
 
+/// A per-die reroll question: the first die that misses is redrawn (a hit can only be lost), else
+/// decline.
+fn reroll_a_miss(choice: &Choice) -> Option<usize> {
+    let misses = |o: &ChoiceOption| {
+        let (Some(face), Some(on)) = (
+            o.payload.get("face").and_then(serde_json::Value::as_i64),
+            o.payload.get("hits_on").and_then(serde_json::Value::as_i64),
+        ) else {
+            return false;
+        };
+        face < on
+    };
+    choice
+        .options
+        .iter()
+        .position(|o| o.kind == "reroll_die" && misses(o))
+        .or_else(|| choice.options.iter().position(ChoiceOption::is_decline))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,6 +1033,36 @@ mod tests {
         });
         tuning::with(tuning::for_version(6), || {
             assert_eq!(pick_with(&quash_choice(&me, "warrant"), &seen(&state), &me, &AgendaBias::default()), None, "v6: chance");
+        });
+    }
+
+    #[test]
+    fn agnlan_olns_reroll_takes_a_missed_die_only_under_the_knob() {
+        let state = game(&["a", "b"]);
+        let me = PlayerId::new("a");
+        let seen = seen(&state);
+        let die = |face: i64| {
+            Choice::new(
+                me.clone(),
+                "reroll die 1 of cruiser",
+                vec![
+                    ChoiceOption::labelled("reroll|0:0", "reroll_die", "reroll")
+                        .with("face", face)
+                        .with("hits_on", 7_i64),
+                    ChoiceOption::decline(),
+                ],
+            )
+        };
+        let miss = with_subtype(die(3), "jolnar_commander_reroll");
+        let hit = with_subtype(die(9), "jolnar_commander_reroll");
+        let mut on = crate::tuning::for_version(6);
+        on.jolnar_commander_reroll = true;
+        crate::tuning::with(crate::tuning::for_version(6), || {
+            assert_ne!(pick(&miss, &seen, &me), Some(0), "off: no rule here");
+        });
+        crate::tuning::with(on, || {
+            assert_eq!(pick(&miss, &seen, &me), Some(0));
+            assert_eq!(pick(&hit, &seen, &me), Some(1));
         });
     }
 }

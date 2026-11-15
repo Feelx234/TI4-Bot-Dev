@@ -1,0 +1,57 @@
+# Rule-bot leader gaps (core-mcts-leaderfix-1)
+
+Follows `docs/MCTS_LEADERS.md` (usage study). Two staged knobs in `crates/ti4-rule-bot/src/tuning.rs`, OFF by default and in every bot version (`for_version(1..=MAX)` tests assert it), so every existing bench and the b960 reference are byte-identical. Set them with `--bot-set commander_free_infantry=true,jolnar_commander_reroll=true` (mcts_tables).
+
+## 1. `commander_free_infantry` (done)
+
+`agents::reaction`: an option whose id contains `solcommander:GROUND_COMBAT_STARTED` is always taken. The core registers Claire Gibson with `claire_when` (`ti4-engine-core-factions/src/silent/sol.rs`): it is offered only when the combat planet is controlled by the seat, the commander is unlocked (or granted) and infantry remain in the supply, so "when the supply/combat planet allows it" is already the engine's filter; the bot adds no further check. Off: the generic fallthrough (about 51 % accepted). Test: `claire_gibson_is_always_accepted_under_the_knob`.
+
+## 2. Jol-Nar agent Doctor Sucaban: NOT a rule-bot rule (decision of the user: search it)
+
+No knob. The rule bot keeps declining (`agents.rs`, `doctor_sucaban_exhaust`); the comment there now points here.
+
+**Card** (`content/leaders.json`, `jolnaragent`, always unlocked): window "When a player spends resources to research:" ; "You may exhaust this card to allow that player to remove any number of their infantry from the game board. For each unit removed, reduce the resources spent by 1."
+
+**What it gives / costs.** Gives: 1 resource off the research bill per infantry removed (any player's research, so the holder can help a friend; a Ssruu copy lets Yssaril use it for its own research). Costs: the agent is exhausted (ready again next round), and the removed infantry go back to reinforcements (not lost, but the board presence and its combat value are, and replacing one costs production: infantry are 1 resource for two). So a use is worth it when the technology is only just unaffordable, or the removed infantry are idle (home, no threat), and not otherwise: a genuine trade-off, which a fixed rule cannot read (it depends on the tech wanted, the planets left to pay with, the threats). This is why it is a tree decision.
+
+**Engine asks** (`ti4-engine-core/src/rules/production/strategy_cards.rs`, `Research::offer_choice` / `trade_choice`):
+
+1. `choice::strategy::Ask::SucabanOffer { researcher, source, copied }`, subtype `SucabanExhaust` / `SucabanBorrowedExhaust` (legacy ids `doctor_sucaban_exhaust` / `..._borrowed_exhaust`), actor = holder of the agent (or of the Ssruu), options `[Exhaust, Decline]`. Asked once per source, after the research is chosen and the cost is known to be above 0 and the researcher has an infantry site (`cost <= 0` or no infantry: not asked).
+2. If taken: `Ask::SucabanTrade`, subtype `SucabanRemoveInfantry`, actor = the researcher, options `Infantry { system, planet }` for every site with infantry plus `Decline`; asked once per unit while the cost is above 0 (`while reduced > 0`), each answer removes one infantry and lowers the cost by 1; Decline or no site ends it.
+
+Neither ask has a tree kind today (`ti4-mcts-features/src/kind.rs::tree_kind` returns `None`: both go to the rule bot; the rule bot's answer to ask 2 is a spare infantry or decline, to ask 1 always decline). The offer was measured 7,242 times in 500 games (net seats 4,593), 0 accepted.
+
+**Making it a TreeKind** (as XxchaPlanet/XxchaInfantry became AgentPlanet/AgentInfantry, commit 15f1ed8da, "still feature version 2"):
+
+* `kind.rs`: new variant (`AgentSucaban`, name `agent_sucaban`) appended at the END of `TreeKind` and `ALL` (13 -> 14), plus `tree_kind` arms `Ask::Strategy(strategy::Ask::SucabanOffer{..}) => Some(AgentSucaban)`. Decide whether `SucabanTrade` is a second kind (`AgentSucabanTrade`) or part of the same: the cheapest search is only the offer (below). The unit test in `kind.rs` and `round.rs::MAJOR` (array length 12 -> 13) and `is_major` need the kind; `crates/ti4-mcts-lab/tests/features.rs` has a per-kind check to extend.
+* Encoder: `encode.rs::global_block` writes one `ask_<name>` column per `TreeKind::ALL` entry, so `FG_V2` grows by one per kind. Option features: the option is `Opt::Exhaust` / `Opt::Decline`; with only two options the existing option columns (decline, `kind` hashed embedding of the option variant) already separate them, but the net must know what is at stake: add a few option columns (the bill left, the researcher's spare infantry count, the cheapest missing resource) the way `agent_cols` does for Ggrocuto Rinn (`AGENT_COLS = 3`; changes `FA`, so a new feature version or an `expand` of `opt_in` too).
+* Shards: `tree_kind` is `TreeKind::index` (an i8 in the shard meta); appending keeps old shards valid. `tools/mcts/ti4mcts/stream.py::TREE_KINDS` (a hard-coded name list used for weights and per-kind stats) must get the new name, `dataset_stats.py` as well.
+* Net: there is no per-kind head (the policy is a score per option on shared trunk + `kind_emb` of the option variant), so no head change; only input columns.
+* Warm start: possible, not free. A kind appended to `ALL` shifts the `ask_delegated` column and everything after it in the global block, so `glob_in.weight` needs a zero column inserted at that position (`ti4mcts/v3.py::expand_state` widens blocks the same way for v3/v4; add the case for a changed kind count, or gate the new columns behind the next feature version so v2-v4 nets stay loadable). New option columns need the same zero-init on `opt_in`. A zero-initialised net plays the new ask with an untrained policy (uniform over the two options: `Exhaust` 50 %), so before any training the search must fall back to the rule-bot decline (or seat key `rule=agent_sucaban`, `cfg.rule_kinds` bit) or it would use the agent at random.
+* Self-play data: the ask is rare (about 14 offers per game, maybe 1-3 where the bill is actually close). It needs targeted data: the search value of both options is what trains it; with the search already deciding it, the tree supplies the labels (PUCT over two options, both leading to a round-deep line).
+
+**Cheapest way to get it searched.** Do not map it onto an existing kind: the options (`Exhaust`/`Decline`) fit `PeaceAccords`/`Secondary`'s two-option shape but the semantics differ (a net trained on follow/decline would transfer a wrong prior). Cheapest honest route: ONE new kind for ask 1 only, `ask 2` answered by the rule bot (`spare_site`, which already takes the spare infantry) with the search seeing the effect by playing out the line (round-deep search `leaf=net`, `minor=rule` for the trade), no option columns at first (the leaf value shows the research landing), seat key `rule=agent_sucaban` on every net that has not seen it. Rough cost: kind + mapping + tests half a day; the encoder columns, feature-version/warm-start expand and the stream.py names about a day; data and retrain are the real cost. Risks: (a) replay drift: the offer is asked on replay in cases the live game did not offer for a Ssruu copy (`FACTION_AGENTS_EARLY.md`, seeds 19 and 30) so treating the Ssruu copy as a tree node must keep the offer's availability identical; (b) a changed `ALL` length breaks every existing net file load until expanded; (c) the offer goes to the AGENT HOLDER while the trade goes to the RESEARCHER: with a friendly research the searching seat decides over another seat's infantry; (d) 14 offers per game with a tree branch each raise the search cost for Jol-Nar seats.
+
+## 3. `jolnar_commander_reroll` (done)
+
+Agnlan Oln: "After you roll dice for a unit ability: you may reroll any of those dice". The engine asks one question per die (`combat::choose_reroll_dice`, subtype `jolnar_commander_reroll`, options `reroll|unit:die` kind `reroll_die` with payload `face` and `hits_on`, and decline). Knob: accept exactly when the die misses (`face < hits_on`), decline a hit and any die without a threshold; the same rule as `munitions_reroll_die` (shared fn `answers::reroll_a_miss`). A reroll of a miss is never worse (a fresh die can only gain). Off: the generic coin flip (50 %). Test: `agnlan_olns_reroll_takes_a_missed_die_only_under_the_knob`.
+
+## 4. Xxcha hero in te games (report only)
+
+Cards: the codex `xxchahero` (Xxekir Grom: combine resources and influence, a passive, never played) and the Thunder's Edge `xxchahero-te` (same name, `homebrewReplacesID: xxchahero`: an ACTION hero placing up to 4 PDS/mechs and readying the planets). The engine's own rule is already right: `ti4-engine-core-setup/src/leaders.rs::for_faction` drops a replaced record when the reprint is in scope; the core has `Leader::XxekirGromTe` (generated, `driver/turn/leader.rs`, `rules/leader_windows.rs::XxchaHeroTe`, `kernel_env.rs`, menu source) ready. The cause of the study's finding is `ti4-engine-core-setup/src/start.rs:203`: `starting_states(content, POK, alias)` hard-codes the POK source set, so the Thunder's Edge reprint is never in scope and Xxcha always gets `XxekirGrom`, whatever the game's card set (the legacy `ti4-engine/src/seating.rs:1297` and `factions/mod.rs` do the same). The right behaviour for a te game is `xxchahero-te`; the change goes in that one call: pass the game's source set (te: POK + `thunders_edge`) instead of `POK` (and the same in the legacy seating for parity). Caution: it changes the Xxcha hero (and unlock bookkeeping order) in every te game, so all te Xxcha baselines/replays change; do it as its own flip with the replays regenerated, not inside a bench comparison. Not changed here.
+
+## 5. Legacy string engine: `solcommander` placement
+
+`ti4-engine/src/leaders.rs` (~2216) places Claire Gibson's infantry on `controlled_planets(player).first()` instead of the combat planet. The games of the core line run on the core (`ti4-engine-core-factions/src/silent/sol.rs` places on the event's planet and `claire_when` requires it controlled), so the legacy code is not on the path of these games; NOT fixed here, only documented (the legacy engine is the old product path/lockstep).
+
+## Measurement
+
+120 paired games (seeds 1,000,000..1,000,119, ck9 net at its table seat, `sims=64/16,m=8,gumbel=0,lead=product,hgate=1`, 3 rule bots v7, te cards, `--no-support-trade --rule-leadership-multi`, 2 workers each), knobs off vs `--bot-set commander_free_infantry=true,jolnar_commander_reroll=true`. Each arm wrote an answer log; `leader_usage` replays its own games (reports: `docs/mcts_data/leaderfix_off_report.txt`, `leaderfix_on_report.txt`). All 240 games finished, no errors.
+
+| counter | off | on |
+|---|---|---|
+| Claire Gibson `GroundCombatStarted` reaction accepted, net seat | 43/94 (46 %) | 77/77 (100 %) |
+| same, rule-bot seats | 59/138 (43 %) | 134/134 (100 %) |
+| Agnlan Oln RerollDie accepted (Jol-Nar, net / rule seats) | 511/1084 (47 %) / 103/186 (55 %) | 400/972 (41 %) / 95/203 (47 %) |
+
+The reroll counter is a share of per-die questions, so it falls when the knob replaces the coin flip by "misses only" (about half the dice hit); it shows the answers changed, not a gain. Result (net seat, paired, +- SE): win share delta -0.067 +- 0.048, VP delta -0.29 +- 0.18 (off win share 71.7 %). The games diverge from the first changed answer (only 24 of 120 end with identical VPs), so this is noise at n=120; the goal was only to show the accept counts changed and nothing broke. Note the free infantry can also fall on the net's opponents (the Sol seat is a rule bot in 90 of 120 games).
