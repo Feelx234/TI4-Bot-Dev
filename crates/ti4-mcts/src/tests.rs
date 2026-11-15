@@ -358,10 +358,14 @@ fn the_net_evaluator_maps_logits_and_the_seat_order_and_drives_a_search() {
         let e = eval.evaluate(&pos, &choice, &cands, 1).unwrap();
         assert_eq!(e.logits.len(), cands.len());
         assert!((e.value.iter().sum::<f32>() - 1.0).abs() < 1e-4, "{:?}", e.value);
+        // The output cache: the same record again is a hit and returns exactly the same evaluation (bit for bit).
+        let again = eval.evaluate(&pos, &choice, &cands, 1).unwrap();
+        assert_eq!((eval.passes, eval.hits), (1, 1));
+        assert!(again.logits.iter().zip(&e.logits).all(|(a, b)| a.to_bits() == b.to_bits()) && again.value == e.value);
         // The reference: the same encoding by hand, the win probabilities by seating order.
         let seen = pos.seen().unwrap();
         let mut buf = Encoded::default();
-        Encoder::default().encode_into(&seen, &choice, &mut buf);
+        Encoder::with_version(net.dims.feature_version).encode_into(&seen, &choice, &mut buf);
         for v in buf.sys.iter_mut().chain(buf.seat.iter_mut()).chain(buf.obj.iter_mut()).chain(buf.glob.iter_mut()).chain(buf.opt.iter_mut()) {
             *v = npy::f16_round(*v);
         }
