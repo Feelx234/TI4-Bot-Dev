@@ -302,19 +302,35 @@ fn gemm(x: Mat<'_>, rows: usize, ni: usize, w: Mat<'_>, no: usize, y: &mut [f32]
         }
         r += ROWS;
     }
-    while r < rows {
-        let xr = &x.a[r * x.stride..r * x.stride + ni];
-        let mut o = 0;
-        while o < full_o {
-            let acc = tile_one(xr, &w.a[o..], w.stride);
-            store(&acc, y, r, ys, o, TILE, bias);
-            o += TILE;
-        }
-        if part > 0 {
-            let acc = tile_one(xr, &buf.pad, TILE);
-            store(&acc, y, r, ys, full_o, part, bias);
-        }
-        r += 1;
+    // The last `rows % ROWS` rows (and every row of a product with fewer rows than `ROWS`) go through one tile of exactly that
+    // many rows: a one-row tile is bound by the latency of its two accumulators (a quarter of the FMA throughput). Every output
+    // is the same chain of fused multiply-adds over `i` as in any other tile, so the result is bit-identical.
+    match rows - r {
+        0 => {}
+        1 => tail_rows::<1>(x, r, ni, w, no, y, ys, bias, buf),
+        2 => tail_rows::<2>(x, r, ni, w, no, y, ys, bias, buf),
+        3 => tail_rows::<3>(x, r, ni, w, no, y, ys, bias, buf),
+        4 => tail_rows::<4>(x, r, ni, w, no, y, ys, bias, buf),
+        _ => tail_rows::<5>(x, r, ni, w, no, y, ys, bias, buf),
+    }
+}
+
+/// The rows `r..r + R` of [`gemm`] as one tile per column block, the input rows read in place.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn tail_rows<const R: usize>(x: Mat<'_>, r: usize, ni: usize, w: Mat<'_>, no: usize, y: &mut [f32], ys: usize, bias: Option<&[f32]>, buf: &GemmBuf) {
+    let full_o = no / TILE * TILE;
+    let part = no - full_o;
+    let xr: [&[f32]; R] = std::array::from_fn(|k| &x.a[(r + k) * x.stride..(r + k) * x.stride + ni]);
+    let mut o = 0;
+    while o < full_o {
+        let acc = tile_direct(&xr, &w.a[o..], w.stride);
+        store(&acc, y, r, ys, o, TILE, bias);
+        o += TILE;
+    }
+    if part > 0 {
+        let acc = tile_direct(&xr, &buf.pad, TILE);
+        store(&acc, y, r, ys, full_o, part, bias);
     }
 }
 
@@ -364,12 +380,12 @@ fn tile_packed(pack: &[f32], ni: usize, w: &[f32], ws: usize) -> [[f32; TILE]; R
 
 /// [`tile_packed`] reading the [`ROWS`] input rows in place (`xr[k][i]`).
 #[inline(always)]
-fn tile_direct(xr: &[&[f32]; ROWS], w: &[f32], ws: usize) -> [[f32; TILE]; ROWS] {
-    let mut acc = [[0.0f32; TILE]; ROWS];
+fn tile_direct<const R: usize>(xr: &[&[f32]; R], w: &[f32], ws: usize) -> [[f32; TILE]; R] {
+    let mut acc = [[0.0f32; TILE]; R];
     let ni = xr[0].len();
     for i in 0..ni {
         let Some(Ok(wr)) = w.get(i * ws..i * ws + TILE).map(<&[f32; TILE]>::try_from) else { break };
-        for k in 0..ROWS {
+        for k in 0..R {
             let a = xr[k][i];
             let c = &mut acc[k];
             for l in 0..TILE {
@@ -378,20 +394,6 @@ fn tile_direct(xr: &[&[f32]; ROWS], w: &[f32], ws: usize) -> [[f32; TILE]; ROWS]
         }
     }
     acc
-}
-
-/// One row of [`tile_packed`]: `acc[0][l] = sum_i x[i] * w[i * ws + l]`.
-#[inline(always)]
-fn tile_one(x: &[f32], w: &[f32], ws: usize) -> [[f32; TILE]; 1] {
-    let mut c = [0.0f32; TILE];
-    debug_assert!(x.is_empty() || w.len() >= (x.len() - 1) * ws + TILE);
-    for (i, a) in x.iter().enumerate() {
-        let Some(Ok(wr)) = w.get(i * ws..i * ws + TILE).map(<&[f32; TILE]>::try_from) else { break };
-        for l in 0..TILE {
-            c[l] = fmadd(*a, wr[l], c[l]);
-        }
-    }
-    [c]
 }
 
 #[derive(Debug, Clone)]
@@ -1198,7 +1200,9 @@ pub mod plain_shard {
     use ti4_mcts_features::npy;
 
     fn arr(dir: &Path, name: &str) -> Result<npy::Array, String> {
-        npy::read(&dir.join(format!("{name}.npy"))).map_err(|e| e.to_string())
+        let plain = dir.join(format!("{name}.npy"));
+        // The recorded shards of the generators are gzip (`.npy.gz`); the parity fixtures are plain.
+        npy::read_any(&if plain.exists() { plain } else { dir.join(format!("{name}.npy.gz")) }).map_err(|e| e.to_string())
     }
 
     fn i16s(v: &[i64]) -> Vec<i16> {

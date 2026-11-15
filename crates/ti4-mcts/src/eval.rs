@@ -462,15 +462,96 @@ pub struct NetEvaluator {
     enc: Encoder,
     buf: Encoded,
     scratch: Scratch,
-    /// Forward passes made (accounting).
+    /// Forward passes made (accounting; a cache hit is not a pass).
     pub passes: u64,
+    /// The outputs of the records seen so far, by a 128-bit hash of the encoded record (exact: the forward pass is a pure function of
+    /// the record, so a hit returns the very floats a new pass would; `docs/MCTS_SPEED_B.md`). `None`: off (`TI4_NET_CACHE=0`).
+    cache: Option<std::collections::HashMap<(u64, u64), ti4_mcts_net::Out>>,
+    /// Cache hits (accounting).
+    pub hits: u64,
+}
+
+impl Drop for NetEvaluator {
+    fn drop(&mut self) {
+        if self.cache.is_some() && std::env::var_os("TI4_NET_CACHE_STATS").is_some() {
+            eprintln!("net cache: {} forward passes, {} hits, {} entries", self.passes, self.hits, self.cache.as_ref().map_or(0, std::collections::HashMap::len));
+        }
+    }
+}
+
+/// Entries kept in a [`NetEvaluator`]'s output cache before it is cleared (a game holds about 6,000 records).
+const CACHE_CAP: usize = 16_384;
+
+/// A fast 128-bit hash of the part of `e` the forward pass reads: the filled system and objective slots, every seat, the globals,
+/// the ids, the adjacency, the options. (Two multiply-rotate lanes over 64-bit words; not cryptographic, collisions are about 2^-128
+/// per pair for non-adversarial data.)
+fn record_key(e: &Encoded, fs: usize, fo: usize) -> (u64, u64) {
+    struct H(u64, u64);
+    impl H {
+        #[inline(always)]
+        fn word(&mut self, w: u64) {
+            self.0 = (self.0.rotate_left(23) ^ w).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            self.1 = (self.1.rotate_left(31) ^ w).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ (self.1 >> 29);
+        }
+        #[inline(always)]
+        fn floats(&mut self, v: &[f32]) {
+            self.word(v.len() as u64);
+            let mut it = v.chunks_exact(2);
+            for p in &mut it {
+                self.word(u64::from(p[0].to_bits()) | u64::from(p[1].to_bits()) << 32);
+            }
+            for x in it.remainder() {
+                self.word(u64::from(x.to_bits()));
+            }
+        }
+        #[inline(always)]
+        fn ints(&mut self, v: &[i16]) {
+            self.word(v.len() as u64);
+            let mut it = v.chunks_exact(4);
+            for p in &mut it {
+                self.word(p.iter().enumerate().fold(0u64, |a, (i, x)| a | u64::from(*x as u16) << (16 * i)));
+            }
+            for x in it.remainder() {
+                self.word(u64::from(*x as u16) + 1);
+            }
+        }
+    }
+    let mut h = H(0x243F_6A88_85A3_08D3, 0x1319_8A2E_0370_7344);
+    h.ints(&e.sys_id);
+    for (slot, id) in e.sys_id.iter().enumerate() {
+        if *id >= 0 {
+            h.floats(&e.sys[slot * fs..(slot + 1) * fs]);
+        }
+    }
+    h.word(e.adj.len() as u64);
+    for c in e.adj.chunks(8) {
+        h.word(c.iter().enumerate().fold(0u64, |a, (i, x)| a | u64::from(*x) << (8 * i)));
+    }
+    h.floats(&e.seat);
+    h.ints(&e.seat_fac);
+    h.ints(&e.obj_id);
+    for (slot, id) in e.obj_id.iter().enumerate() {
+        if *id >= 0 {
+            h.floats(&e.obj[slot * fo..(slot + 1) * fo]);
+        }
+    }
+    h.floats(&e.glob);
+    h.word(e.ask_kind as u16 as u64);
+    h.floats(&e.opt);
+    h.ints(&e.opt_kind);
+    h.ints(&e.opt_ptr);
+    h.word(e.mask.len() as u64);
+    for c in e.mask.chunks(64) {
+        h.word(c.iter().enumerate().fold(0u64, |a, (i, m)| a | u64::from(*m) << i));
+    }
+    (h.0, h.1)
 }
 
 impl NetEvaluator {
     #[must_use]
     pub fn new(net: Arc<Net>) -> Self {
         let enc = Encoder::with_version(net.dims.feature_version);
-        Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0 }
+        Self { net, time: TIME_MIX.with(std::cell::Cell::get), enc, buf: Encoded::default(), scratch: Scratch::default(), passes: 0, cache: (std::env::var_os("TI4_NET_CACHE").is_none_or(|v| v != "0")).then(Default::default), hits: 0 }
     }
 
     /// Load a `.t4w` file and check that it fits this build's features.
@@ -544,8 +625,27 @@ impl Evaluator for NetEvaluator {
         for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
             *v = npy::f16_round(*v);
         }
-        let out = self.net.forward(&self.buf, &mut self.scratch);
-        self.passes += 1;
+        let out = match self.cache.as_mut() {
+            None => {
+                self.passes += 1;
+                self.net.forward(&self.buf, &mut self.scratch)
+            }
+            Some(cache) => {
+                let key = record_key(&self.buf, self.net.dims.fs, self.net.dims.fo);
+                if let Some(o) = cache.get(&key) {
+                    self.hits += 1;
+                    o.clone()
+                } else {
+                    self.passes += 1;
+                    let o = self.net.forward(&self.buf, &mut self.scratch);
+                    if cache.len() >= CACHE_CAP {
+                        cache.clear();
+                    }
+                    cache.insert(key, o.clone());
+                    o
+                }
+            }
+        };
         let logits = candidates.iter().map(|&c| out.logits.get(c).copied().ok_or_else(|| format!("net: no logit for option {c}"))).collect::<Result<Vec<_>, _>>()?;
         let win = out.win_probs();
         let mut abs = [0.0; SEATS];
