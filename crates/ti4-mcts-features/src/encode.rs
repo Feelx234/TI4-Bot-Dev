@@ -16,7 +16,7 @@ use ti4_engine_core::state::{ObjectiveRef, Phase, Piece};
 use ti4_engine_core::Seat;
 
 use crate::filter;
-use crate::kind::{self, TreeKind, BASE_KINDS, KINDS_18};
+use crate::kind::{self, TreeKind, BASE_KINDS, KINDS_18, KINDS_21};
 use crate::v3::{self, Acc, V3Frame};
 use crate::v4::{self, V4Frame};
 
@@ -112,8 +112,9 @@ impl Layout {
     /// [`Self::of`] with `kinds` tree kinds (`BASE_KINDS..=TreeKind::ALL.len()`; `None` outside).
     #[must_use]
     pub const fn with_kinds(version: u32, kinds: usize) -> Option<Self> {
-        // The layouts that exist: the old one, the first new kinds (18), the fused kinds (21).
-        if kinds != BASE_KINDS && kinds != KINDS_18 && kinds != TreeKind::ALL.len() {
+        // The layouts that exist: the old one, the first new kinds (18), the fused kinds (21), the token split (22,
+        // docs/MCTS_TOKENSPLIT.md).
+        if kinds != BASE_KINDS && kinds != KINDS_18 && kinds != KINDS_21 && kinds != TreeKind::ALL.len() {
             return None;
         }
         match Self::of(version) {
@@ -125,6 +126,9 @@ impl Layout {
                 }
                 if kinds > KINDS_18 {
                     l.fa += LOOK_COLS + PAIR_COLS;
+                }
+                if kinds > KINDS_21 {
+                    l.fa += TS_COLS;
                 }
                 Some(l)
             }
@@ -147,6 +151,11 @@ pub const LOOK_COLS: usize = 3;
 pub const PAIR_COLS: usize = FA + NK_COLS + 1;
 /// The columns of one option row before the pair columns (fused layout).
 pub const BASE_ROW: usize = FA + NK_COLS + LOOK_COLS;
+/// The token-split columns (docs/MCTS_TOKENSPLIT.md, layout 22), after the pair columns; zero on every option of another kind: the pools
+/// after the option (tactic, fleet, strategy, `/8`), the change against the pools now (`/4`), the fleet pool after it minus the most
+/// supply-counting ships in one system (`/4`, the supply headroom), the tokens on the sheet after it (`/16`), the seat's command tokens on
+/// the board (`/8`, the tokens already spent), and whether the option is a gain (a `GainPool` split) rather than a redistribution.
+pub const TS_COLS: usize = 3 + 3 + 1 + 1 + 1 + 1;
 
 /// The option columns of the new kinds (docs/MCTS_NEWKINDS.md), present when a layout has more than [`BASE_KINDS`] kinds; zero on the
 /// options of the old kinds.
@@ -252,6 +261,8 @@ pub fn fuse_rows(base: &Encoded, pairs: &[(usize, Option<(usize, usize)>)], foll
                 e.opt_pair.extend_from_slice(&[i16::try_from(first).unwrap_or(-1), -1]);
             }
         }
+        // The columns after the pair part (the token split's, layout 22; zero on a fused kind's rows).
+        e.opt.extend_from_slice(&row[(BASE_ROW + PAIR_COLS).min(fa)..]);
         e.opt_kind.push(base.opt_kind[first]);
         e.opt_ptr.extend_from_slice(&ptr);
         e.mask.push(base.mask[first]);
@@ -868,6 +879,61 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: 
             s.put(0.0, &|| format!("pair_{i}"));
         }
     }
+    if f.kinds > KINDS_21 {
+        ts_cols(s, seen, f, o, full == Some(TreeKind::TokenSplit));
+    }
+}
+
+/// The pools a token-split option leaves (`None`: not a token allocation): a redistribution's final split, or the pools now plus a gain
+/// split (the second value: a gain).
+#[must_use]
+pub fn token_split_after(seen: &Seen<'_>, actor: Seat, o: &Opt) -> Option<([i32; 3], bool)> {
+    let now = token_pools(seen, actor);
+    match o {
+        Opt::Strategy(strategy::Opt::Split { tactic, fleet, strategic }) => Some(([i32::from(*tactic), i32::from(*fleet), i32::from(*strategic)], false)),
+        Opt::Strategy(strategy::Opt::Gain { tactic, fleet, strategic }) => Some(([now[0] + i32::from(*tactic), now[1] + i32::from(*fleet), now[2] + i32::from(*strategic)], true)),
+        _ => None,
+    }
+}
+
+/// The seat's pools now: tactic, fleet, strategy.
+#[must_use]
+pub fn token_pools(seen: &Seen<'_>, seat: Seat) -> [i32; 3] {
+    seen.seat(seat).map_or([0; 3], |v| [v.tactic_tokens, v.fleet_tokens, v.strategic_tokens])
+}
+
+/// The most supply-counting ships of the seat in one system (what the fleet pool must cover).
+#[must_use]
+pub fn max_supply(seen: &Seen<'_>, f: &Frame, seat: Seat) -> i32 {
+    f.systems.iter().map(|x| seen.system(*x).units().iter().filter(|p| p.owner() == seat && ti4_engine_core::query::fleet::counts_against_supply(p.kind())).count()).max().unwrap_or(0) as i32
+}
+
+/// [`max_supply`] over every system of the map (no frame).
+#[must_use]
+pub fn max_supply_seen(seen: &Seen<'_>, seat: Seat) -> i32 {
+    ti4_engine_core::generated::System::ALL
+        .iter()
+        .map(|x| seen.system(*x).units().iter().filter(|p| p.owner() == seat && ti4_engine_core::query::fleet::counts_against_supply(p.kind())).count())
+        .max()
+        .unwrap_or(0) as i32
+}
+
+/// [`TS_COLS`] columns, zero unless `ts` (an option of a token-split question).
+fn ts_cols(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt, ts: bool) {
+    let after = if ts { token_split_after(seen, f.actor, o) } else { None };
+    let now = token_pools(seen, f.actor);
+    let pools = after.map_or([0; 3], |a| a.0);
+    for (i, name) in ["tactic", "fleet", "strategy"].into_iter().enumerate() {
+        s.put(if after.is_some() { pools[i] as f32 / 8.0 } else { 0.0 }, &|| format!("ts_{name}"));
+    }
+    for (i, name) in ["tactic", "fleet", "strategy"].into_iter().enumerate() {
+        s.put(if after.is_some() { (pools[i] - now[i]) as f32 / 4.0 } else { 0.0 }, &|| format!("ts_delta_{name}"));
+    }
+    s.put(if after.is_some() { (pools[1] - max_supply(seen, f, f.actor)) as f32 / 4.0 } else { 0.0 }, &|| "ts_supply_headroom".into());
+    s.put(if after.is_some() { pools.iter().sum::<i32>() as f32 / 16.0 } else { 0.0 }, &|| "ts_sheet".into());
+    let spent = if after.is_some() { f.systems.iter().filter(|x| seen.system(**x).tokens().contains(f.actor)).count() } else { 0 };
+    s.put(spent as f32 / 8.0, &|| "ts_spent".into());
+    s.put(b(after.is_some_and(|a| a.1)), &|| "ts_gain".into());
 }
 
 /// The planet an option names, of any question (the look-ahead's best-target score, `ti4_mcts::fuse::lookahead`).
@@ -1383,9 +1449,11 @@ pub fn column_names_vk(seen: &Seen<'_>, choice: &Choice, version: u32, kinds: us
     if f.kinds > KINDS_18 {
         // The pair part names the follow-up option's columns.
         let base: Vec<String> = opt[..FA + NK_COLS].iter().map(|n| format!("pair_{n}")).collect();
+        let tail: Vec<String> = opt[(BASE_ROW + PAIR_COLS).min(opt.len())..].to_vec();
         opt.truncate(BASE_ROW);
         opt.extend(base);
         opt.push("pair_has_second".into());
+        opt.extend(tail);
     }
     [sys.0, seat.0, obj.0, glob.0, opt]
 }

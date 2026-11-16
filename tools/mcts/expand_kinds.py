@@ -1,10 +1,10 @@
-"""Widen a net of the 13 old tree kinds (or of the 18 first new kinds) to the layout of docs/MCTS_NEWKINDS.md (21 kinds, the fused
-layout; or 18): zero input columns, nothing else changes.
+"""Widen a net of the 13 old tree kinds (or of 18 or 21 kinds) to the layout of docs/MCTS_TOKENSPLIT.md (22 kinds: the fused layout of
+docs/MCTS_NEWKINDS.md plus the token split; or 21, 18): zero input columns, nothing else changes.
 
-    /root/mcts-venv/bin/python tools/mcts/expand_kinds.py IN.t4w OUT.t4w [--kinds 21|18] [--check SHARD_DIR]
+    /root/mcts-venv/bin/python tools/mcts/expand_kinds.py IN.t4w OUT.t4w [--kinds 22|21|18] [--check SHARD_DIR]
 
 * `glob_in` gets `kinds - 13` zero columns after the old global block (the new kinds' one-hot, written by the encoder after every other
-  global column), `p1` gets the new option columns at the end (21 kinds: `NK_COLS` + `LOOK_COLS` + `PAIR_COLS`, from 13; from 18 the last two).
+  global column), `p1` gets the new option columns at the end (21 kinds: `NK_COLS` + `LOOK_COLS` + `PAIR_COLS`, from 13; from 18 the last two; 22 kinds: also `TS_COLS`, from 21 only those).
    The header's dims get `kinds`, the wider `fg`
   and `fa`; the config and every other tensor are copied.
 * On a record of an old kind the expanded net gives exactly the old net's outputs (the extra columns are 0 there). On a new-kind record

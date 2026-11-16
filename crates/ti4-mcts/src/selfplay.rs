@@ -23,7 +23,7 @@ pub fn features_version_from_env() -> u32 {
     std::env::var("MCTS_RECORD_FEATURES").ok().and_then(|v| v.parse().ok()).filter(|v| encode::Layout::of(*v).is_some()).unwrap_or_else(encode::default_version)
 }
 
-/// The tree kinds of the layout the recorders write: `MCTS_RECORD_KINDS` (13 or 18, docs/MCTS_NEWKINDS.md), default the 13 old kinds
+/// The tree kinds of the layout the recorders write: `MCTS_RECORD_KINDS` (13, 18, 21 or 22; docs/MCTS_NEWKINDS.md, docs/MCTS_TOKENSPLIT.md), default the 13 old kinds
 /// (the records of every net before the new kinds, byte for byte). A search of a kind beyond it is noted for the value targets but not
 /// recorded as a training record.
 #[must_use]
@@ -120,6 +120,12 @@ impl Recorder {
                 // The rows are the pairs, in the root's candidate order.
                 for (slot, p) in pi.iter_mut().zip(&r.policy) {
                     *slot = *p;
+                }
+            }
+            if r.kind == ti4_mcts_features::kind::TreeKind::TokenSplit && !fused {
+                // A capped token split (docs/MCTS_TOKENSPLIT.md): only the searched candidates are options of the record.
+                for (j, m) in enc.mask.iter_mut().enumerate() {
+                    *m = r.cands.contains(&j);
                 }
             }
             for (c, p) in r.cands.iter().zip(&r.policy).filter(|_| !fused) {

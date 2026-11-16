@@ -27,7 +27,9 @@ from .model import Config, Net, losses, parameter_count
 TREE_KINDS = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry", "secondary", "research", "construct",
               # docs/MCTS_NEWKINDS.md (appended; `TreeKind::ALL` order)
               "diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent",
-              "window", "legendary_use", "retreat_announce"]
+              "window", "legendary_use", "retreat_announce",
+              # docs/MCTS_TOKENSPLIT.md
+              "token_split"]
 UNIFORM_CE = float(np.log(4.0))
 
 

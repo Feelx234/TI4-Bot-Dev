@@ -14,7 +14,7 @@ import torch  # noqa: E402
 
 from ti4mcts import data, v3  # noqa: E402
 from ti4mcts.model import Config, Net  # noqa: E402
-from ti4mcts.schema import BASE_KINDS, NK_COLS, Schema, extra_opt  # noqa: E402
+from ti4mcts.schema import BASE_KINDS, NK_COLS, TS_COLS, Schema, extra_opt  # noqa: E402
 from ti4mcts.stream import TREE_KINDS  # noqa: E402
 from ti4mcts.synth import DEFAULT_DIMS, META, synthetic, write_shard  # noqa: E402
 
@@ -28,9 +28,11 @@ def schema_of(fg, fa, kinds):
 
 class Kinds(unittest.TestCase):
     def test_the_names_are_the_rust_order(self):
-        self.assertEqual(len(TREE_KINDS), 21)
-        self.assertEqual(TREE_KINDS[BASE_KINDS:], ["diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent", "window", "legendary_use", "retreat_announce"])
+        self.assertEqual(len(TREE_KINDS), 22)
+        self.assertEqual(TREE_KINDS[BASE_KINDS:], ["diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent", "window", "legendary_use", "retreat_announce", "token_split"])
         self.assertEqual(extra_opt(21), NK_COLS + 3 + 81 + NK_COLS + 1)
+        # docs/MCTS_TOKENSPLIT.md: 22 kinds append the token-split columns after the pair columns.
+        self.assertEqual(extra_opt(22), extra_opt(21) + TS_COLS)
 
     def test_the_schema_keeps_old_headers_unchanged(self):
         old = schema_of(12, 40, BASE_KINDS)
@@ -40,7 +42,7 @@ class Kinds(unittest.TestCase):
         self.assertEqual(Schema.from_dict(new.to_dict()).kinds, 18)
 
     def test_expanded_net_gives_the_old_outputs_on_old_kind_records(self):
-        for k_old, k_new in ((13, 18), (13, 21), (18, 21)):
+        for k_old, k_new in ((13, 18), (13, 21), (18, 21), (13, 22), (18, 22), (21, 22)):
             with self.subTest(k_old=k_old, k_new=k_new):
                 self._expanded(k_old, k_new)
 
@@ -90,6 +92,23 @@ class Kinds(unittest.TestCase):
             oo, on = net_old(bo), net_new(bn)
         for k in ("win", "vp", "logits"):
             self.assertLess(float((oo[k] - on[k]).abs().max()), 1e-5, k)
+
+
+    def test_a_21_kind_shard_viewed_with_22_kinds_is_a_zero_fill(self):
+        old = schema_of(12 + 8, 40 + extra_opt(21), 21)
+        with tempfile.TemporaryDirectory() as tmp:
+            a = synthetic(6, seed=5, schema=old)
+            write_shard(Path(tmp) / "old", a, old, compress=False)
+            bo = data.make_batch(data.Shard(Path(tmp) / "old"), np.arange(6))
+            data.set_target_kinds(22)
+            try:
+                t = data.target_schema(old)
+                self.assertEqual((t.kinds, t.fg, t.fa), (22, old.fg + 1, old.fa + TS_COLS))
+                bn = data.make_batch(data.Shard(Path(tmp) / "old"), np.arange(6))
+            finally:
+                data.set_target_kinds(None)
+        self.assertTrue(torch.equal(bn["opt"][..., : old.fa], bo["opt"]))
+        self.assertEqual(float(bn["opt"][..., old.fa :].abs().sum()), 0.0)
 
 
 if __name__ == "__main__":

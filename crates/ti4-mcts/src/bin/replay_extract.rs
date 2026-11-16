@@ -194,8 +194,10 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
         let mut enc = encs.remove(&(m[c_dec] as usize)).ok_or_else(|| format!("decision {} was not reached", m[c_dec]))?;
         let (a, b) = (o.opt_off[r] as usize, o.opt_off[r + 1] as usize);
         // The option mask and the policy are the original's (the mask may carry candidates the filter dropped: `Recorder::note`).
+        // A token split's mask is its capped candidate set (docs/MCTS_TOKENSPLIT.md), not the filter's.
+        let capped = m[6] == ti4_mcts_features::kind::TreeKind::TokenSplit.index() as i64;
         for (j, flag) in enc.mask.iter().enumerate() {
-            if *flag && o.mask[a + j] == 0 {
+            if *flag && o.mask[a + j] == 0 && !capped {
                 return Err(format!("decision {}: option {j} passes the filter now, the shard has it masked", m[c_dec]));
             }
         }

@@ -440,16 +440,16 @@ impl Decide for AllKinds {
 
 #[test]
 fn the_new_kinds_append_columns_and_leave_the_old_layout_alone() {
-    use ti4_mcts_features::encode::{Layout, LOOK_COLS, NK_COLS, PAIR_COLS};
-    use ti4_mcts_features::kind::{BASE_KINDS, KINDS_18};
+    use ti4_mcts_features::encode::{Layout, LOOK_COLS, NK_COLS, PAIR_COLS, TS_COLS};
+    use ti4_mcts_features::kind::{BASE_KINDS, KINDS_18, KINDS_21};
     let mut seen_new = std::collections::BTreeSet::new();
     for seed in [11u64, 12, 13] {
         let (t, mut pos) = start(&ti4_mcts_lab::spec(seed)).expect("the table builds");
         let mut all = AllKinds(Vec::new());
         let _ = ti4_mcts_lab::play(&t, &mut pos, &mut all, 6000, 12, |_, _| {});
-        for (version, all_k) in [(3u32, KINDS_18), (5, KINDS_18), (5, TreeKind::ALL.len())] {
+        for (version, all_k) in [(3u32, KINDS_18), (5, KINDS_18), (5, KINDS_21), (5, TreeKind::ALL.len())] {
             let (l13, l18) = (Layout::of(version).unwrap(), Layout::with_kinds(version, all_k).unwrap());
-            let extra = NK_COLS + if all_k > KINDS_18 { LOOK_COLS + PAIR_COLS } else { 0 };
+            let extra = NK_COLS + if all_k > KINDS_18 { LOOK_COLS + PAIR_COLS } else { 0 } + if all_k > KINDS_21 { TS_COLS } else { 0 };
             assert_eq!((l18.fg, l18.fa, l18.fs, l18.fp), (l13.fg + all_k - BASE_KINDS, l13.fa + extra, l13.fs, l13.fp));
             let (mut e13c, mut e18c) = (encode::Encoder::with_version(version), encode::Encoder::with_version(version).with_kinds(all_k));
             for (i, (core, choice)) in all.0.iter().enumerate() {
@@ -491,4 +491,54 @@ fn the_new_kinds_append_columns_and_leave_the_old_layout_alone() {
     }
     assert!(!seen_new.is_empty(), "the rule-bot games reach some new-kind question");
     eprintln!("new kinds seen: {seen_new:?}");
+}
+
+/// docs/MCTS_TOKENSPLIT.md: the 22-kind layout is the 21-kind one plus the `ask_token_split` global column (last) and the token-split option
+/// columns (after the pair columns): every record of another kind is the 21-kind record and zeros; a token-split question is delegated under
+/// 21 kinds and its own kind under 22, its options carry the pools after the allocation.
+#[test]
+fn the_token_split_appends_columns_to_the_fused_layout() {
+    use ti4_mcts_features::encode::{token_split_after, Layout, TS_COLS};
+    use ti4_mcts_features::kind::KINDS_21;
+    let (l21, l22) = (Layout::with_kinds(5, KINDS_21).unwrap(), Layout::with_kinds(5, 22).unwrap());
+    assert_eq!((l22.fg, l22.fa, l22.fs, l22.fp, l22.fo), (l21.fg + 1, l21.fa + TS_COLS, l21.fs, l21.fp, l21.fo));
+    let (mut splits, mut others) = (0usize, 0usize);
+    for seed in [11u64, 12, 13] {
+        let (t, mut pos) = start(&ti4_mcts_lab::spec(seed)).expect("the table builds");
+        let mut all = AllKinds(Vec::new());
+        let _ = ti4_mcts_lab::play(&t, &mut pos, &mut all, 6000, 12, |_, _| {});
+        let (mut c21, mut c22) = (encode::Encoder::with_version(5).with_kinds(KINDS_21), encode::Encoder::with_version(5).with_kinds(22));
+        for (i, (core, choice)) in all.0.iter().enumerate() {
+            let seen = Seen::new(core, t.kernel, choice.actor);
+            let (e21, e22) = (c21.encode(&seen, choice), c22.encode(&seen, choice));
+            let k = choice.opts.len();
+            let names = encode::column_names_vk(&seen, choice, 5, 22);
+            assert_eq!((names[3].len(), names[4].len()), (l22.fg, l22.fa));
+            assert_eq!(names[3].last().map(String::as_str), Some("ask_token_split"));
+            assert_eq!(names[4][l21.fa], "ts_tactic");
+            let deleg = names[3].iter().position(|n| n == "ask_delegated").unwrap();
+            let base = |e: &Encoded, w: usize| -> Vec<f32> { (0..k).flat_map(|j| e.opt[j * w..j * w + l21.fa].to_vec()).collect() };
+            assert_eq!(base(&e22, l22.fa), e21.opt, "{i}: the 21-kind columns of every option row");
+            assert_eq!((&e21.sys, &e21.seat, &e21.mask, &e21.opt_ptr), (&e22.sys, &e22.seat, &e22.mask, &e22.opt_ptr));
+            let ts = (0..k).map(|j| e22.opt[j * l22.fa + l21.fa..(j + 1) * l22.fa].to_vec()).collect::<Vec<_>>();
+            if kind::choice_tree_kind(choice) == Some(TreeKind::TokenSplit) {
+                splits += 1;
+                assert_eq!(e21.glob[deleg], 1.0, "delegated under 21 kinds");
+                assert_eq!((e22.glob[deleg], e22.glob[l22.fg - 1]), (0.0, 1.0));
+                let mut seen_pools = std::collections::BTreeSet::new();
+                for (j, o) in choice.opts.iter().enumerate() {
+                    let (after, _) = token_split_after(&seen, choice.actor, o).expect("every option is an allocation");
+                    assert_eq!(ts[j][..3], [after[0] as f32 / 8.0, after[1] as f32 / 8.0, after[2] as f32 / 8.0]);
+                    assert!(seen_pools.insert(after), "{i}: the options are distinct allocations");
+                }
+            } else {
+                others += 1;
+                assert_eq!(e22.glob[..l21.fg], e21.glob[..], "glob {i}");
+                assert_eq!(e22.glob[l21.fg], 0.0);
+                assert!(ts.iter().all(|r| r.iter().all(|x| *x == 0.0)), "{i}: zero token-split columns on other kinds");
+            }
+        }
+    }
+    eprintln!("token splits {splits}, other questions {others}");
+    assert!(splits >= 3 && others > 100);
 }
