@@ -66,12 +66,33 @@ other reaction windows still get their targets at the window's close: those do n
 `Stats::fused_follow` (first options fused per follow-up class, search nodes) and `Counts::fused_second_by` (follow-ups answered from a
 chosen pair); `mcts_tables` prints them as `fused_follow: {class: [formed, answered]}`.
 
-Measured (`fuse::tests::fusion_counts`, ignored; `TI4_FUSE_GAMES=10`, rule-bot games seeds 1-10, rules 37, every seat's question in scope):
-see the numbers section at the end.
+Measured, **10 rule-bot games** (`fuse::tests::fusion_counts`, ignored; `TI4_FUSE_GAMES=10`, seeds 1-10, rules 37, every seat's
+question in scope): 1,021 questions of a fused kind (window 663, legendary_use 189, retreat_announce 169); fused: window 142 (before this
+branch: 0, the expected follow-up never came), legendary_use 189, retreat_announce 0. First options fused per follow-up class:
+card 64, **target 63, withdraw 7, reroll 8**, legendary 197. 36 `ACTION_CARD_PLAYED` windows, 7 of them see a declaration (the others:
+cards that declare nothing of the board), every cancel option of those 7 carries the card in `opt_ptr[2]` (asserted).
 
-## D. Golden, Z-gate, server/wasm
+**4 net games** (the smoke below; `fused_follow` = [first options fused in search nodes, follow-ups answered from a chosen pair], summed
+over the 7 net seats): card [5, 0], **target [78, 6], withdraw [19, 0]**, reroll [0, 0], legendary [354, 28]; fused pairs chosen 34, all
+34 second picks answered as planned (0 missed).
 
-See the numbers section at the end.
+## D. Golden, Z-gate, server/wasm, replays
+
+* **Golden v37**: `golden bless-new --set v37-std --config tools/engine_profile/soak/std-100.json --tier slim --games 0,12,40,55` (the
+  v36-std picks; 4 games, 8,408 decisions; no `--require-dual-clean`: the string engine cannot play 37) and `golden ladder` (g037). v36
+  goldens unchanged (only the index's `frozen` flag, as at every bump). Found and fixed: after the 37 bump `replay_game` sent every older
+  set to the string engine, so v36-std and ladder g036 (recorded on the wrapper) failed at step 0; now a version in
+  `MIN_SUPPORTED_RULES_VERSION..=RULES_VERSION` replays on the wrapper at its own version. `golden check`: v36-std 4/4, v37-std 4/4,
+  ladder 38/38; `cargo test -p ti4-engine-core-bridge --lib golden::` 24 passed (incl. `every_version_has_a_set`, smoke subset).
+* **Z-gate**: not run. It is the 768-game core-vs-string lockstep sweep (24 factions x 4 sizes x seeds, docs/M7_RESUME.md): heavy, and at
+  37 it would prove nothing about this branch (the shadow pins unpinned specs to 36; a 37 shadow needs a known-string-bug recogniser for
+  the reorder, docs/MCTS_SABOTAGE.md).
+* **Replay at 36** (20 diversity v5 games, `/root/deploytmp/sabotage2/replay`): live `mcts_tables` with `TI4_MCTS_RULES_VERSION=36
+  TI4_MCTS_CARD_SET=te MCTS_RECORD_FEATURES=5 --bot-version 7 --no-support-trade`: answer logs 20/20 identical, shards 400/400 files
+  byte-identical to `/root/deploytmp/diversity/v5/shards`; `replay_extract --features 5 --check` on the original logs: 20 shards, 0 errors,
+  380 files equal, no drift.
+* **Smoke at 37** (`/root/deploytmp/sabotage2/smoke`, `MCTS_RECORD_KINDS=22`, bot version 9, seeds 7001-7004: 3 x w5f-k22 64/16 vs 3 rule
+  bots, 1 x 4 w5f-k22 16/4): 4/4 finished, 0 errors, 0 undetermined; `replay_extract --check` 4 shards, 0 errors, 78 files equal.
 
 ## Other
 
@@ -79,3 +100,21 @@ See the numbers section at the end.
   writes that version into its answer log. Unset: the newest (37).
 * `fixtures/answerlogs/rv36_sabotage.jsonl` was ignored by `.gitignore` (`fixtures/*`) on core-mcts-sabotage-1, so its test did not build
   from a clean checkout; the file is committed here with a `.gitignore` exception.
+
+## Tests (targeted, all pass; no heavy gate)
+
+* `ti4-engine-core --lib rules::action_cards kernel::trigger seen::` 84 (new: `from_version_37_the_announcement_names_the_declared_target`
+  (37: payload + trigger subject; 36: the old payload, no subject), `the_declared_summary_names_the_board_answers_only`);
+  `ti4-engine-core-tests --test trigger --test action_cards_announce` 8 + 6.
+* `ti4-rule-bot --lib` 209; `ti4-mcts-features --lib` 9; `ti4-mcts --lib` 33 (fuse lockstep test with the new follow-ups);
+  `ti4-mcts --test sabotage_order` 2.
+* Bridge `--test wrapper_native` 9 (the quick game's pinned fingerprint at 37 unchanged), `--lib golden::` 24.
+* `ti4-server --test it -- declared_card_reply held_play_batch never_offer_window reaction_modes bluff_reaction projection_redaction
+  refusals protocol_roundtrip`: 54. `ti4-wasm --test it -- host_reaction_followup protocol_fixtures server_parity host_session`: 5 (2 ignored).
+
+## Merge risks
+
+* `Key::ALL` grew to 77 (new keys appended; text names by `snake`); any table indexed by the old 74 would need the 3 entries (none found).
+* `Stats` / `Counts` gained array fields; `mcts_tables` result lines gained `fused_follow`.
+* Window fusion now forms pairs (it never did): every net with >= 18 kinds searches window pairs; the tokensplit loop guard stays.
+* The rule bot's v9 answers change at rules 37 in the `ACTION_CARD_PLAYED` windows (knob); v9 at 36 and every version <= 8 unchanged.
