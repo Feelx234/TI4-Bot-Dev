@@ -1,9 +1,13 @@
 //! The announce/resolve flow of a played action card (package B6; the string `reactions::announce`):
 //!
+//! 0. rules version 37 ([`RULES_DECLARE_BEFORE_SABOTAGE`]): the player first makes every declaration the card requires (its own
+//!    questions up to the first random event, emitted event or question of another seat; [`Announce::declare`]), asked on a scratch
+//!    copy of the position so nothing is applied yet;
 //! 1. `ACTION_CARD_PLAYED` is announced through the windows around it (Sabotage and Instinct Training cancel it);
 //! 2. a cancelled play is discarded and announced as discarded (the card stays spent, 1.15);
 //! 3. otherwise the effect resolves: a stamp or flag ([`Simple`]), a card with questions ([`Play`]) or, for a
-//!    card the string side has no effect for, `ACTION_CARD_UNRESOLVED`;
+//!    card the string side has no effect for, `ACTION_CARD_UNRESOLVED`; from version 37 the questions declared in step 0 take
+//!    their answers without being asked again (while each is the same question; the first that differs is asked);
 //! 4. the card is discarded (Data Skimmer aside) and `ACTION_CARD_DISCARDED` is announced.
 //!
 //! One machine, three runners. [`Announce`] is a [`Window`] for the component action (its effect questions are
@@ -23,12 +27,18 @@ use crate::generated::ActionCard;
 use crate::ids::Seat;
 use crate::kernel::ability::{AbilityTable, Inline, Runner, Unknown};
 use crate::kernel::resolver::TimingError;
-use crate::kernel::stage::{Illegal, Sx, Window};
+use crate::kernel::stage::{Illegal, Sx, Tape, Window};
 use crate::kernel::{fx, Kernel, Next};
 use crate::state::{CoreState, EventKind, EventRec, Key, Payload, Val};
 
 use super::effects::{Fx, Play};
 use super::{Env, Placed, Simple};
+
+/// `ti4_model::state::RULES_DECLARE_BEFORE_SABOTAGE`: from this version the card's declarations come before its announcement.
+pub const RULES_DECLARE_BEFORE_SABOTAGE: u32 = 37;
+
+/// At most this many declarations per play (a guard: every card asks far fewer).
+const MAX_DECLARED: usize = 64;
 
 /// What the card's effect is.
 #[derive(Debug, Clone)]
@@ -63,6 +73,8 @@ pub struct Announce {
     effect: Effect,
     stage: Stage,
     played: bool,
+    /// Rules version 37: the questions of [`Effect::Play`] answered before the announcement, not yet taken by the effect (in order).
+    declared: Vec<(Choice, Pick)>,
 }
 
 fn card_event(kind: EventKind, who: Option<Seat>, card: ActionCard) -> EventRec {
@@ -94,7 +106,7 @@ impl Announce {
         } else {
             return None;
         };
-        Some(Self { who, card, env, effect, stage: Stage::Start, played: false })
+        Some(Self { who, card, env, effect, stage: Stage::Start, played: false, declared: Vec::new() })
     }
 
     /// Whether the play stood (`false`: it was cancelled while announced). Meaningful once finished.
@@ -139,6 +151,13 @@ impl Announce {
         if self.stage == Stage::Start {
             self.stage = Stage::Resolving;
             rt.state().transient_mut().misc.action_card_plays.push((self.who, self.card));
+            // Rules version 37: every declaration before the windows of the play (a cancelled card has revealed its targets, applied nothing).
+            let version = {
+                let s = rt.read().0;
+                // A window lent no meta slice: the version the adapter's play facts carry.
+                if s.loaded.has(crate::state::Slice::Meta) { s.meta().rules_version } else { self.env.facts.rules_version }
+            };
+            let declared = if version >= RULES_DECLARE_BEFORE_SABOTAGE && !self.env.facts.string_order { self.declare(rt) } else { Vec::new() };
             let announced = rt.emit(card_event(EventKind::ActionCardPlayed, Some(self.who), self.card))?;
             if announced.cancelled {
                 // The card is still spent when cancelled: 1.15 lets a WHEN ability cancel the event, not un-spend the card.
@@ -148,14 +167,43 @@ impl Announce {
             }
             match &mut self.effect {
                 Effect::Simple(simple) => super::play_simple(rt.state(), self.who, *simple, self.env),
-                Effect::Play(play) => rt.with_sx(|sx| play.begin(sx)),
-                Effect::Registered => rt.run_registered_play(self.who, self.card)?,
+                Effect::Play(play) => {
+                    rt.with_sx(|sx| play.begin(sx));
+                    self.declared = declared;
+                }
+                Effect::Registered => {
+                    // A registered effect asks through the tape: the tape hands it the declared answers.
+                    let had = !declared.is_empty();
+                    if had {
+                        rt.with_sx(|sx| sx.tape.set_declared(declared));
+                    }
+                    let ran = rt.run_registered_play(self.who, self.card);
+                    if had {
+                        rt.with_sx(|sx| sx.tape.clear_declared());
+                    }
+                    ran?;
+                }
                 Effect::Unresolved => {
                     rt.emit(card_event(EventKind::ActionCardUnresolved, None, self.card))?;
                 }
             }
         }
         if self.stage == Stage::Resolving {
+            if let Effect::Play(play) = &mut self.effect {
+                // The declared answers, while the effect asks the same questions (a position the windows of the play changed may make one
+                // differ: from there on the effect asks).
+                while play.asking() && !self.declared.is_empty() {
+                    let now = {
+                        let (s, k) = rt.read();
+                        play.ask_of(s, k)
+                    };
+                    let (asked, pick) = self.declared.remove(0);
+                    if now.as_ref() != Some(&asked) || rt.with_sx(|sx| play.choose(sx, pick)).is_err() {
+                        self.declared.clear();
+                    }
+                }
+                self.declared.clear();
+            }
             if let Effect::Play(play) = &self.effect
                 && play.asking()
             {
@@ -181,6 +229,68 @@ impl Announce {
             self.stage = Stage::Done;
         }
         Ok(None)
+    }
+
+    /// Rules version 37: the player's declarations, before the announcement. The effect is run on a scratch copy of the position (state,
+    /// resolver, a tape of its own, so nothing real moves and no die is drawn) up to its next question; while that is a question of the
+    /// player, put before any random event (a chance request on the scratch tape) and any emitted event, it is asked for real now and the
+    /// scratch run starts again with the answers so far. The answers go to the effect when it resolves (`advance`; the tape for a
+    /// registered effect). A stamp, a card with no effect and a card whose first stop is a die or another seat's question declare nothing.
+    fn declare<R: Runner>(&self, rt: &mut R) -> Vec<(Choice, Pick)> {
+        let mut declared: Vec<(Choice, Pick)> = Vec::new();
+        if !matches!(self.effect, Effect::Play(_) | Effect::Registered) {
+            return declared;
+        }
+        while declared.len() < MAX_DECLARED {
+            let picks: Vec<Pick> = declared.iter().map(|(_, p)| *p).collect();
+            let Some(choice) = rt.with_sx(|sx| self.scratch_next(sx, &picks)) else { break };
+            let pick = rt.ask(&choice);
+            declared.push((choice, pick));
+        }
+        declared
+    }
+
+    /// The player's next declaration after `picks` (see [`Self::declare`]); `None` when the declarations are over.
+    fn scratch_next(&self, sx: &mut Sx<'_>, picks: &[Pick]) -> Option<Choice> {
+        let mut state = sx.state.clone();
+        let mut resolver = sx.resolver.clone();
+        let mut tape = Tape::default();
+        let first_id = *sx.next_id;
+        let mut next_id = first_id;
+        let mut emitted = Vec::new();
+        let mut scratch = Sx { state: &mut state, kernel: sx.kernel, resolver: &mut resolver, table: sx.table, tape: &mut tape, next_id: &mut next_id, emitted: &mut emitted };
+        let is_chance = |c: &Choice| matches!(c.ask, crate::choice::Ask::Generic(crate::choice::generic::Ask::Chance(_)));
+        match &self.effect {
+            Effect::Play(play) => {
+                let mut play = (**play).clone();
+                play.begin(&mut scratch);
+                let mut given = picks.iter();
+                loop {
+                    if scratch.tape.needed().is_some() || *scratch.next_id != first_id || !play.asking() {
+                        return None;
+                    }
+                    let choice = play.ask_of(scratch.state, scratch.kernel)?;
+                    if choice.actor != self.who || is_chance(&choice) {
+                        return None;
+                    }
+                    match given.next() {
+                        None => return Some(choice),
+                        Some(p) => play.choose(&mut scratch, *p).ok()?,
+                    }
+                }
+            }
+            Effect::Registered => {
+                let card_play = scratch.table.card_play(self.card).copied()?;
+                for p in picks {
+                    scratch.tape.push(*p);
+                }
+                let mut host = crate::kernel::ability::RulesHost { state: &mut *scratch.state, kernel: scratch.kernel, table: scratch.table, tape: &mut *scratch.tape, next_id: &mut *scratch.next_id };
+                let _ = (card_play.effect)(&mut host, &mut *scratch.resolver, self.who, self.card);
+                let needed = tape.needed()?.clone();
+                (needed.actor == self.who && !is_chance(&needed) && tape.exhausted()).then_some(needed)
+            }
+            _ => None,
+        }
     }
 
     /// `announce_discard`: the card is on the pile (Data Skimmer aside), `last_action_discarded` names it, and the
@@ -646,5 +756,204 @@ mod tests {
         let mut d = Driver::new(Emit, Resolver::new(&[Seat(0), Seat(1)], Some(Seat(0))), table, 1);
         assert_eq!(d.run(&mut s, &k).unwrap(), Status::Done);
         assert_eq!(d.unknown(), Some(Unknown::PlayFacts));
+    }
+
+    // ---- Rules version 37: the declarations come before the windows of the play (docs/MCTS_SABOTAGE.md) -----------------------------
+
+    /// A component-action style host: its step plays `card` for seat 0 inline (as `driver::turn::component::play_card` does).
+    #[derive(Clone)]
+    struct PlayAs(ActionCard);
+    impl Window for PlayAs {
+        type Stage = ();
+        fn stage(&self) {}
+        fn step(&mut self, sx: &mut Sx<'_>) -> Next {
+            let _ = play_inline(sx, Seat(0), self.0);
+            Next::Done
+        }
+        fn ask_of(&self, _: &CoreState, _: &Kernel) -> Option<Choice> {
+            None
+        }
+        fn answer(&mut self, _: &mut Sx<'_>, _: Pick) -> Result<(), Illegal> {
+            Err(Illegal)
+        }
+    }
+
+    fn seat_play(who: Seat) -> crate::kernel::ability::SeatPlay {
+        crate::kernel::ability::SeatPlay {
+            who,
+            mahact_held: 0,
+            infantry: (None, 0),
+            cruiser: (None, 0),
+            fighter_on_card: 0,
+            reveal: None,
+            reveal_payable: false,
+            more: crate::kernel::ability::SeatPlayMore::default(),
+        }
+    }
+
+    /// Three seats; seat 0 holds `card`, seat 1 a Sabotage; seats 1 and 2 hold tactic tokens (Insubordination has two targets).
+    fn sabotage_table(card: ActionCard, version: u32) -> (CoreState, AbilityTable) {
+        let mut s = CoreState::all_loaded();
+        s.players = Players::from_vec(vec![
+            Player::new(Seat(0), Faction::TheArborec),
+            Player::new(Seat(1), Faction::TheEmiratesOfHacan),
+            Player::new(Seat(2), Faction::TheBaronyOfLetnev),
+        ]);
+        s.meta_mut().rules_version = version;
+        for (seat, tokens) in [(0u8, 3u8), (1, 3), (2, 2)] {
+            s.players_mut().by_seat_mut(Seat(seat)).unwrap().econ.tactic_tokens = tokens.into();
+        }
+        s.players_mut().by_seat_mut(Seat(1)).unwrap().cards.hand.push(ActionCard::Sabotage1);
+        let mut table = plays_table();
+        {
+            let f = table.facts.plays.as_mut().unwrap();
+            f.seats = vec![seat_play(Seat(0)), seat_play(Seat(1)), seat_play(Seat(2))];
+            // Sabotage's effect is the cancel of the slot: announced unresolved here (no rules package registers it in this crate).
+            f.has_effect = ActionCard::ALL.iter().map(|c| !matches!(c, ActionCard::Sabotage1)).collect();
+            f.name_group = (0..ActionCard::COUNT).map(|i| u8::try_from(i % 250).unwrap()).collect();
+            f.rules_version = version;
+        }
+        super::super::reaction_slot::register(&mut table);
+        let _ = card;
+        (s, table)
+    }
+
+    /// Run seat 0's play of `card` through the windows; `sabotage`: seat 1 plays its Sabotage when offered. The questions in the order asked.
+    fn played_with_windows(card: ActionCard, version: u32, sabotage: bool, mut target: impl FnMut(&Choice) -> Pick) -> (CoreState, Vec<Choice>) {
+        let (mut s, table) = sabotage_table(card, version);
+        let k = Kernel::plain();
+        let order = [Seat(0), Seat(1), Seat(2)];
+        let mut resolver = Resolver::new(&order, Some(Seat(0)));
+        resolver.register(table.registry(&s, &order, &mut |spec, who, _| crate::choice::reaction::AbilityId { kind: spec.kind, key: crate::state::Code(spec.slot.0 * 4 + u16::from(who.0)) }));
+        let mut d = Driver::new(PlayAs(card), resolver, table, 1);
+        let mut asked = Vec::new();
+        let mut status = d.run(&mut s, &k).unwrap();
+        while let Status::Asking(choice) = status {
+            asked.push(choice.clone());
+            let pick = match choice.ask {
+                crate::choice::Ask::Cards(crate::choice::cards::Ask::Pick { .. }) => target(&choice),
+                _ => {
+                    let slot = choice.opts.iter().position(|o| matches!(o, crate::choice::Opt::Reaction(crate::choice::reaction::Opt::Ability(_))));
+                    let decline = choice.decline_index();
+                    match (sabotage, slot) {
+                        (true, Some(at)) => choice.pick(at).unwrap(),
+                        _ => decline.and_then(|i| choice.pick(i)).or_else(|| choice.pick(0)).unwrap(),
+                    }
+                }
+            };
+            status = d.resume(&mut s, &k, pick).unwrap();
+        }
+        (s, asked)
+    }
+
+    fn is_target(c: &Choice) -> bool {
+        matches!(c.ask, crate::choice::Ask::Cards(crate::choice::cards::Ask::Pick { .. }))
+    }
+
+    fn pick_seat(seat: u8) -> impl FnMut(&Choice) -> Pick {
+        move |c: &Choice| {
+            let at = c.opts.iter().position(|o| *o == crate::choice::Opt::Cards(crate::choice::cards::Opt::Seat(Seat(seat)))).expect("the seat is a target");
+            c.pick(at).unwrap()
+        }
+    }
+
+    /// Version 37: the player names the target first, then seat 1 is offered its Sabotage, then the effect lands on the named seat.
+    #[test]
+    fn from_version_37_the_target_is_declared_before_the_sabotage_window() {
+        let (s, asked) = played_with_windows(ActionCard::Insubordination, RULES_DECLARE_BEFORE_SABOTAGE, false, pick_seat(2));
+        let first_target = asked.iter().position(is_target).expect("a target question");
+        let first_window = asked.iter().position(|c| c.actor == Seat(1)).expect("seat 1's window of the play");
+        assert!(first_target < first_window, "the target question comes first: {asked:#?}");
+        assert_eq!(asked[first_target].actor, Seat(0));
+        assert_eq!(asked.iter().filter(|c| is_target(c)).count(), 1, "the declared target is not asked again");
+        assert_eq!(s.players().by_seat(Seat(2)).unwrap().econ.tactic_tokens, 1, "the effect hit the declared seat");
+        assert_eq!(s.players().by_seat(Seat(1)).unwrap().econ.tactic_tokens, 3);
+        assert_eq!(s.cards().discarded_action.as_slice(), &[ActionCard::Insubordination]);
+    }
+
+    /// Version 36 (the old order, kept for its logs): the window first, the target while the effect resolves.
+    #[test]
+    fn below_version_37_the_sabotage_window_comes_before_the_target() {
+        let (s, asked) = played_with_windows(ActionCard::Insubordination, RULES_DECLARE_BEFORE_SABOTAGE - 1, false, pick_seat(2));
+        let first_target = asked.iter().position(is_target).expect("a target question");
+        let first_window = asked.iter().position(|c| c.actor == Seat(1)).expect("seat 1's window of the play");
+        assert!(first_window < first_target, "the window comes first: {asked:#?}");
+        assert_eq!(s.players().by_seat(Seat(2)).unwrap().econ.tactic_tokens, 1);
+    }
+
+    /// Version 37, Sabotaged: the target was named (asked once), the card is cancelled and discarded, nothing of the effect applied.
+    #[test]
+    fn a_sabotaged_card_has_declared_its_target_and_applied_nothing() {
+        let (s, asked) = played_with_windows(ActionCard::Insubordination, RULES_DECLARE_BEFORE_SABOTAGE, true, pick_seat(2));
+        assert_eq!(asked.iter().filter(|c| is_target(c)).count(), 1, "{asked:#?}");
+        assert!(is_target(&asked[0]), "the target is the first question: {asked:#?}");
+        assert_eq!(s.players().by_seat(Seat(2)).unwrap().econ.tactic_tokens, 2, "cancelled: no token removed");
+        assert_eq!(s.players().by_seat(Seat(1)).unwrap().econ.tactic_tokens, 3);
+        assert!(s.players().by_seat(Seat(1)).unwrap().cards.hand.is_empty(), "the Sabotage was spent");
+        assert!(s.cards().discarded_action.as_slice().contains(&ActionCard::Insubordination), "the cancelled card is discarded");
+    }
+
+    /// A card with no target (a stamp) is unchanged by the version: the window is its only question, the stamp is applied.
+    #[test]
+    fn a_card_with_no_target_plays_the_same_at_both_versions() {
+        let mut runs = Vec::new();
+        for version in [RULES_DECLARE_BEFORE_SABOTAGE - 1, RULES_DECLARE_BEFORE_SABOTAGE] {
+            let (mut s, asked) = played_with_windows(ActionCard::MoraleBoost1, version, false, |_| panic!("no target"));
+            assert!(asked.iter().all(|c| !is_target(c)));
+            assert!(s.players().by_seat(Seat(0)).unwrap().card_timers.combat_bonus_round.is_some(), "the stamp was applied");
+            s.meta_mut().rules_version = 0;
+            runs.push((s, asked));
+        }
+        assert_eq!(runs[0].1, runs[1].1, "the same questions");
+        assert!(runs[0].0 == runs[1].0, "the same position");
+    }
+
+    /// A registered effect (a rules package's, asked through the tape) declares its questions too: the answer given before the window is
+    /// the one the effect takes, without asking again.
+    #[test]
+    fn a_registered_effect_takes_its_declared_answer_from_the_tape() {
+        use crate::kernel::ability::CardPlay;
+        fn choose_and_bump(host: &mut crate::kernel::ability::RulesHost<'_>, _: &mut Resolver, who: Seat, card: ActionCard) -> Result<(), TimingError> {
+            let choice = Choice {
+                actor: who,
+                ask: crate::choice::Ask::Cards(crate::choice::cards::Ask::Pick { card, what: crate::choice::cards::What::Player }),
+                ctx: crate::choice::Ctx {
+                    origin: crate::choice::Origin::ActionCard(card),
+                    subtype: crate::choice::Subtype::Cards(crate::choice::cards::Subtype::Pick { card, what: crate::choice::cards::What::Player }),
+                    optional: false,
+                    target: None,
+                    outstanding: crate::containers::SmallList::new(),
+                    space_battle: false,
+                    invasion_seq: None,
+                },
+                opts: [Seat(1), Seat(2)].into_iter().map(|s| crate::choice::Opt::Cards(crate::choice::cards::Opt::Seat(s))).collect(),
+            };
+            if let Pick::Opt(crate::choice::Opt::Cards(crate::choice::cards::Opt::Seat(target))) = host.ask(&choice) {
+                host.state.players_mut().by_seat_mut(target).unwrap().econ.fleet_tokens += 7;
+            }
+            Ok(())
+        }
+        for version in [RULES_DECLARE_BEFORE_SABOTAGE - 1, RULES_DECLARE_BEFORE_SABOTAGE] {
+            let (mut s, mut table) = sabotage_table(ActionCard::Parley, version);
+            table.add_card_play(CardPlay { covers: |c| c == ActionCard::Parley, effect: choose_and_bump });
+            let k = Kernel::plain();
+            let order = [Seat(0), Seat(1), Seat(2)];
+            let mut resolver = Resolver::new(&order, Some(Seat(0)));
+            resolver.register(table.registry(&s, &order, &mut |spec, who, _| crate::choice::reaction::AbilityId { kind: spec.kind, key: crate::state::Code(spec.slot.0 * 4 + u16::from(who.0)) }));
+            let before = s.players().by_seat(Seat(2)).unwrap().econ.fleet_tokens;
+            let mut d = Driver::new(PlayAs(ActionCard::Parley), resolver, table, 1);
+            let mut asked = Vec::new();
+            let mut status = d.run(&mut s, &k).unwrap();
+            while let Status::Asking(choice) = status {
+                asked.push(choice.clone());
+                let pick = if is_target(&choice) { pick_seat(2)(&choice) } else { choice.decline_index().and_then(|i| choice.pick(i)).or_else(|| choice.pick(0)).unwrap() };
+                status = d.resume(&mut s, &k, pick).unwrap();
+            }
+            assert_eq!(asked.iter().filter(|c| is_target(c)).count(), 1, "asked once at {version}: {asked:#?}");
+            let target = asked.iter().position(is_target).unwrap();
+            let window = asked.iter().position(|c| c.actor == Seat(1)).expect("seat 1's window");
+            assert_eq!(target < window, version >= RULES_DECLARE_BEFORE_SABOTAGE, "{version}: {asked:#?}");
+            assert_eq!(s.players().by_seat(Seat(2)).unwrap().econ.fleet_tokens, before + 7, "the declared seat got the effect");
+        }
     }
 }

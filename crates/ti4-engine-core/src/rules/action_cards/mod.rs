@@ -435,6 +435,9 @@ impl RerollFacts {
 /// the neutral owner of the table, the forms the seat places, the systems of the game's map that carry a wormhole.
 #[derive(Debug, Clone, Copy)]
 pub struct Facts {
+    /// The string engine's dual adapter plays the card in the string's order (the windows of the play before its targets: rules version 36 and
+    /// below), whatever the position's version: the string cannot follow `announce::RULES_DECLARE_BEFORE_SABOTAGE`.
+    pub string_order: bool,
     /// The seat of the neutral owner (`neutral_units::NEUTRAL`), present in the owner table when the card needs it.
     pub neutral: Option<Seat>,
     /// A readied Keleres agent could be offered before a payment of the holder (the goods window and the payment window ask
@@ -489,7 +492,7 @@ pub struct Facts {
 
 impl Default for Facts {
     fn default() -> Self {
-        Self { neutral: None, agent_offered: false, destroyer: Placed::NONE, dreadnought: Placed::NONE, mech: Placed::NONE, pds: Placed::NONE, holder_deepwrought: false, spacedock: Placed::NONE, replenish_events: false, rules_version: u32::MAX, tech_order: |a, b| a.cmp(&b), roster: None, reveal: crate::state::TechSet::default(), traders: [None; 2], fracture_in_play: false, own_breakthrough: [None; 16], unit_order: |a, b| a.cmp(&b), map: false, carried: perform::Carried { plain_draw: false, research: false, payments: false, structures: None, trade_source: crate::state::Code(0) }, courageous_subtype: crate::state::Code(0), courageous_cause: crate::state::Code(0), hits: crate::kernel::children::HitTexts { staging: false, commander: crate::state::Code(0), casualty: crate::state::Code(0), effect_hit: crate::state::Code(0) }, reroll: None }
+        Self { string_order: false, neutral: None, agent_offered: false, destroyer: Placed::NONE, dreadnought: Placed::NONE, mech: Placed::NONE, pds: Placed::NONE, holder_deepwrought: false, spacedock: Placed::NONE, replenish_events: false, rules_version: u32::MAX, tech_order: |a, b| a.cmp(&b), roster: None, reveal: crate::state::TechSet::default(), traders: [None; 2], fracture_in_play: false, own_breakthrough: [None; 16], unit_order: |a, b| a.cmp(&b), map: false, carried: perform::Carried { plain_draw: false, research: false, payments: false, structures: None, trade_source: crate::state::Code(0) }, courageous_subtype: crate::state::Code(0), courageous_cause: crate::state::Code(0), hits: crate::kernel::children::HitTexts { staging: false, commander: crate::state::Code(0), casualty: crate::state::Code(0), effect_hit: crate::state::Code(0) }, reroll: None }
     }
 }
 

@@ -113,7 +113,10 @@ impl GameSpec {
     /// # Errors
     /// A message when the table is not one the host builds.
     pub fn start(&self) -> Result<Option<GameStart>, String> {
-        if self.thunders_edge || self.rules_version.is_some_and(|v| v != ti4_model::state::RULES_VERSION) {
+        // A version the core still plays (rules version 37 keeps 36: `MIN_SUPPORTED_RULES_VERSION`) is set up natively with that version;
+        // an older one is the string's.
+        let native = ti4_model::state::MIN_SUPPORTED_RULES_VERSION..=ti4_model::state::RULES_VERSION;
+        if self.thunders_edge || self.rules_version.is_some_and(|v| !native.contains(&v)) {
             return Ok(None);
         }
         let content = ContentStore::embedded();
@@ -143,7 +146,7 @@ impl GameSpec {
             deck_sources: POK,
             speaker,
             starting_tech: self.starting_tech,
-            rules_version: None,
+            rules_version: self.rules_version,
         };
         GameStart::new(&table, galaxy).map(Some)
     }

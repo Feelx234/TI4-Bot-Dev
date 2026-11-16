@@ -41,8 +41,10 @@ async fn create(base: &str, body: Value) -> (StatusCode, Value) {
 
 #[test]
 fn the_newest_rules_version_is_the_only_one_played() {
-    // The decision of 2026-11-03: a new game is the newest, and nothing older is supported.
-    assert_eq!(MIN_SUPPORTED_RULES_VERSION, RULES_VERSION);
+    // The decision of 2026-11-03: a new game is the newest, and nothing older is supported -- except that rules version 37 (the declarations
+    // before the Sabotage window, docs/MCTS_SABOTAGE.md) keeps 36 playable, so the games saved at 36 and their logs replay.
+    assert_eq!(MIN_SUPPORTED_RULES_VERSION, ti4_model::state::RULES_CRATER_PARLEY);
+    assert_eq!(RULES_VERSION, ti4_model::state::RULES_DECLARE_BEFORE_SABOTAGE);
 }
 
 #[tokio::test(flavor = "multi_thread")]

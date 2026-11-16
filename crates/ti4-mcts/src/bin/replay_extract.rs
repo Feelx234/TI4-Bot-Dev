@@ -10,7 +10,8 @@
 //! `pi`, value targets `z`/`vp`/`zo`, `meta`, the option mask, `tl`) is carried over from the original shard unchanged: the new shard is the
 //! same records with other feature columns.
 //!
-//! * the record's `rules_version` must equal the engine's, else the game is refused;
+//! * the record's `rules_version` must be one the engine plays (`MIN_SUPPORTED_RULES_VERSION..=RULES_VERSION`), else the game is refused; the
+//!   game is replayed at the record's version (a log of 36 replays with the old Sabotage order, docs/MCTS_SABOTAGE.md);
 //! * the whole game is replayed and the digest of its end compared with the logged one (`--no-end-check` skips it);
 //! * `--check`: compare each new shard with the original after writing: a file of the same width must be byte-identical (decompressed), a
 //!   wider block (v3 -> v5) must start with the original columns of every row. Prints the drift per file.
@@ -102,8 +103,11 @@ struct Stats {
 }
 
 fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &str, end_check: bool, st: &mut Stats) -> Result<(), String> {
-    if log.rules_version != ti4_model::state::RULES_VERSION {
-        return Err(format!("rules version {} in the log, {} in this engine: refused (re-generate or use the engine of that version)", log.rules_version, ti4_model::state::RULES_VERSION));
+    // A log of a version the engine still plays (`MIN_SUPPORTED_RULES_VERSION..=RULES_VERSION`; rules version 37 keeps 36, docs/MCTS_SABOTAGE.md)
+    // is replayed AT its own version: the game is set up with it, so every gated rule plays as it did when the log was written.
+    let (min, max) = (ti4_model::state::MIN_SUPPORTED_RULES_VERSION, ti4_model::state::RULES_VERSION);
+    if !(min..=max).contains(&log.rules_version) {
+        return Err(format!("rules version {} in the log, {min} to {max} in this engine: refused (re-generate or use the engine of that version)", log.rules_version));
     }
     let o = load_orig(dir)?;
     let col = |name: &str| META.iter().position(|m| *m == name).expect("meta column");
@@ -116,6 +120,7 @@ fn extract_one(dir: &Path, out: &Path, log: &Logged, version: u32, hgate_mode: &
     }
     let mut spec = mcts_spec(seed);
     spec.card_set.clone_from(&log.card_set);
+    spec.rules_version = Some(log.rules_version);
     let t0 = Instant::now();
     let mut pos = start(&spec)?;
     let mut encs: HashMap<usize, Encoded> = HashMap::new();

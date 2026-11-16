@@ -258,6 +258,7 @@ fn env_of(state: &GameState, player: &PlayerId, sources: &ti4_model::content_typ
         cruiser: rules::Placed::NONE,
         fighter: rules::Placed { unit: Some(ti4_engine_core::generated::Unit::FighterI), on_card: fighter_on_card(state, player, sources) },
         facts: rules::Facts {
+            string_order: true,
             neutral: r.seat(crate::neutral_units::NEUTRAL),
             agent_offered: state.player(player).is_some_and(|p| p.commodities > 0) && crate::factions::keleres::agent_could_grant(state, player),
             destroyer: rules::Placed::NONE,
@@ -626,6 +627,8 @@ pub fn play_window(
             return None;
         }
         let mut env = env;
+        // The string asks the windows of the play first (docs/MCTS_SABOTAGE.md): the core window is compared in that order.
+        env.facts.string_order = true;
         if performs {
             env.facts.carried = carried_of(core, &before, sources, player, seat, &r);
         }
@@ -805,6 +808,8 @@ pub fn announce_window(
             return None;
         }
         let mut env = env;
+        // The string asks the windows of the play first (docs/MCTS_SABOTAGE.md): the core window is compared in that order.
+        env.facts.string_order = true;
         if performs {
             env.facts.carried = carried_of(core, &before, sources, player, seat, &r);
         }
