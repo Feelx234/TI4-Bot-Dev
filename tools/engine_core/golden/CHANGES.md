@@ -37,3 +37,7 @@ Append-only, written by `golden bless` / `golden bless-new`. Every changed subty
 - issue: -
 - bugfix of a frozen set: no
 
+## 2026-11-16 02:25 Berlin  commit 1b3450d4c  NEW set v37-std
+- tier Slim, rules version Some(37), 4 games
+- reason: new set
+

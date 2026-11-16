@@ -6,8 +6,8 @@
     "rules_version": null,
     "frozen": false,
     "source": "golden ladder",
-    "games": 37,
-    "decisions": 19444,
+    "games": 38,
+    "decisions": 19830,
     "pure_share_at_record": 133
   },
   {
@@ -136,10 +136,21 @@
     "dir": "v36-std",
     "tier": "slim",
     "rules_version": 36,
-    "frozen": false,
+    "frozen": true,
     "source": "tools/engine_profile/soak/std-100.json",
     "games": 4,
     "decisions": 6821,
+    "pure_share_at_record": null
+  },
+  {
+    "name": "v37-std",
+    "dir": "v37-std",
+    "tier": "slim",
+    "rules_version": 37,
+    "frozen": false,
+    "source": "tools/engine_profile/soak/std-100.json",
+    "games": 4,
+    "decisions": 8408,
     "pure_share_at_record": null
   }
 ]

@@ -302,12 +302,20 @@
       "decisions_hash": "44dc6e8f89935f9f",
       "bytes": 7003,
       "sha256": "2a75cce52f15c2ce99198f7402aa00e9f36be4ad42c74e061c0f47a0e63d7f5e"
+    },
+    {
+      "file": "g037.tsv.zst",
+      "steps": 400,
+      "decisions": 386,
+      "decisions_hash": "f2979343cee6c303",
+      "bytes": 7099,
+      "sha256": "9c93acdcefdce5a69a974767f91e45752a1be96a2941159d58b8fb55a790a376"
     }
   ],
   "smoke": [
     "g006.tsv.zst",
     "g008.tsv.zst",
-    "g022.tsv.zst",
-    "g036.tsv.zst"
+    "g036.tsv.zst",
+    "g037.tsv.zst"
   ]
 }
