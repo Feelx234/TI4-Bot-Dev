@@ -6,7 +6,7 @@ jolnar_agent stays >= 64/16 and retreat / retreat_announce / diplomacy plain 64/
 import json, os, subprocess, sys
 out, n, first, name, w = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 D = "/root/deploytmp/diversity"; T = "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts/diversity"
-st = json.load(open(f"{D}/loop5k/state.json")); nets = [x for x in st["nets"] if x["name"] != "te"]
+st = json.load(open(f"{D}/loop5/state.json")); nets = [x for x in st["nets"] if x["name"] != "te"]
 tj = f"{D}/v5d/teachers.json"; os.makedirs(f"{D}/v5d", exist_ok=True)
 json.dump([{"name": x["name"], "path": x["path"], "scale": 0.5} for x in nets] + [{"name": name, "path": w, "scale": 1.0}], open(tj, "w"))
 tmp = out + ".plain"
