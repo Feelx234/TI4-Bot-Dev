@@ -1933,6 +1933,14 @@ thread_local! {
     static DOCK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+pub(crate) fn dock_pending() -> bool {
+    DOCK_PENDING.with(std::cell::Cell::get)
+}
+
+pub(crate) fn set_dock_pending(on: bool) {
+    DOCK_PENDING.with(|d| d.set(on));
+}
+
 /// Systems with a space dock of the seat and no command token of it (activatable for production), the most docks first.
 fn free_dock_systems(seen: &dyn View, me: &PlayerId) -> Vec<SystemId> {
     let tokens = seen.systems_with_token(me);

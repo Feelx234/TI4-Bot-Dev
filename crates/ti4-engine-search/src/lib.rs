@@ -41,6 +41,8 @@ mod table;
 #[cfg(test)]
 mod c8_tests;
 #[cfg(test)]
+mod taken_tests;
+#[cfg(test)]
 mod tests;
 
 pub use determinize::{determinize, determinize_report, seen_digest};

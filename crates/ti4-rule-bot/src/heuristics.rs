@@ -364,6 +364,16 @@ thread_local! {
     static TAKEN: std::cell::RefCell<Vec<(String, u64, u32, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The thread's taken-slot memory (see [`crate::backward::Memory`]).
+pub(crate) fn taken_memory() -> Vec<(String, u64, u32, String)> {
+    TAKEN.with(|v| v.borrow().clone())
+}
+
+/// Replace the thread's taken-slot memory.
+pub(crate) fn set_taken_memory(m: Vec<(String, u64, u32, String)>) {
+    TAKEN.with(|v| *v.borrow_mut() = m);
+}
+
 fn slot_taken(me: &PlayerId, t: &DecisionTrigger, round: u32) -> bool {
     TAKEN.with(|v| v.borrow().iter().any(|(m, id, r, e)| m == me.as_str() && *id == t.event_id && *r == round && *e == t.event_type))
 }

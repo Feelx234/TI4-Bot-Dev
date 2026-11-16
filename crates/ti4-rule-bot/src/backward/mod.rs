@@ -733,22 +733,40 @@ thread_local! {
     static PILE: std::cell::RefCell<Vec<SystemId>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// What [`verdict`] leaves for the movement hooks of the following calls: the gather steps and the piles, the only state the bot
-/// carries from one decision to the next (besides the thread's tuning).
-pub type Memory = (Vec<SystemId>, Vec<SystemId>);
+/// What the bot carries from one decision to the next (besides the thread's tuning): the movement memory [`verdict`] leaves (gather steps,
+/// piles) and the reaction-slot and dock memories. Kept per position by the search (`Position::bot_memory`), so a fork never writes into
+/// the real game's memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Memory {
+    /// The gather steps of the chosen plans.
+    pub gather: Vec<SystemId>,
+    /// The piles of the chosen plans.
+    pub pile: Vec<SystemId>,
+    /// `(seat, event id, round, event type)` whose reaction-window card slot was taken (heuristics anti-loop guard).
+    pub taken: Vec<(String, u64, u32, String)>,
+    /// The dock activation knob chose "tactical": the next activation question takes a dock system.
+    pub dock_pending: bool,
+}
 
 /// The memory [`verdict`] left on this thread.
 #[must_use]
 pub fn memory() -> Memory {
-    (GATHER.with(|g| g.borrow().clone()), PILE.with(|g| g.borrow().clone()))
+    Memory {
+        gather: GATHER.with(|g| g.borrow().clone()),
+        pile: PILE.with(|g| g.borrow().clone()),
+        taken: crate::heuristics::taken_memory(),
+        dock_pending: crate::dock_pending(),
+    }
 }
 
 /// Put a memory back. A harness that runs the bot twice on one position (the string view and the typed view) saves the memory
 /// before, runs the first, restores, runs the second and compares what each left, so that the second run starts from the same
 /// state as the first and a difference in one cannot leak into the next call.
 pub fn set_memory(memory: Memory) {
-    GATHER.with(|g| *g.borrow_mut() = memory.0);
-    PILE.with(|g| *g.borrow_mut() = memory.1);
+    GATHER.with(|g| *g.borrow_mut() = memory.gather);
+    PILE.with(|g| *g.borrow_mut() = memory.pile);
+    crate::heuristics::set_taken_memory(memory.taken);
+    crate::set_dock_pending(memory.dock_pending);
 }
 
 /// Whether `system` is a gather step of the plans chosen by the last [`verdict`] (the movement
