@@ -14,7 +14,7 @@ def leaders(p):
     for l in open(p):
         try: r = json.loads(l)
         except Exception: continue
-        flags.add((bool(r.get("leaders", False)), bool(r.get("heuristics", False)))); vers.add(r.get("rule_bot_version"))
+        flags.add((bool(r.get("leaders", False)), bool(r.get("heuristics", False)), bool(r.get("sabotage_targets", False)), r.get("rules_version"))); vers.add(r.get("rule_bot_version"))
     return flags, vers
 la, lb = leaders(sys.argv[1]), leaders(sys.argv[2])
 a, b = load(sys.argv[1]), load(sys.argv[2]); ks = sorted(set(a) & set(b))
@@ -25,6 +25,6 @@ for i, nm in enumerate(("win", "vp")):
 out["a_win"] = round(100 * sum(a[k][0] for k in ks) / len(ks), 1); out["b_win"] = round(100 * sum(b[k][0] for k in ks) / len(ks), 1)
 out["leaders_heuristics"] = [sorted(la[0]), sorted(lb[0])]; out["bot_version"] = [sorted(map(str, la[1])), sorted(map(str, lb[1]))]
 if la[0] != lb[0] or la[1] != lb[1]:
-    out["WARNING"] = "the two files differ in the leaders / heuristics flags or the rule-bot version: the comparison mixes opponents/answers (re-baseline with the same flags)"
+    out["WARNING"] = "the two files differ in the leaders / heuristics / sabotage flags, the rules version or the rule-bot version: the comparison mixes opponents/answers (re-baseline with the same flags)"
     print("WARNING: " + out["WARNING"], file=sys.stderr)
 print(json.dumps(out))

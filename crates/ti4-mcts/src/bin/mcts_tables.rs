@@ -222,6 +222,9 @@ fn main() {
                                 }
                                 // the leader fixes of the rule bot on this thread (docs/MCTS_LEADERFIX.md): bench result files with different flags must not be compared
                                 m.insert("leaders".into(), json!(ti4_rule_bot::tuning::commander_free_infantry() && ti4_rule_bot::tuning::jolnar_commander_reroll()));
+                                // rules version of the table game and the sabotage knob: bench result files with different rules / bot flags must not be compared (paired_diff warns)
+                                m.insert("rules_version".into(), json!(ti4_engine_search::mcts_rules_version().unwrap_or(ti4_model::state::RULES_VERSION)));
+                                m.insert("sabotage_targets".into(), json!(ti4_rule_bot::tuning::sabotage_sees_targets()));
                                 m.insert("heuristics".into(), json!(ti4_rule_bot::tuning::HEURISTIC_KNOBS.iter().all(|k| ti4_rule_bot::tuning::entry(k) == Some("true".to_owned()))));
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));

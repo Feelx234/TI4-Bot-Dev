@@ -46,7 +46,7 @@ def fb_spec(net):
 def net_spec(net, b):
     w = ",waste=both,wpen=0.02,wmove=1" if WASTE["on"] else ""
     w += ",hgate=1" if HG["on"] else ""
-    w += ",reach=1" if ("/reach/nets/" in NET[net] or "-k21" in NET[net]) else ""  # a reach net (v4/v5 header): the seat spec of tools/mcts/reach/bench_net.sh (v5 is the default data and net)
+    w += ",reach=1" if ("/reach/nets/" in NET[net] or "-k2" in NET[net]) else ""  # a reach net (v4/v5 header): the seat spec of tools/mcts/reach/bench_net.sh (v5 is the default data and net)
     return f"mcts:net={NET[net]},{BUD[b]},m=8,gumbel=1,full=0.25,lead=product{w}"
 
 GREEDY = {
@@ -93,7 +93,7 @@ for _b, _w in (("16/4", 3), ("64/16", 12), ("256/64", 8)):
 if ("te", "r256/64") in W_SOLO:
     W_SOLO[(LATEST, "r256/64")] = W_SOLO.pop(("te", "r256/64"))
 # a greedy hybrid seat keeps a 13-kind net: with a 21-kind (k21) net it hung inside a decision (v5c, 2026-11-15); k21 latest -> the v5 reach net W5f
-GREEDY["hyb"] = GREEDY["hyb"].replace(NET["te"], "/root/deploytmp/reach/nets/reach-w5f/weights.t4w" if "-k21" in LATEST_PATH else LATEST_PATH)
+GREEDY["hyb"] = GREEDY["hyb"].replace(NET["te"], "/root/deploytmp/reach/nets/reach-w5f/weights.t4w" if "-k2" in LATEST_PATH else LATEST_PATH)
 W_GREEDY = {"g1ply": 4, "hyb": 4, "s2": 3}
 LM = "leadership_multi=true"
 VARIANTS = {  # rule-bot variants (v7 + no_support_trade is the base; user 2026-11-12: leadership_multi is the DEFAULT, off in about 22 % of the rule seats)
