@@ -351,9 +351,10 @@ impl NativeGame {
     /// # Errors
     /// A position the codecs cannot carry (a dropped feature, more than 16 owners), or a rules version below the latest.
     pub fn from_parts(state: &ti4_model::state::GameState, galaxy: &ti4_content::galaxy::Galaxy, positions: &ti4_engine::rng::RngPositions, sources: SourceSet, seed: u64) -> Result<Self, String> {
-        // Only the latest rules version is supported by the core (user decision): an older game is refused, never played and never counted as a gap.
-        if state.rules_version != ti4_model::state::RULES_VERSION {
-            return Err(format!("rules version {} is not the latest ({}): the core supports the latest only", state.rules_version, ti4_model::state::RULES_VERSION));
+        // Only the versions the core plays (`MIN_SUPPORTED_RULES_VERSION..=RULES_VERSION`; user decision, 37 keeps 36): an older game is refused, never played and
+        // never counted as a gap.
+        if !(ti4_model::state::MIN_SUPPORTED_RULES_VERSION..=ti4_model::state::RULES_VERSION).contains(&state.rules_version) {
+            return Err(format!("rules version {} is not the latest ({}): the core supports {} to {} only", state.rules_version, ti4_model::state::RULES_VERSION, ti4_model::state::MIN_SUPPORTED_RULES_VERSION, ti4_model::state::RULES_VERSION));
         }
         let mut cx = Ctx::of(state).map_err(|e| format!("no owners table: {e}"))?;
         // The string applies the laws and the printed lanes (rules version 22) to its galaxy at every step's reconcile (`laws::apply_to_galaxy`), which a
@@ -1084,6 +1085,18 @@ pub struct Shadowed {
 /// # Errors
 /// A spec that does not build.
 pub fn shadow_play(spec: &GameSpec, max_steps: usize, max_rounds: u32) -> Result<Shadowed, String> {
+    // The string plays the action-card windows before the card's targets (rules version 36 and below); from 37 the core asks the targets
+    // first (`RULES_DECLARE_BEFORE_SABOTAGE`, docs/MCTS_SABOTAGE.md), which the frozen string cannot follow. A spec that pins no version is
+    // shadowed at 36, the newest the string plays; 37's order is covered by the core's own tests.
+    let pinned;
+    let spec = if spec.rules_version.is_none() {
+        let mut s = spec.clone();
+        s.rules_version = Some(ti4_model::state::RULES_DECLARE_BEFORE_SABOTAGE - 1);
+        pinned = s;
+        &pinned
+    } else {
+        spec
+    };
     let mut legacy = MaskSubject::<LegacyMask>::new(spec, Pilot::Script)?;
     let mut native = NativeGame::from_legacy(legacy.game(), spec.seed)?;
     native.shadowing = true;
@@ -1871,7 +1884,7 @@ mod tests {
         assert!(native.get("tokens").copied().unwrap_or(0) >= 8 && native.get("status").copied().unwrap_or(0) >= 8, "the status phases ran natively, their close included: {native:?}");
         // (Rules version 36 moved the pin from `74d5675ac754ac81`: the hashed position carries `rules_version` 36; the game is the same, see `tests/wrapper_native.rs`.)
         // (int-29: chance-2's unbiased Spy / Executive Sanctions pick plus the multi-ask conversion: `fd54dc6c956758bc`, 1,110 steps; chance-2 alone `43c985a35397f2c9`, multi-ask alone `4f79d5630eaf630d`. int-30, + multi-ask-fix and the C6 hit threshold on the chance requests: unchanged, the threshold is draw-neutral and the fixes touch no position of this game.)
-        assert_eq!(played.fingerprint, "fd54dc6c956758bc");
+        assert_eq!(played.fingerprint, "b24497b0e7e3caf8", "rules 37: only the version field moved, docs/MCTS_SABOTAGE.md");
         assert_eq!(g.step(), Step::Finished, "a finished game stops the loop");
     }
 
@@ -1880,7 +1893,7 @@ mod tests {
         let mut spec = lobby_spec("sol", 4, 1);
         assert_eq!(spec.rules_version, None, "a lobby game is made at the newest version the build knows");
         assert_eq!(NativeGame::from_spec(&spec).map(|g| g.core.meta().rules_version), Ok(ti4_model::state::RULES_VERSION));
-        spec.rules_version = Some(ti4_model::state::RULES_VERSION - 1);
+        spec.rules_version = Some(ti4_model::state::MIN_SUPPORTED_RULES_VERSION - 1);
         let refused = NativeGame::from_spec(&spec).err().expect("an old game is refused");
         assert!(refused.contains("not the latest"), "{refused}");
     }

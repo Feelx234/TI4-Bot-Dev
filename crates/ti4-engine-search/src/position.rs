@@ -250,7 +250,8 @@ impl Position {
     #[must_use]
     pub fn seen(&self) -> Option<Seen<'_>> {
         let Stop::Decide(asking) = &self.stop else { return None };
-        Some(Seen::new(asked_in(asking, &self.core), self.table.kernel, asking.choice.actor))
+        // A nested question sees the event of its window (public: announced), e.g. a played card's declarations at rules 37.
+        Some(Seen::new(asked_in(asking, &self.core), self.table.kernel, asking.choice.actor).with_window(asking.nested.as_ref().map(|(f, _)| &f.event)))
     }
 
     /// What `seat` may see in the live position.

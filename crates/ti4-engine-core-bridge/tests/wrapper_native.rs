@@ -32,6 +32,11 @@ fn hex(bytes: &[u8]) -> String {
 
 /// `NativeGame::fingerprint` of a wrapper game: the position (JSON, sorted keys) and the chain of the answers.
 fn fingerprint(game: &Game<'_>) -> String {
+    fingerprint_of(game, &game.state)
+}
+
+/// [`fingerprint`] over another state (the game's with its `rules_version` put back, to show what else a bump moved).
+fn fingerprint_of(game: &Game<'_>, state: &ti4_model::state::GameState) -> String {
     let mut chain = String::new();
     for r in &game.table.log.records {
         let mut h = Sha256::new();
@@ -40,7 +45,7 @@ fn fingerprint(game: &Game<'_>) -> String {
         chain = hex(&h.finalize());
     }
     let mut h = Sha256::new();
-    h.update(serde_json::to_value(&game.state).unwrap().to_string().as_bytes());
+    h.update(serde_json::to_value(state).unwrap().to_string().as_bytes());
     h.update(chain.as_bytes());
     hex(&h.finalize())[..16].to_owned()
 }
@@ -74,7 +79,12 @@ fn the_wrapper_plays_the_quick_game_of_the_native_playthrough_to_the_same_finger
     // (Rules version 36: the fingerprint hashes the position, whose `rules_version` is 36 now; with the version put back to 35 the hash is the old pin
     // `74d5675ac754ac81` -- same 1,165 steps, same answers, same position otherwise. Ixthian Artifact and Parley do not occur in this game.)
     // (int-29: chance-2's unbiased Spy / Executive Sanctions pick plus the multi-ask conversion: `fd54dc6c956758bc`, 1,110 steps; chance-2 alone `43c985a35397f2c9`, multi-ask alone `4f79d5630eaf630d`. int-30, + multi-ask-fix and the C6 hit threshold on the chance requests: unchanged, the threshold is draw-neutral and the fixes touch no position of this game.)
-    assert_eq!(fingerprint(&game), "fd54dc6c956758bc");
+    // (Rules version 37: the position's `rules_version` is 37; with it put back to 36 the hash is the old pin `fd54dc6c956758bc` -- same 1,110 steps
+    // and answers: no target card met a Sabotage holder in this game, docs/MCTS_SABOTAGE.md.)
+    let mut at36 = game.state.clone();
+    at36.rules_version = ti4_model::state::RULES_CRATER_PARLEY;
+    assert_eq!(fingerprint_of(&game, &at36), "fd54dc6c956758bc");
+    assert_eq!(fingerprint(&game), "b24497b0e7e3caf8");
     // And the NativeGame of the bridge gives the same (the pin of its own test).
     let mut native = NativeGame::from_spec(&lobby_spec("sol", 4, 1)).unwrap();
     let played = play_game(&mut native, 2_000, 50);
@@ -88,7 +98,7 @@ fn a_game_below_the_latest_rules_version_is_refused_at_creation() {
     let spec = lobby_spec("sol", 4, 1);
     let legacy = spec.build().unwrap();
     let mut state = legacy.state.clone();
-    state.rules_version = ti4_model::state::RULES_VERSION - 1;
+    state.rules_version = ti4_model::state::MIN_SUPPORTED_RULES_VERSION - 1;
     let refused = Game::try_new(state, ContentStore::embedded());
     assert!(matches!(refused, Err(GameError::Unmapped(_))), "{:?}", refused.err());
 }

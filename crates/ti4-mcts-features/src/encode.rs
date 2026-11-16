@@ -11,12 +11,12 @@
 use ti4_engine_core::choice::{cards, combat, leaders, legendary, objectives, relic, strategy, tactical, turn, Ask, Choice, Opt};
 use ti4_engine_core::generated::{Faction, Leader, Planet, PlanetTrait, System, Technology, TechType, UnitBaseType};
 use ti4_engine_core::query::objectives::Imagined;
-use ti4_engine_core::seen::{ProgressRow, RowFamily, Seen};
+use ti4_engine_core::seen::{Announced, ProgressRow, RowFamily, Seen};
 use ti4_engine_core::state::{ObjectiveRef, Phase, Piece};
 use ti4_engine_core::Seat;
 
 use crate::filter;
-use crate::kind::{self, TreeKind, BASE_KINDS, KINDS_18};
+use crate::kind::{self, TreeKind, BASE_KINDS, KINDS_18, KINDS_21};
 use crate::v3::{self, Acc, V3Frame};
 use crate::v4::{self, V4Frame};
 
@@ -112,8 +112,9 @@ impl Layout {
     /// [`Self::of`] with `kinds` tree kinds (`BASE_KINDS..=TreeKind::ALL.len()`; `None` outside).
     #[must_use]
     pub const fn with_kinds(version: u32, kinds: usize) -> Option<Self> {
-        // The layouts that exist: the old one, the first new kinds (18), the fused kinds (21).
-        if kinds != BASE_KINDS && kinds != KINDS_18 && kinds != TreeKind::ALL.len() {
+        // The layouts that exist: the old one, the first new kinds (18), the fused kinds (21), the token split (22,
+        // docs/MCTS_TOKENSPLIT.md).
+        if kinds != BASE_KINDS && kinds != KINDS_18 && kinds != KINDS_21 && kinds != TreeKind::ALL.len() {
             return None;
         }
         match Self::of(version) {
@@ -125,6 +126,9 @@ impl Layout {
                 }
                 if kinds > KINDS_18 {
                     l.fa += LOOK_COLS + PAIR_COLS;
+                }
+                if kinds > KINDS_21 {
+                    l.fa += TS_COLS;
                 }
                 Some(l)
             }
@@ -147,6 +151,11 @@ pub const LOOK_COLS: usize = 3;
 pub const PAIR_COLS: usize = FA + NK_COLS + 1;
 /// The columns of one option row before the pair columns (fused layout).
 pub const BASE_ROW: usize = FA + NK_COLS + LOOK_COLS;
+/// The token-split columns (docs/MCTS_TOKENSPLIT.md, layout 22), after the pair columns; zero on every option of another kind: the pools
+/// after the option (tactic, fleet, strategy, `/8`), the change against the pools now (`/4`), the fleet pool after it minus the most
+/// supply-counting ships in one system (`/4`, the supply headroom), the tokens on the sheet after it (`/16`), the seat's command tokens on
+/// the board (`/8`, the tokens already spent), and whether the option is a gain (a `GainPool` split) rather than a redistribution.
+pub const TS_COLS: usize = 3 + 3 + 1 + 1 + 1 + 1;
 
 /// The option columns of the new kinds (docs/MCTS_NEWKINDS.md), present when a layout has more than [`BASE_KINDS`] kinds; zero on the
 /// options of the old kinds.
@@ -252,6 +261,8 @@ pub fn fuse_rows(base: &Encoded, pairs: &[(usize, Option<(usize, usize)>)], foll
                 e.opt_pair.extend_from_slice(&[i16::try_from(first).unwrap_or(-1), -1]);
             }
         }
+        // The columns after the pair part (the token split's, layout 22; zero on a fused kind's rows).
+        e.opt.extend_from_slice(&row[(BASE_ROW + PAIR_COLS).min(fa)..]);
         e.opt_kind.push(base.opt_kind[first]);
         e.opt_ptr.extend_from_slice(&ptr);
         e.mask.push(base.mask[first]);
@@ -783,8 +794,15 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: 
     s.put(b(why & filter::SHOOT != 0), &|| "why_shoot".into());
     // A question of a new kind under a layout that knows it (docs/MCTS_NEWKINDS.md): its options also name their systems and planets.
     let nk = f.kinds > BASE_KINDS && full.is_some_and(|k| k.is_new() && k.index() < f.kinds);
+    // Rules version 37 (docs/MCTS_SABOTAGE2.md): a cancel of the window of a played card's announcement (the Sabotage slot, Instinct
+    // Training, the Watcher) describes the card's declarations in the generic columns: the system pointer, the planet columns, the seat,
+    // unit and count of the new-kind columns, `nk_action_card`, the card in the entity pointer. Nothing below 37 (nothing declared).
+    let decl = if nk && full == Some(TreeKind::Window) { declared_of(seen, ask, o) } else { None };
     // The system the option is about.
     let system = match o {
+        _ if decl.as_ref().is_some_and(|a| a.declared.system.or_else(|| a.declared.planet.and_then(|p| p.data().system)).is_some()) => {
+            decl.as_ref().and_then(|a| a.declared.system.or_else(|| a.declared.planet.and_then(|p| p.data().system)))
+        }
         Opt::Tactical(tactical::Opt::Move { origin, .. }) => Some(*origin),
         _ if nk => filter::system_of(o).or_else(|| nk_system(o)),
         _ => filter::system_of(o),
@@ -852,12 +870,19 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: 
         ObjectiveRef::Public(p) => f32::from(p.data().points) / 3.0,
         ObjectiveRef::Secret(_) => 1.0 / 3.0,
     }), &|| "score_vp".into());
-    planet_cols(s, seen, f, o, ptr, nk);
+    let declared_planet = decl.as_ref().and_then(|a| {
+        let planet = a.declared.planet?;
+        Some(Opt::Cards(cards::Opt::Spot(a.declared.system.or(planet.data().system)?, planet)))
+    });
+    planet_cols(s, seen, f, declared_planet.as_ref().unwrap_or(o), ptr, nk);
     agent_cols(s, seen, f, o);
     secondary_cols(s, seen, f, ask, o);
     research_cols(s, o);
     if f.kinds > BASE_KINDS {
-        nk_cols(s, f, ask, o, nk);
+        nk_cols(s, f, ask, o, nk, decl.as_ref());
+    }
+    if let Some(a) = &decl {
+        ptr[2] = a.card.index() as i16;
     }
     if f.kinds > KINDS_18 {
         s.put(look[0], &|| "look_follow".into());
@@ -868,6 +893,70 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: 
             s.put(0.0, &|| format!("pair_{i}"));
         }
     }
+    if f.kinds > KINDS_21 {
+        ts_cols(s, seen, f, o, full == Some(TreeKind::TokenSplit));
+    }
+}
+
+/// The pools a token-split option leaves (`None`: not a token allocation): a redistribution's final split, or the pools now plus a gain
+/// split (the second value: a gain).
+#[must_use]
+pub fn token_split_after(seen: &Seen<'_>, actor: Seat, o: &Opt) -> Option<([i32; 3], bool)> {
+    let now = token_pools(seen, actor);
+    match o {
+        Opt::Strategy(strategy::Opt::Split { tactic, fleet, strategic }) => Some(([i32::from(*tactic), i32::from(*fleet), i32::from(*strategic)], false)),
+        Opt::Strategy(strategy::Opt::Gain { tactic, fleet, strategic }) => Some(([now[0] + i32::from(*tactic), now[1] + i32::from(*fleet), now[2] + i32::from(*strategic)], true)),
+        _ => None,
+    }
+}
+
+/// The seat's pools now: tactic, fleet, strategy.
+#[must_use]
+pub fn token_pools(seen: &Seen<'_>, seat: Seat) -> [i32; 3] {
+    seen.seat(seat).map_or([0; 3], |v| [v.tactic_tokens, v.fleet_tokens, v.strategic_tokens])
+}
+
+/// The most supply-counting ships of the seat in one system (what the fleet pool must cover).
+#[must_use]
+pub fn max_supply(seen: &Seen<'_>, f: &Frame, seat: Seat) -> i32 {
+    f.systems.iter().map(|x| seen.system(*x).units().iter().filter(|p| p.owner() == seat && ti4_engine_core::query::fleet::counts_against_supply(p.kind())).count()).max().unwrap_or(0) as i32
+}
+
+/// [`max_supply`] over every system of the map (no frame).
+#[must_use]
+pub fn max_supply_seen(seen: &Seen<'_>, seat: Seat) -> i32 {
+    ti4_engine_core::generated::System::ALL
+        .iter()
+        .map(|x| seen.system(*x).units().iter().filter(|p| p.owner() == seat && ti4_engine_core::query::fleet::counts_against_supply(p.kind())).count())
+        .max()
+        .unwrap_or(0) as i32
+}
+
+/// [`TS_COLS`] columns, zero unless `ts` (an option of a token-split question).
+fn ts_cols(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt, ts: bool) {
+    let after = if ts { token_split_after(seen, f.actor, o) } else { None };
+    let now = token_pools(seen, f.actor);
+    let pools = after.map_or([0; 3], |a| a.0);
+    for (i, name) in ["tactic", "fleet", "strategy"].into_iter().enumerate() {
+        s.put(if after.is_some() { pools[i] as f32 / 8.0 } else { 0.0 }, &|| format!("ts_{name}"));
+    }
+    for (i, name) in ["tactic", "fleet", "strategy"].into_iter().enumerate() {
+        s.put(if after.is_some() { (pools[i] - now[i]) as f32 / 4.0 } else { 0.0 }, &|| format!("ts_delta_{name}"));
+    }
+    s.put(if after.is_some() { (pools[1] - max_supply(seen, f, f.actor)) as f32 / 4.0 } else { 0.0 }, &|| "ts_supply_headroom".into());
+    s.put(if after.is_some() { pools.iter().sum::<i32>() as f32 / 16.0 } else { 0.0 }, &|| "ts_sheet".into());
+    let spent = if after.is_some() { f.systems.iter().filter(|x| seen.system(**x).tokens().contains(f.actor)).count() } else { 0 };
+    s.put(spent as f32 / 8.0, &|| "ts_spent".into());
+    s.put(b(after.is_some_and(|a| a.1)), &|| "ts_gain".into());
+}
+
+/// The played card and its declarations a cancel option of its announcement's window describes (`ask` the window of `ACTION_CARD_PLAYED`,
+/// `o` one of its abilities: the Sabotage slot, Instinct Training, the Watcher); `None` below rules 37 or when nothing was declared.
+#[must_use]
+pub fn declared_of(seen: &Seen<'_>, ask: &Ask, o: &Opt) -> Option<Announced> {
+    use ti4_engine_core::choice::reaction;
+    let window = matches!(ask, Ask::Reaction(reaction::Ask::Window { event: ti4_engine_core::state::EventKind::ActionCardPlayed, .. }));
+    (window && matches!(o, Opt::Reaction(reaction::Opt::Ability(_)))).then(|| seen.announced()).flatten()
 }
 
 /// The planet an option names, of any question (the look-ahead's best-target score, `ti4_mcts::fuse::lookahead`).
@@ -898,8 +987,10 @@ fn nk_system(o: &Opt) -> Option<System> {
 /// prerequisites; for Rin's swap also the held technology's prerequisites), its unit (base type one-hot, whether the actor's), a count
 /// (ships already in a retreat's system, a number), an action card, a yes answer, Doctor Sucaban's exhaust and whether the actor is the
 /// researcher.
-fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
-    let seat = if nk {
+fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool, decl: Option<&Announced>) {
+    let seat = if let Some(a) = decl {
+        a.declared.target
+    } else if nk {
         match o {
             Opt::Cards(cards::Opt::Seat(x) | cards::Opt::Steal { from: x, .. } | cards::Opt::Perform { holder: Some(x), .. })
             | Opt::Relic(relic::Opt::Builder(x)) => Some(*x),
@@ -934,7 +1025,9 @@ fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
         _ => None,
     };
     s.put(held.map_or(0.0, pre), &|| "nk_held_prerequisites".into());
-    let (unit, mine) = if nk {
+    let (unit, mine) = if let Some(a) = decl {
+        a.declared.units.as_slice().first().map_or((None, None), |t| (Some(t.unit), Some(t.owner == f.actor)))
+    } else if nk {
         match o {
             Opt::Cards(cards::Opt::Ship { kind, owner, .. }) => (Some(*kind), Some(*owner == f.actor)),
             Opt::Cards(cards::Opt::Troop { kind, .. } | cards::Opt::Kind(kind)) | Opt::Legendary(legendary::Opt::Ship(kind, _)) => (Some(*kind), None),
@@ -947,7 +1040,9 @@ fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
         s.put(b(unit.is_some_and(|u| u.data().base_type == base)), &|| format!("nk_unit_{base:?}"));
     }
     s.put(b(mine == Some(true)), &|| "nk_unit_mine".into());
-    let count = if nk {
+    let count = if let Some(a) = decl {
+        a.declared.units.as_slice().iter().map(|t| t.count).sum::<u32>() as f32 / 4.0
+    } else if nk {
         match o {
             Opt::Combat(combat::Opt::RetreatTo { there, .. } | combat::Opt::Withdraw { there, .. }) => f32::from(*there) / 4.0,
             Opt::Cards(cards::Opt::Count(n)) => f32::from(*n) / 4.0,
@@ -957,7 +1052,7 @@ fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
         0.0
     };
     s.put(count, &|| "nk_count".into());
-    let card = nk && matches!(o, Opt::Cards(cards::Opt::Card(_)) | Opt::Relic(relic::Opt::Take(..)) | Opt::Legendary(legendary::Opt::Salvage(_)));
+    let card = decl.is_some() || nk && matches!(o, Opt::Cards(cards::Opt::Card(_)) | Opt::Relic(relic::Opt::Take(..)) | Opt::Legendary(legendary::Opt::Salvage(_)));
     s.put(b(card), &|| "nk_action_card".into());
     let yes = nk && matches!(o, Opt::Cards(cards::Opt::Answer(true)) | Opt::Relic(relic::Opt::Purge) | Opt::Strategy(strategy::Opt::Exhaust));
     s.put(b(yes), &|| "nk_yes".into());
@@ -1383,9 +1478,11 @@ pub fn column_names_vk(seen: &Seen<'_>, choice: &Choice, version: u32, kinds: us
     if f.kinds > KINDS_18 {
         // The pair part names the follow-up option's columns.
         let base: Vec<String> = opt[..FA + NK_COLS].iter().map(|n| format!("pair_{n}")).collect();
+        let tail: Vec<String> = opt[(BASE_ROW + PAIR_COLS).min(opt.len())..].to_vec();
         opt.truncate(BASE_ROW);
         opt.extend(base);
         opt.push("pair_has_second".into());
+        opt.extend(tail);
     }
     [sys.0, seat.0, obj.0, glob.0, opt]
 }

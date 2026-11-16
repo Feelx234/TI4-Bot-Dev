@@ -1235,13 +1235,24 @@ pub const RULES_BASE_DIPLOMACY: u32 = 35;
 /// the whole landing; below, only the last unit returned and the invader could land again. Version 36.
 pub const RULES_CRATER_PARLEY: u32 = 36;
 
-pub const RULES_VERSION: u32 = 36;
+/// The first rules version in which a played action card's player makes every declaration the card requires (its targets: players,
+/// systems, planets, units; modes, amounts) BEFORE the other players' `ACTION_CARD_PLAYED` windows (Sabotage, Instinct Training, the
+/// Watcher) open; the effect then resolves with those declarations. A cancelled card has revealed its targets and applied nothing. Below,
+/// the windows came first and the targets were asked while the effect resolved. User decision 2026-11-15, docs/MCTS_SABOTAGE.md. Version 37.
+pub const RULES_DECLARE_BEFORE_SABOTAGE: u32 = 37;
+
+pub const RULES_VERSION: u32 = 37;
 
 /// The oldest rules version the product plays (owner decision 2026-11-03: only the newest). A game
 /// of an older version is refused at creation, load, recovery, replay and resume, with its files
 /// left alone; nothing converts or opens it. Raise it together with [`RULES_VERSION`] only when
 /// the engine drops the code of the versions below.
-pub const MIN_SUPPORTED_RULES_VERSION: u32 = RULES_VERSION;
+///
+/// Version 37 (2026-11-15, `RULES_DECLARE_BEFORE_SABOTAGE`) keeps 36 playable: the core carries the
+/// old order behind its switch, so the games and answer logs of version 36 (the alpha's saves, the
+/// training data) replay unchanged. Whether to refuse 36 once 37 is deployed is the owner's call
+/// (docs/MCTS_SABOTAGE.md); setting this back to `RULES_VERSION` refuses them.
+pub const MIN_SUPPORTED_RULES_VERSION: u32 = RULES_CRATER_PARLEY;
 
 /// The first rules version with the Infiltrate fix: offered only to the gaining player and only
 /// when a rival PDS or space dock can be replaced; the previous holder's structures are

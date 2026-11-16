@@ -72,7 +72,12 @@ fn a_simple_card_is_announced_resolved_and_then_discarded_and_remembered_as_the_
 fn a_card_with_a_question_is_resolved_while_the_window_waits_and_discarded_when_the_answer_is_in() {
     covers!("rules::action_cards::announce::Announce");
     let hand = [ActionCard::ALL[3], ActionCard::ALL[4]];
-    let st = || four().hand(1, &hand).hand(2, &[ActionCard::ALL[9]]).state();
+    // Rules version 36: the old order (the card announced, then its target asked as a stage of the window). Version 37 below.
+    let st = || {
+        let mut s = four().hand(1, &hand).hand(2, &[ActionCard::ALL[9]]).state();
+        s.meta_mut().rules_version = 36;
+        s
+    };
     let mut rig = announce(ActionCard::Spy, st(), true);
     rig.run();
     assert!(matches!(rig.asked().ask, Ask::Cards(CAsk::Pick { .. })), "Spy asks whose hand");
@@ -86,6 +91,25 @@ fn a_card_with_a_question_is_resolved_while_the_window_waits_and_discarded_when_
     assert_eq!(rig.driver.window.faces().len(), 1, "the die that picked the card");
     assert!(rig.stages.iter().any(|s| s == "Resolving"));
     smoke("action_cards_announce/spy", || announce(ActionCard::Spy, st(), true));
+}
+
+/// Rules version 37 (docs/MCTS_SABOTAGE.md): the target is declared before the card is announced (a nested question of the play, put while
+/// nothing is announced yet), and the effect takes the declared answer without asking again.
+#[test]
+fn from_version_37_the_target_is_declared_before_the_card_is_announced() {
+    covers!("rules::action_cards::announce::Announce");
+    let hand = [ActionCard::ALL[3], ActionCard::ALL[4]];
+    let st = four().hand(1, &hand).hand(2, &[ActionCard::ALL[9]]).state();
+    assert_eq!(st.meta().rules_version, 37);
+    let mut rig = announce(ActionCard::Spy, st, true);
+    rig.run();
+    assert!(matches!(rig.asked().ask, Ask::Cards(CAsk::Pick { .. })), "Spy asks whose hand");
+    assert!(rig.state.transient().misc.action_card_plays.is_empty(), "declared before the announcement");
+    rig.pick_opt(Opt::Cards(CO::Seat(Seat(1))));
+    assert!(rig.is_done(), "the declared target is not asked again");
+    assert_eq!(rig.state.players().by_seat(Seat(0)).unwrap().cards.hand.len(), 1, "Spy took one card");
+    assert_eq!(rig.state.players().by_seat(Seat(1)).unwrap().cards.hand.len(), 1, "from the declared seat");
+    assert_eq!(discard_top(&rig.state), Some(ActionCard::Spy));
 }
 
 #[test]

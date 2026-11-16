@@ -70,7 +70,7 @@ fn main() {
                         return;
                     }
                     let v: Value = serde_json::from_str(l).expect("json");
-                    if v["rules_version"].as_u64() != Some(u64::from(ti4_model::state::RULES_VERSION)) {
+                    if !v["rules_version"].as_u64().is_some_and(|r| (u64::from(ti4_model::state::MIN_SUPPORTED_RULES_VERSION)..=u64::from(ti4_model::state::RULES_VERSION)).contains(&r)) {
                         eprintln!("rules version mismatch, game skipped");
                         continue;
                     }
@@ -84,6 +84,8 @@ fn main() {
                     };
                     let mut spec = mcts_spec(seed);
                     spec.card_set = v["card_set"].as_str().map(str::to_owned);
+                    // Replayed at the log's own rules version (docs/MCTS_SABOTAGE.md).
+                    spec.rules_version = v["rules_version"].as_u64().and_then(|r| u32::try_from(r).ok());
                     let mut pos = start(&spec).expect("start");
                     let mut last: HashMap<(u8, String), String> = HashMap::new();
                     let mut changes: Vec<Value> = Vec::new();

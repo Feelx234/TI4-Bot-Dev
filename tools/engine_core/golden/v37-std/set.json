@@ -1,0 +1,48 @@
+{
+  "name": "v37-std",
+  "tier": "slim",
+  "rules_version": 37,
+  "frozen": false,
+  "source": "tools/engine_profile/soak/std-100.json",
+  "note": "seed set: 4 games of the soak std lane (the v36-std picks), rules version 37 (declarations before the Sabotage windows); not dual-checked: the string engine plays 36 at most",
+  "games": [
+    {
+      "file": "g000.tsv.zst",
+      "steps": 871,
+      "decisions": 930,
+      "decisions_hash": "3f1adeea29903f95",
+      "bytes": 15395,
+      "sha256": "f4255f7bd55038bd07684ae231f9dd7fa896171d3462e5671d8c2d31ba7343c3"
+    },
+    {
+      "file": "g012.tsv.zst",
+      "steps": 1902,
+      "decisions": 2042,
+      "decisions_hash": "978a384cf7969796",
+      "bytes": 31162,
+      "sha256": "eb366841fc19e4736fb2cfb4a0c74ed60a4a84c4be11b4e38098abcdb5070035"
+    },
+    {
+      "file": "g040.tsv.zst",
+      "steps": 2232,
+      "decisions": 2363,
+      "decisions_hash": "c91315901fd7385f",
+      "bytes": 36668,
+      "sha256": "952525eb38889888377cdab84767b332bd4e10aad173ba6e11a9fd1c35a1d3ce"
+    },
+    {
+      "file": "g055.tsv.zst",
+      "steps": 2788,
+      "decisions": 3073,
+      "decisions_hash": "aca46ccba5dfc02f",
+      "bytes": 46189,
+      "sha256": "e310e31b554ff13c120de242a8292ec20494ab0ce98424c27cb144bac0ae546d"
+    }
+  ],
+  "smoke": [
+    "g000.tsv.zst",
+    "g012.tsv.zst",
+    "g040.tsv.zst",
+    "g055.tsv.zst"
+  ]
+}

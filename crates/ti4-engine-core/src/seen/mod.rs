@@ -80,7 +80,19 @@ pub struct Seen<'a> {
     kernel: &'a Kernel,
     me: Seat,
     blanked: bool,
+    /// The event whose window asks the question (a nested question's `NestedFacts::event`): public by definition (it was announced).
+    window: Option<&'a crate::state::EventRec>,
     memo: RefCell<Memo>,
+}
+
+/// A played action card in the window of its announcement, with its declarations (rules version 37, docs/MCTS_SABOTAGE2.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announced {
+    /// Who played it.
+    pub player: Seat,
+    pub card: crate::generated::ActionCard,
+    /// What its declarations name (the payload's summary).
+    pub declared: crate::rules::action_cards::announce::Declared,
 }
 
 /// What a position computes once: the objectives scan per seat (and, with the movement accessors, the reach).
@@ -95,7 +107,24 @@ impl<'a> Seen<'a> {
     /// source scope.
     #[must_use]
     pub fn new(state: &'a CoreState, kernel: &'a Kernel, me: Seat) -> Self {
-        Self { state, kernel, me, blanked: false, memo: RefCell::new(Memo::default()) }
+        Self { state, kernel, me, blanked: false, window: None, memo: RefCell::new(Memo::default()) }
+    }
+
+    /// The same view of a question asked in the window of `event` (a nested question; `None`: a question of no window).
+    #[must_use]
+    pub const fn with_window(mut self, event: Option<&'a crate::state::EventRec>) -> Self {
+        self.window = event;
+        self
+    }
+
+    /// The action card being announced, when the question is asked in a window of its `ACTION_CARD_PLAYED` (Sabotage, Instinct Training,
+    /// the Watcher) and the card declared something (rules version 37; `None` below it, for a card that declares nothing and outside
+    /// such a window). Public: the player declared it aloud before the windows.
+    #[must_use]
+    pub fn announced(&self) -> Option<Announced> {
+        let e = self.window.filter(|e| e.kind == crate::state::EventKind::ActionCardPlayed)?;
+        let declared = crate::rules::action_cards::announce::Declared::from_payload(&e.payload)?;
+        Some(Announced { player: e.payload.seat(crate::state::Key::Player)?, card: e.payload.action(crate::state::Key::Card)?, declared })
     }
 
     /// The same view with "all laws are blank this turn" (Law's Order) as the caller computes it.

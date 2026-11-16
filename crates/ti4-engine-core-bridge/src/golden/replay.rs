@@ -266,14 +266,19 @@ impl Replay for ti4_engine::game::Game<'static> {
 
 /// Replay one recorded game by its answers on the current thread's mask. `Ok(None)`: it reproduced.
 ///
-/// The sets of an older rules version replay on the STRING engine (frozen: the wrapper plays the latest version only); a game recorded
-/// at the newest version replays on the wrapper it was recorded on (the core splits steps the string glues, so the step numbers differ).
+/// The sets of an older rules version replay on the STRING engine (frozen); a game recorded at a version the wrapper still plays
+/// (`MIN_SUPPORTED_RULES_VERSION..=RULES_VERSION`) replays on the wrapper it was recorded on, at that version (the core splits steps the
+/// string glues, so the step numbers differ).
 ///
 /// # Errors
 /// A game that cannot be built.
 pub fn replay_game(g: &GameFile) -> Result<Option<Divergence>, String> {
     let Some(spec) = &g.header.spec else { return Ok(static_lines(g)) };
-    if g.header.rules_version == Some(ti4_model::state::RULES_VERSION) {
+    // The wrapper plays every supported version (`MIN_SUPPORTED_RULES_VERSION..=RULES_VERSION`; 36 since rules 37 kept the old order,
+    // docs/MCTS_SABOTAGE.md): a set recorded on it replays on it at its own version.
+    if let Some(v) = g.header.rules_version.filter(|v| (ti4_model::state::MIN_SUPPORTED_RULES_VERSION..=ti4_model::state::RULES_VERSION).contains(v)) {
+        let mut spec = spec.clone();
+        spec.rules_version = Some(v);
         let mut game = spec.build()?;
         replay_on(g, &mut game)
     } else {

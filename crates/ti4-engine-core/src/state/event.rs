@@ -90,13 +90,20 @@ pub enum Key {
     Controller,
     ControlChanged,
     ElectedPlayer,
+    /// Rules version 37 (`ACTION_CARD_PLAYED`, docs/MCTS_SABOTAGE2.md): the seat the played card's declarations name (public: declared
+    /// aloud before the windows). Not a key of the string engine (it plays 36 at most).
+    DeclaredTarget,
+    /// Rules version 37: the system the played card's declarations name.
+    DeclaredSystem,
+    /// Rules version 37: the planet the played card's declarations name.
+    DeclaredPlanet,
     /// A key outside the set (adapter-interned text).
     Other(Code),
 }
 
 impl Key {
     /// The closed keys in declaration order.
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 77] = [
         Self::Player,
         Self::System,
         Self::Planet,
@@ -171,6 +178,9 @@ impl Key {
         Self::Controller,
         Self::ControlChanged,
         Self::ElectedPlayer,
+        Self::DeclaredTarget,
+        Self::DeclaredSystem,
+        Self::DeclaredPlanet,
     ];
 }
 

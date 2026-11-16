@@ -212,7 +212,7 @@ fn main() {
                                 }
                                 if let (Some(sink), Some(a), None) = (alog_sink, &answers, &g.error) {
                                     let flags = |f: fn(&ti4_mcts::seats::MctsSpec) -> bool| -> Vec<u8> { t.specs.iter().map(|s| u8::from(matches!(s.base(), SeatSpec::Mcts(m) if f(m)))).collect() };
-                                    let rec = json!({"v": 1, "id": m.get("id"), "seed": t.seed, "rules_version": ti4_model::state::RULES_VERSION, "card_set": ti4_engine_search::mcts_spec(t.seed).card_set,
+                                    let rec = json!({"v": 1, "id": m.get("id"), "seed": t.seed, "rules_version": ti4_engine_search::mcts_rules_version().unwrap_or(ti4_model::state::RULES_VERSION), "card_set": ti4_engine_search::mcts_spec(t.seed).card_set,
                                         "seats": m.get("seats"), "factions": g.factions, "hgate": flags(|x| x.hgate), "reach": flags(|x| x.reach),
                                         "n": a.ix.len(), "a": a.pack(), "x": a.ext, "end": a.end, "vp": vp, "round": g.outcome.round, "finished": g.outcome.finished});
                                     if let Ok(mut f) = sink.lock() {
@@ -251,7 +251,7 @@ fn main() {
                                     }
                                 }
                                 // Per MCTS seat: delegated (rule bot), forced, searched, undetermined and the failed expansions' count.
-                                let counts: Vec<_> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| json!({"delegated": r.counts.delegated, "forced": r.counts.forced, "searched": r.counts.searched, "undetermined": r.counts.undetermined, "errors": r.error_samples.len(), "fused": [r.counts.fused_chosen, r.counts.fused_second, r.counts.fused_missed, r.stats.fused_nodes, r.stats.fused_pairs], "by_kind": ti4_mcts_features::kind::TreeKind::ALL.iter().filter(|k| r.counts.by_kind[k.index()] > 0).map(|k| (k.name().to_owned(), json!(r.counts.by_kind[k.index()]))).collect::<serde_json::Map<_, _>>()})).collect();
+                                let counts: Vec<_> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| json!({"delegated": r.counts.delegated, "forced": r.counts.forced, "searched": r.counts.searched, "undetermined": r.counts.undetermined, "errors": r.error_samples.len(), "fused": [r.counts.fused_chosen, r.counts.fused_second, r.counts.fused_missed, r.stats.fused_nodes, r.stats.fused_pairs], "fused_follow": ti4_mcts::fuse::FOLLOW_CLASSES.iter().enumerate().filter(|(i, _)| r.stats.fused_follow[*i] + r.counts.fused_second_by[*i] > 0).map(|(i, c)| ((*c).to_owned(), json!([r.stats.fused_follow[i], r.counts.fused_second_by[i]]))).collect::<serde_json::Map<_, _>>(), "by_kind": ti4_mcts_features::kind::TreeKind::ALL.iter().filter(|k| r.counts.by_kind[k.index()] > 0).map(|k| (k.name().to_owned(), json!(r.counts.by_kind[k.index()]))).collect::<serde_json::Map<_, _>>()})).collect();
                                 m.insert("counts".into(), json!(counts));
                                 if ti4_mcts::speed::on() {
                                     let sp: Vec<Value> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| r.speed.as_ref().map_or(Value::Null, ti4_mcts::speed::SpeedDiag::json)).collect();

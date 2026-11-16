@@ -1173,9 +1173,24 @@ pub struct Tape {
     /// run had done up to that question, as plain data of the driver's own type (layer L5; this layer only carries it). Cleared by every
     /// rewind; the driver takes it when it rolls the dry run back.
     pub parked: crate::state::Memo,
+    /// Rules version 37 (`announce::RULES_DECLARE_BEFORE_SABOTAGE`): the questions a played card's player answered before the card was
+    /// announced, with their answers, in order. The effect's own questions (a registered effect asks through the tape) take them while
+    /// they are the same question; the first that differs drops the rest. Cleared by every rewind (the re-run declares again).
+    declared: Vec<(Choice, Pick)>,
 }
 
 impl Tape {
+    /// Hand the declarations of a played card to the questions its effect puts next (rules version 37).
+    pub fn set_declared(&mut self, declared: Vec<(Choice, Pick)>) {
+        self.declared = declared;
+        self.declared.reverse();
+    }
+
+    /// Drop what the effect did not take.
+    pub fn clear_declared(&mut self) {
+        self.declared.clear();
+    }
+
     pub fn clear(&mut self) {
         self.answers.clear();
         self.rewind();
@@ -1199,6 +1214,7 @@ impl Tape {
         self.unknown_at_dry = None;
         self.facts = None;
         self.state_at = None;
+        self.declared.clear();
     }
 
     pub fn push(&mut self, pick: Pick) {
@@ -1250,6 +1266,15 @@ impl Tape {
 
     /// [`Asker::pick`] with the facts of the window the question belongs to.
     pub fn pick_with(&mut self, state: &CoreState, choice: &Choice, facts: Option<NestedFacts>) -> Pick {
+        if let Some((declared, _)) = self.declared.last() {
+            if declared == choice {
+                if let Some((_, p)) = self.declared.pop() {
+                    return p;
+                }
+            } else {
+                self.declared.clear();
+            }
+        }
         if let Some(p) = self.answers.get(self.used) {
             self.used += 1;
             return *p;

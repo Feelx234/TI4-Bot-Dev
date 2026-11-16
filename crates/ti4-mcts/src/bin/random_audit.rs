@@ -69,7 +69,7 @@ fn main() {
                         break;
                     }
                     let v: Value = serde_json::from_str(l).expect("json");
-                    if v["rules_version"].as_u64() != Some(u64::from(ti4_model::state::RULES_VERSION)) {
+                    if !v["rules_version"].as_u64().is_some_and(|r| (u64::from(ti4_model::state::MIN_SUPPORTED_RULES_VERSION)..=u64::from(ti4_model::state::RULES_VERSION)).contains(&r)) {
                         continue;
                     }
                     let seed = v["seed"].as_u64().expect("seed");
@@ -78,6 +78,8 @@ fn main() {
                     let net: Vec<bool> = v["seats"].as_array().map(|a| a.iter().map(|s| !s.as_str().is_some_and(|t| t.starts_with("rule"))).collect()).unwrap_or_default();
                     let mut spec = mcts_spec(seed);
                     spec.card_set = v["card_set"].as_str().map(str::to_owned);
+                    // Replayed at the log's own rules version (docs/MCTS_SABOTAGE.md).
+                    spec.rules_version = v["rules_version"].as_u64().and_then(|r| u32::try_from(r).ok());
                     let mut pos = start(&spec).expect("start");
                     let mut seen_keys: HashMap<(String, usize), ()> = HashMap::new();
                     let mut seen_cells: HashMap<(String, usize, u32), ()> = HashMap::new();

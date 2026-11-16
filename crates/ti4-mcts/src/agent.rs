@@ -79,6 +79,8 @@ pub struct Counts {
     pub fused_chosen: u64,
     pub fused_second: u64,
     pub fused_missed: u64,
+    /// The follow-ups answered from a chosen pair, per class (`crate::fuse::FOLLOW_CLASSES`).
+    pub fused_second_by: [u64; crate::fuse::FOLLOW_CLASSES.len()],
 }
 
 /// The search seat.
@@ -111,6 +113,10 @@ pub struct MctsAgent {
     last_move: Option<(u8, MoveKey)>,
     /// The follow-up option of the pair a fused search chose (seat, option): the next question of that seat is answered with it.
     pending: Option<(u8, ti4_engine_core::choice::Opt)>,
+    /// The decision count right after this seat declined the card question `Cards(PlayCard)` behind a reaction window's action-card slot:
+    /// the window asked again at once is answered by the rule bot (the slot then the decline is no progress; searching the window again
+    /// looped the game forever: docs/MCTS_TOKENSPLIT.md, "Window loop").
+    play_declined: Option<usize>,
 }
 
 impl MctsAgent {
@@ -135,6 +141,7 @@ impl MctsAgent {
             cursor: None,
             last_move: None,
             pending: None,
+            play_declined: None,
         }
     }
 
@@ -295,6 +302,17 @@ impl MctsAgent {
     }
 }
 
+/// Whether `answer` to `choice` is its decline.
+fn declines(choice: &Choice, answer: &Answer) -> bool {
+    use ti4_engine_core::choice::{Opt, Pick};
+    match answer {
+        Answer::Pick(Pick::Opt(o)) => o.is_decline(),
+        Answer::Index(i) => choice.opts.as_slice().get(*i).is_some_and(Opt::is_decline),
+        Answer::Id(id) => id == "decline",
+        Answer::Pick(_) => false,
+    }
+}
+
 impl SeatAgent for MctsAgent {
     fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
         // The tree kinds of this seat's net, the new ones at its own questions only (docs/MCTS_NEWKINDS.md); everything below (the
@@ -306,6 +324,7 @@ impl SeatAgent for MctsAgent {
                 && let Some(pick) = choice.opts.iter().position(|o| *o == opt).and_then(|j| choice.pick(j))
             {
                 self.counts.fused_second += 1;
+                self.counts.fused_second_by[crate::fuse::follow_index(choice)] += 1;
                 return Ok(Answer::Pick(pick).into());
             }
             self.counts.fused_missed += 1;
@@ -313,9 +332,14 @@ impl SeatAgent for MctsAgent {
         if pos.table().seats.len() != SEATS {
             return Err(format!("the MCTS agent plays {SEATS}-seat tables, this one has {}", pos.table().seats.len()));
         }
-        if !default_tree(pos, choice) || tree_kind_of(choice).is_some_and(|k| self.cfg.rule_kinds & (1 << k.index()) != 0) {
+        let replayed_window = self.play_declined.take() == Some(pos.decisions()) && tree_kind_of(choice) == Some(ti4_mcts_features::kind::TreeKind::Window);
+        if replayed_window || !default_tree(pos, choice) || tree_kind_of(choice).is_some_and(|k| self.cfg.rule_kinds & (1 << k.index()) != 0) {
             self.counts.delegated += 1;
-            return self.fallback.decide(pos, choice);
+            let d = self.fallback.decide(pos, choice)?;
+            if matches!(choice.ask, ti4_engine_core::choice::Ask::Cards(ti4_engine_core::choice::cards::Ask::PlayCard { .. })) && declines(choice, &d.answer) {
+                self.play_declined = Some(pos.decisions() + 1);
+            }
+            return Ok(d);
         }
         let actor = choice.actor.0;
         let lm = self.last_move.filter(|(s, _)| is_move(choice) && *s == actor);
@@ -422,5 +446,37 @@ impl<A: SeatAgent> SeatAgent for Shared<A> {
 
     fn observe(&mut self, pos: &Position, applied: &Applied) {
         self.0.borrow_mut().observe(pos, applied);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ti4_engine_core::choice::{cards, Ask, Opt, Pick};
+    use ti4_engine_search::{mcts_spec, start, Node};
+
+    /// The window-loop guard (docs/MCTS_TOKENSPLIT.md, "Window loop") reads the rule bot's answer to the card question behind a window's
+    /// action-card slot: its decline in every answer form, and no card play, is a decline.
+    #[test]
+    fn the_card_question_decline_is_recognised_in_every_answer_form() {
+        let mut seen = 0;
+        for seed in 1u64..=6 {
+            let mut pos = start(&mcts_spec(seed)).unwrap();
+            let mut bot = RuleBotAgent::seeing();
+            while let Node::Decide(choice) = pos.node() {
+                let choice = choice.clone();
+                if matches!(choice.ask, Ask::Cards(cards::Ask::PlayCard { .. })) {
+                    let at = choice.opts.iter().position(Opt::is_decline).expect("the card question has a decline");
+                    assert!(declines(&choice, &Answer::Index(at)) && declines(&choice, &Answer::Id("decline".into())) && declines(&choice, &Answer::Pick(Pick::Opt(Opt::Decline))));
+                    for (i, o) in choice.opts.iter().enumerate().filter(|(_, o)| !o.is_decline()) {
+                        assert!(!declines(&choice, &Answer::Index(i)) && !declines(&choice, &Answer::Pick(Pick::Opt(*o))));
+                    }
+                    seen += 1;
+                }
+                let d = bot.decide(&pos, &choice).unwrap();
+                pos.apply(d).unwrap();
+            }
+        }
+        assert!(seen > 0, "the games reach a card question");
     }
 }
