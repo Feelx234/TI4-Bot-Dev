@@ -23,13 +23,14 @@
 //!   adapter facts are missing (`Unknown::PlayFacts`).
 
 use crate::choice::{Choice, Pick};
-use crate::generated::ActionCard;
+use crate::containers::SmallList;
+use crate::generated::{ActionCard, Planet, System, Unit};
 use crate::ids::Seat;
 use crate::kernel::ability::{AbilityTable, Inline, Runner, Unknown};
 use crate::kernel::resolver::TimingError;
 use crate::kernel::stage::{Illegal, Sx, Tape, Window};
 use crate::kernel::{fx, Kernel, Next};
-use crate::state::{CoreState, EventKind, EventRec, Key, Payload, Val};
+use crate::state::{CoreState, EventKind, EventRec, Key, Payload, Tally, Val};
 
 use super::effects::{Fx, Play};
 use super::{Env, Placed, Simple};
@@ -75,6 +76,86 @@ pub struct Announce {
     played: bool,
     /// Rules version 37: the questions of [`Effect::Play`] answered before the announcement, not yet taken by the effect (in order).
     declared: Vec<(Choice, Pick)>,
+}
+
+/// Rules version 37: what the played card's declarations name, as the table hears them before the windows (docs/MCTS_SABOTAGE2.md):
+/// the seat, the system, the planet and the units (owner, form, count) of the declared answers. Only these public board facts: the payments,
+/// technologies, amounts and predictions a card also declares are not summarised (a card picked from a hand never is).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declared {
+    /// The first declared seat (a target player, the seat a technology is taken from, the holder of a strategy card performed).
+    pub target: Option<Seat>,
+    /// The first declared system (of a system, planet, ship or unit answer; Skilled Retreat's destination).
+    pub system: Option<System>,
+    /// The first declared planet.
+    pub planet: Option<Planet>,
+    /// The declared units, tallied by owner and form, in the order first declared.
+    pub units: SmallList<Tally, 4>,
+}
+
+impl Declared {
+    /// The summary of `declared` (the answers given before the windows) in the position `s` they were given in; `None` when they name
+    /// nothing of the board.
+    #[must_use]
+    pub fn of(s: &CoreState, declared: &[(Choice, Pick)]) -> Option<Self> {
+        use crate::choice::{cards, combat, Opt};
+        let mut d = Self::default();
+        let mut unit = |d: &mut Self, owner: Option<Seat>, kind: Unit| {
+            let Some(owner) = owner else { return };
+            if let Some(t) = d.units.as_mut_slice().iter_mut().find(|t| t.owner == owner && t.unit == kind) {
+                t.count += 1;
+            } else {
+                d.units.push(Tally { owner, unit: kind, count: 1 });
+            }
+        };
+        for (_, pick) in declared {
+            let Pick::Opt(o) = pick else { continue };
+            match o {
+                Opt::Cards(cards::Opt::Seat(x) | cards::Opt::Steal { from: x, .. } | cards::Opt::Perform { holder: Some(x), .. }) => {
+                    d.target.get_or_insert(*x);
+                }
+                Opt::Cards(cards::Opt::System(x)) | Opt::Combat(combat::Opt::Withdraw { system: x, .. }) => {
+                    d.system.get_or_insert(*x);
+                }
+                Opt::Cards(cards::Opt::Spot(system, planet)) => {
+                    d.system.get_or_insert(*system);
+                    d.planet.get_or_insert(*planet);
+                }
+                Opt::Cards(cards::Opt::Ship { system, owner, kind, .. }) => {
+                    d.system.get_or_insert(*system);
+                    unit(&mut d, Some(*owner), *kind);
+                }
+                Opt::Cards(cards::Opt::Troop { system, planet, index, kind }) => {
+                    d.system.get_or_insert(*system);
+                    d.planet.get_or_insert(*planet);
+                    let owner = s.loaded.has(crate::state::Slice::Board).then(|| crate::query::board::planet_units(s, *planet).get(usize::from(*index)).map(|p| p.owner())).flatten();
+                    unit(&mut d, owner, *kind);
+                }
+                _ => {}
+            }
+        }
+        (d != Self::default()).then_some(d)
+    }
+
+    /// The summary an `ACTION_CARD_PLAYED` payload carries (`None`: none, as at every version below 37).
+    #[must_use]
+    pub fn from_payload(p: &Payload) -> Option<Self> {
+        let d = Self { target: p.seat(Key::DeclaredTarget), system: p.system(Key::DeclaredSystem), planet: p.planet(Key::DeclaredPlanet), units: p.units.clone() };
+        (d.target.is_some() || d.system.is_some() || d.planet.is_some()).then_some(d)
+    }
+
+    fn write(&self, p: &mut Payload) {
+        if let Some(x) = self.target {
+            p.set(Key::DeclaredTarget, Val::Seat(x));
+        }
+        if let Some(x) = self.system {
+            p.set(Key::DeclaredSystem, Val::System(x));
+        }
+        if let Some(x) = self.planet {
+            p.set(Key::DeclaredPlanet, Val::Planet(x));
+        }
+        p.units = self.units.clone();
+    }
 }
 
 fn card_event(kind: EventKind, who: Option<Seat>, card: ActionCard) -> EventRec {
@@ -158,7 +239,13 @@ impl Announce {
                 if s.loaded.has(crate::state::Slice::Meta) { s.meta().rules_version } else { self.env.facts.rules_version }
             };
             let declared = if version >= RULES_DECLARE_BEFORE_SABOTAGE && !self.env.facts.string_order { self.declare(rt) } else { Vec::new() };
-            let announced = rt.emit(card_event(EventKind::ActionCardPlayed, Some(self.who), self.card))?;
+            let mut event = card_event(EventKind::ActionCardPlayed, Some(self.who), self.card);
+            // The declarations are public: the windows (and whoever decides in them) see what the card names (version 37 only: below it
+            // nothing is declared and the payload is the old one).
+            if let Some(d) = Declared::of(rt.read().0, &declared) {
+                d.write(&mut event.payload);
+            }
+            let announced = rt.emit(event)?;
             if announced.cancelled {
                 // The card is still spent when cancelled: 1.15 lets a WHEN ability cancel the event, not un-spend the card.
                 self.discard(rt)?;
@@ -869,6 +956,68 @@ mod tests {
         assert_eq!(s.players().by_seat(Seat(2)).unwrap().econ.tactic_tokens, 1, "the effect hit the declared seat");
         assert_eq!(s.players().by_seat(Seat(1)).unwrap().econ.tactic_tokens, 3);
         assert_eq!(s.cards().discarded_action.as_slice(), &[ActionCard::Insubordination]);
+    }
+
+    /// The `ACTION_CARD_PLAYED` event of seat 0's play of Insubordination at `version` (seat 2 named), and the trigger seat 1's window saw.
+    fn announced_event(version: u32) -> (EventRec, Option<crate::kernel::trigger::Trigger>) {
+        let card = ActionCard::Insubordination;
+        let (mut s, table) = sabotage_table(card, version);
+        let k = Kernel::plain();
+        let order = [Seat(0), Seat(1), Seat(2)];
+        let mut resolver = Resolver::new(&order, Some(Seat(0)));
+        resolver.register(table.registry(&s, &order, &mut |spec, who, _| crate::choice::reaction::AbilityId { kind: spec.kind, key: crate::state::Code(spec.slot.0 * 4 + u16::from(who.0)) }));
+        let mut d = Driver::new(PlayAs(card), resolver, table, 1);
+        let mut status = d.run(&mut s, &k).unwrap();
+        let mut seen_trigger = None;
+        while let Status::Asking(choice) = status {
+            if choice.actor == Seat(1) {
+                let facts = d.nested_facts().expect("the window's facts");
+                seen_trigger = Some(crate::kernel::trigger::Trigger::from_event(&facts.event, facts.relation, &facts.chain));
+            }
+            let pick = if is_target(&choice) { pick_seat(2)(&choice) } else { choice.decline_index().and_then(|i| choice.pick(i)).or_else(|| choice.pick(0)).unwrap() };
+            status = d.resume(&mut s, &k, pick).unwrap();
+        }
+        (d.emitted.iter().find(|e| e.kind == EventKind::ActionCardPlayed).cloned().expect("announced"), seen_trigger)
+    }
+
+    /// Version 37 (docs/MCTS_SABOTAGE2.md): the announcement carries the declared seat, the window's trigger names it as the subject, and
+    /// the summary reads back; version 36 carries the old payload (player and card only) and a trigger without a subject.
+    #[test]
+    fn from_version_37_the_announcement_names_the_declared_target() {
+        let (e, t) = announced_event(RULES_DECLARE_BEFORE_SABOTAGE);
+        assert_eq!(e.payload.seat(Key::DeclaredTarget), Some(Seat(2)));
+        assert_eq!(Declared::from_payload(&e.payload), Some(Declared { target: Some(Seat(2)), ..Declared::default() }));
+        let t = t.expect("seat 1 was asked in the window");
+        assert_eq!((t.actor, t.subject), (Some(Seat(0)), Some(Seat(2))));
+        let (old, t) = announced_event(RULES_DECLARE_BEFORE_SABOTAGE - 1);
+        assert_eq!(old.payload, card_event(EventKind::ActionCardPlayed, Some(Seat(0)), ActionCard::Insubordination).payload, "36: the old payload");
+        assert_eq!(Declared::from_payload(&old.payload), None);
+        assert_eq!(t.expect("asked").subject, None);
+    }
+
+    /// The summary of declared answers: seats, systems, planets and units; payments and other answers name nothing.
+    #[test]
+    fn the_declared_summary_names_the_board_answers_only() {
+        use crate::choice::{cards, Opt};
+        let s = two_seats();
+        let c = |o: Opt| (Choice { actor: Seat(0), ask: crate::choice::Ask::Generic(crate::choice::generic::Ask::Confirm), ctx: crate::choice::Ctx {
+            origin: crate::choice::Origin::ActionCard(ActionCard::LuckyShot),
+            subtype: crate::choice::Subtype::Cards(crate::choice::cards::Subtype::Pick { card: ActionCard::LuckyShot, what: crate::choice::cards::What::Player }),
+            optional: false,
+            target: None,
+            outstanding: crate::containers::SmallList::new(),
+            space_battle: false,
+            invasion_seq: None,
+        }, opts: [o].into_iter().collect() }, Pick::Opt(o));
+        let sys = System::ALL[3];
+        let ship = |owner| Opt::Cards(cards::Opt::Ship { system: sys, index: 0, owner, kind: Unit::CruiserI });
+        let d = Declared::of(&s, &[c(Opt::Cards(cards::Opt::Count(2))), c(ship(Seat(1))), c(ship(Seat(1))), c(Opt::Cards(cards::Opt::Seat(Seat(1))))]).unwrap();
+        assert_eq!((d.target, d.system, d.planet), (Some(Seat(1)), Some(sys), None));
+        assert_eq!(d.units.as_slice(), &[Tally { owner: Seat(1), unit: Unit::CruiserI, count: 2 }]);
+        assert_eq!(Declared::of(&s, &[c(Opt::Cards(cards::Opt::Count(2)))]), None, "an amount names nothing of the board");
+        let mut p = Payload::new();
+        d.write(&mut p);
+        assert_eq!(Declared::from_payload(&p), Some(d));
     }
 
     /// Version 36 (the old order, kept for its logs): the window first, the target while the effect resolves.

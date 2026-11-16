@@ -11,7 +11,7 @@
 use ti4_engine_core::choice::{cards, combat, leaders, legendary, objectives, relic, strategy, tactical, turn, Ask, Choice, Opt};
 use ti4_engine_core::generated::{Faction, Leader, Planet, PlanetTrait, System, Technology, TechType, UnitBaseType};
 use ti4_engine_core::query::objectives::Imagined;
-use ti4_engine_core::seen::{ProgressRow, RowFamily, Seen};
+use ti4_engine_core::seen::{Announced, ProgressRow, RowFamily, Seen};
 use ti4_engine_core::state::{ObjectiveRef, Phase, Piece};
 use ti4_engine_core::Seat;
 
@@ -794,8 +794,15 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: 
     s.put(b(why & filter::SHOOT != 0), &|| "why_shoot".into());
     // A question of a new kind under a layout that knows it (docs/MCTS_NEWKINDS.md): its options also name their systems and planets.
     let nk = f.kinds > BASE_KINDS && full.is_some_and(|k| k.is_new() && k.index() < f.kinds);
+    // Rules version 37 (docs/MCTS_SABOTAGE2.md): a cancel of the window of a played card's announcement (the Sabotage slot, Instinct
+    // Training, the Watcher) describes the card's declarations in the generic columns: the system pointer, the planet columns, the seat,
+    // unit and count of the new-kind columns, `nk_action_card`, the card in the entity pointer. Nothing below 37 (nothing declared).
+    let decl = if nk && full == Some(TreeKind::Window) { declared_of(seen, ask, o) } else { None };
     // The system the option is about.
     let system = match o {
+        _ if decl.as_ref().is_some_and(|a| a.declared.system.or_else(|| a.declared.planet.and_then(|p| p.data().system)).is_some()) => {
+            decl.as_ref().and_then(|a| a.declared.system.or_else(|| a.declared.planet.and_then(|p| p.data().system)))
+        }
         Opt::Tactical(tactical::Opt::Move { origin, .. }) => Some(*origin),
         _ if nk => filter::system_of(o).or_else(|| nk_system(o)),
         _ => filter::system_of(o),
@@ -863,12 +870,19 @@ fn option_block(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, ask: &Ask, full: 
         ObjectiveRef::Public(p) => f32::from(p.data().points) / 3.0,
         ObjectiveRef::Secret(_) => 1.0 / 3.0,
     }), &|| "score_vp".into());
-    planet_cols(s, seen, f, o, ptr, nk);
+    let declared_planet = decl.as_ref().and_then(|a| {
+        let planet = a.declared.planet?;
+        Some(Opt::Cards(cards::Opt::Spot(a.declared.system.or(planet.data().system)?, planet)))
+    });
+    planet_cols(s, seen, f, declared_planet.as_ref().unwrap_or(o), ptr, nk);
     agent_cols(s, seen, f, o);
     secondary_cols(s, seen, f, ask, o);
     research_cols(s, o);
     if f.kinds > BASE_KINDS {
-        nk_cols(s, f, ask, o, nk);
+        nk_cols(s, f, ask, o, nk, decl.as_ref());
+    }
+    if let Some(a) = &decl {
+        ptr[2] = a.card.index() as i16;
     }
     if f.kinds > KINDS_18 {
         s.put(look[0], &|| "look_follow".into());
@@ -936,6 +950,15 @@ fn ts_cols(s: &mut impl Sink, seen: &Seen<'_>, f: &Frame, o: &Opt, ts: bool) {
     s.put(b(after.is_some_and(|a| a.1)), &|| "ts_gain".into());
 }
 
+/// The played card and its declarations a cancel option of its announcement's window describes (`ask` the window of `ACTION_CARD_PLAYED`,
+/// `o` one of its abilities: the Sabotage slot, Instinct Training, the Watcher); `None` below rules 37 or when nothing was declared.
+#[must_use]
+pub fn declared_of(seen: &Seen<'_>, ask: &Ask, o: &Opt) -> Option<Announced> {
+    use ti4_engine_core::choice::reaction;
+    let window = matches!(ask, Ask::Reaction(reaction::Ask::Window { event: ti4_engine_core::state::EventKind::ActionCardPlayed, .. }));
+    (window && matches!(o, Opt::Reaction(reaction::Opt::Ability(_)))).then(|| seen.announced()).flatten()
+}
+
 /// The planet an option names, of any question (the look-ahead's best-target score, `ti4_mcts::fuse::lookahead`).
 #[must_use]
 pub fn named_planet(o: &Opt) -> Option<Planet> {
@@ -964,8 +987,10 @@ fn nk_system(o: &Opt) -> Option<System> {
 /// prerequisites; for Rin's swap also the held technology's prerequisites), its unit (base type one-hot, whether the actor's), a count
 /// (ships already in a retreat's system, a number), an action card, a yes answer, Doctor Sucaban's exhaust and whether the actor is the
 /// researcher.
-fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
-    let seat = if nk {
+fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool, decl: Option<&Announced>) {
+    let seat = if let Some(a) = decl {
+        a.declared.target
+    } else if nk {
         match o {
             Opt::Cards(cards::Opt::Seat(x) | cards::Opt::Steal { from: x, .. } | cards::Opt::Perform { holder: Some(x), .. })
             | Opt::Relic(relic::Opt::Builder(x)) => Some(*x),
@@ -1000,7 +1025,9 @@ fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
         _ => None,
     };
     s.put(held.map_or(0.0, pre), &|| "nk_held_prerequisites".into());
-    let (unit, mine) = if nk {
+    let (unit, mine) = if let Some(a) = decl {
+        a.declared.units.as_slice().first().map_or((None, None), |t| (Some(t.unit), Some(t.owner == f.actor)))
+    } else if nk {
         match o {
             Opt::Cards(cards::Opt::Ship { kind, owner, .. }) => (Some(*kind), Some(*owner == f.actor)),
             Opt::Cards(cards::Opt::Troop { kind, .. } | cards::Opt::Kind(kind)) | Opt::Legendary(legendary::Opt::Ship(kind, _)) => (Some(*kind), None),
@@ -1013,7 +1040,9 @@ fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
         s.put(b(unit.is_some_and(|u| u.data().base_type == base)), &|| format!("nk_unit_{base:?}"));
     }
     s.put(b(mine == Some(true)), &|| "nk_unit_mine".into());
-    let count = if nk {
+    let count = if let Some(a) = decl {
+        a.declared.units.as_slice().iter().map(|t| t.count).sum::<u32>() as f32 / 4.0
+    } else if nk {
         match o {
             Opt::Combat(combat::Opt::RetreatTo { there, .. } | combat::Opt::Withdraw { there, .. }) => f32::from(*there) / 4.0,
             Opt::Cards(cards::Opt::Count(n)) => f32::from(*n) / 4.0,
@@ -1023,7 +1052,7 @@ fn nk_cols(s: &mut impl Sink, f: &Frame, ask: &Ask, o: &Opt, nk: bool) {
         0.0
     };
     s.put(count, &|| "nk_count".into());
-    let card = nk && matches!(o, Opt::Cards(cards::Opt::Card(_)) | Opt::Relic(relic::Opt::Take(..)) | Opt::Legendary(legendary::Opt::Salvage(_)));
+    let card = decl.is_some() || nk && matches!(o, Opt::Cards(cards::Opt::Card(_)) | Opt::Relic(relic::Opt::Take(..)) | Opt::Legendary(legendary::Opt::Salvage(_)));
     s.put(b(card), &|| "nk_action_card".into());
     let yes = nk && matches!(o, Opt::Cards(cards::Opt::Answer(true)) | Opt::Relic(relic::Opt::Purge) | Opt::Strategy(strategy::Opt::Exhaust));
     s.put(b(yes), &|| "nk_yes".into());

@@ -174,6 +174,7 @@ tuning! {
     other_rerolls: bool = false, "v9 heuristic (off in v1-v8): Fire Team and the Crown of Thalnos (relic, law) per die and War Funding answered by rule instead of by chance (misses only; Thalnos only for cheap units; War Funding always)";
     legendary_rule: bool = false, "v9 heuristic (off in v1-v8): the legendary planets' offer and follow-ups answered by rule (every ability used but the Galactic Council; targets by planet worth); also the end-turn question of a rule seat ends the turn";
     window_cards: bool = false, "v9 heuristic (off in v1-v8): an action card in a reaction window is played only when its effect is positive there (per-card table in heuristics.rs); unknown cards are kept";
+    sabotage_sees_targets: bool = false, "v9 staging (off in v1-v8; docs/MCTS_SABOTAGE2.md; acts with window_cards): at rules 37 the windows of a played action card (Sabotage, Instinct Training, the Watcher) read the card's declared target from the trigger: never an own card, cancel what clearly hurts the seat or helps a leading rival a lot, keep the cancel for the expensive effects; a card that declares nothing keeps the name list";
     commander_influence_weight: f64 = 0.5, "v7 staging (xxcha_commander): extra planet worth per influence while Elder Qanoj is locked";
     commander_vote_worth: f64 = 0.5, "v7 staging (xxcha_commander): extra worth of every planet once Elder Qanoj is unlocked";
     prod_tg_pay: bool = false, "v7 staged production knob (docs/MCTS_PRODUCTION_STAGE0.md, off): from round prod_tg_round on a bill is paid with trade goods before planets";
@@ -301,6 +302,7 @@ pub fn v9() -> Tuning {
         other_rerolls: true,
         legendary_rule: true,
         window_cards: true,
+        sabotage_sees_targets: true,
         ..v8()
     }
 }
@@ -461,6 +463,7 @@ fn v1() -> Tuning {
         other_rerolls: false,
         legendary_rule: false,
         window_cards: false,
+        sabotage_sees_targets: false,
         commander_influence_weight: 0.5,
         commander_vote_worth: 0.5,
         prod_tg_pay: false,
@@ -604,10 +607,10 @@ mod tests {
         assert!(for_version(6).rift_risk && !for_version(5).rift_risk && !for_version(1).rift_risk);
         assert_eq!(for_version(9), v9());
         assert_eq!(for_version(10), for_version(6));
-        assert_eq!(Tuning { capacity_removal_rule: false, other_rerolls: false, legendary_rule: false, window_cards: false, ..v9() }, v8());
+        assert_eq!(Tuning { capacity_removal_rule: false, other_rerolls: false, legendary_rule: false, window_cards: false, sabotage_sees_targets: false, ..v9() }, v8());
         for v in 1..=8 {
             let t = for_version(v);
-            assert!(!t.capacity_removal_rule && !t.other_rerolls && !t.legendary_rule && !t.window_cards, "the v9 heuristics are off in v{v}");
+            assert!(!t.capacity_removal_rule && !t.other_rerolls && !t.legendary_rule && !t.window_cards && !t.sabotage_sees_targets, "the v9 heuristics are off in v{v}");
         }
         assert!(for_version(9).capacity_removal_rule && for_version(9).other_rerolls && for_version(9).legendary_rule && for_version(9).window_cards);
         for k in HEURISTIC_KNOBS {

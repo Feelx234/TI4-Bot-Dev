@@ -45,7 +45,7 @@ mod tests;
 
 pub use determinize::{determinize, determinize_report, seen_digest};
 pub use position::{Node, Position, SearchError};
-pub use table::{MCTS_FACTIONS, Table, lobby_spec, mcts_spec, quick_spec, start, start_from};
+pub use table::{MCTS_FACTIONS, Table, lobby_spec, mcts_rules_version, mcts_spec, quick_spec, start, start_from};
 pub use ti4_engine_chance::Mode;
 
 /// The rule bot's movement memory (`ti4_rule_bot::backward`): the one piece of state the rule bot carries between decisions, kept per

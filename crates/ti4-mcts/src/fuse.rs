@@ -12,7 +12,7 @@
 //!   a relic): one peek fork, other seats' questions on the way answered with their decline (no information: a decline changes nothing),
 //!   stopping at randomness; the follow-up's option count and best planet worth. The values feed the `look_*` option columns.
 
-use ti4_engine_core::choice::{combat, legendary, reaction, turn, Ask, Choice, Opt, Pick};
+use ti4_engine_core::choice::{cards, combat, legendary, reaction, turn, Ask, Choice, Opt, Pick};
 use ti4_engine_search::{Node, Position};
 use ti4_mcts_features::encode::{self, LOOK_COLS};
 use ti4_mcts_features::kind::{self, TreeKind};
@@ -78,10 +78,35 @@ pub const MAX_PAIRS: usize = 48;
 /// Whether `next` is the follow-up a fused kind expects.
 fn is_follow(kind: TreeKind, next: &Choice) -> bool {
     match kind {
-        TreeKind::Window => matches!(next.ask, Ask::Reaction(reaction::Ask::PlayCard { .. })),
+        // The card question of the slot (`Cards(PlayCard)`, several printed names playable; `Reaction(PlayCard)` is the old name), and, from
+        // rules 37 on, the played card's first declaration when the slot plays the one card at once (docs/MCTS_SABOTAGE2.md): a target
+        // (`Cards(Pick)`), Skilled Retreat's system (`Combat(Withdraw)`), Fire Team's first die (`Combat(RerollDie)`).
+        TreeKind::Window => matches!(
+            next.ask,
+            Ask::Reaction(reaction::Ask::PlayCard { .. })
+                | Ask::Cards(cards::Ask::PlayCard { .. } | cards::Ask::Pick { .. })
+                | Ask::Combat(combat::Ask::Withdraw { .. } | combat::Ask::RerollDie { source: combat::RerollSource::FireTeam, .. })
+        ),
         TreeKind::LegendaryUse => matches!(next.ask, Ask::Legendary(a) if !matches!(a, legendary::Ask::Offer { .. })),
         TreeKind::RetreatAnnounce => matches!(next.ask, Ask::Combat(combat::Ask::RetreatTo { .. })),
         _ => false,
+    }
+}
+
+/// The follow-up classes of a fused pair's second question (the counters of docs/MCTS_SABOTAGE2.md), see [`follow_index`].
+pub const FOLLOW_CLASSES: [&str; 7] = ["card", "target", "withdraw", "reroll", "legendary", "retreat", "other"];
+
+/// The index in [`FOLLOW_CLASSES`] of a follow-up question.
+#[must_use]
+pub const fn follow_index(next: &Choice) -> usize {
+    match next.ask {
+        Ask::Reaction(reaction::Ask::PlayCard { .. }) | Ask::Cards(cards::Ask::PlayCard { .. }) => 0,
+        Ask::Cards(cards::Ask::Pick { .. }) => 1,
+        Ask::Combat(combat::Ask::Withdraw { .. }) => 2,
+        Ask::Combat(combat::Ask::RerollDie { .. }) => 3,
+        Ask::Legendary(_) => 4,
+        Ask::Combat(combat::Ask::RetreatTo { .. }) => 5,
+        _ => 6,
     }
 }
 
@@ -320,5 +345,62 @@ mod tests {
         }
         eprintln!("fused-kind questions {nodes}, fused {fused_nodes}, pairs with a follow-up {pairs}, menu options with a look-ahead {looked}");
         assert!(nodes > 0 && pairs > 0, "the games reach fused questions with pairs");
+    }
+
+    /// docs/MCTS_SABOTAGE2.md, the fusion counts: rule-bot games (`TI4_FUSE_GAMES`, default 10, seeds 1..) at the build's rules version, every
+    /// question of a fused kind of any seat (all kinds in scope): first options whose fork asks the same seat's follow-up at once, per follow-up
+    /// class; and the windows of `ACTION_CARD_PLAYED` whose position sees a declared target (`Seen::announced`).
+    #[test]
+    #[ignore = "a measurement: TI4_FUSE_GAMES=N cargo test -p ti4-mcts --lib fuse::tests::fusion_counts -- --ignored --nocapture"]
+    fn fusion_counts() {
+        let games: u64 = std::env::var("TI4_FUSE_GAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        let all = TreeKind::ALL.len();
+        let mut by = [0u64; FOLLOW_CLASSES.len()];
+        let (mut nodes, mut fused_nodes, mut acp_windows, mut announced, mut described) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let mut by_kind = std::collections::BTreeMap::<&str, (u64, u64)>::new();
+        for seed in 1..=games {
+            let mut pos = start(&mcts_spec(seed)).unwrap();
+            let mut bot = RuleBotAgent::seeing();
+            while let Node::Decide(choice) = pos.node() {
+                let choice = choice.clone();
+                let _s = kind::scope(all, Some(choice.actor.0));
+                if matches!(choice.ask, Ask::Reaction(reaction::Ask::Window { event: ti4_engine_core::state::EventKind::ActionCardPlayed, .. })) {
+                    acp_windows += 1;
+                    let seen = pos.seen().unwrap();
+                    if let Some(a) = seen.announced() {
+                        announced += 1;
+                        // The window's cancel options carry the card (entity pointer) and the declared seat/system (generic columns).
+                        if kind::choice_tree_kind(&choice) == Some(TreeKind::Window) {
+                            let mut enc = Encoder::with_version(5).with_kinds(all);
+                            let e = enc.encode(&seen, &choice);
+                            for (i, o) in choice.opts.iter().enumerate() {
+                                if matches!(o, Opt::Reaction(reaction::Opt::Ability(_))) {
+                                    assert_eq!(e.opt_ptr[i * 3 + 2], a.card.index() as i16, "the card in the entity pointer");
+                                    described += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(k) = kind::tree_kind_of(&choice).filter(|k| k.is_fused() && choice.opts.len() >= 2) {
+                    nodes += 1;
+                    let e = by_kind.entry(k.name()).or_default();
+                    e.0 += 1;
+                    let cands: Vec<usize> = (0..choice.opts.len()).collect();
+                    if let Some(f) = fuse(&pos, &choice, &cands) {
+                        fused_nodes += 1;
+                        e.1 += 1;
+                        for x in f.follow.iter().flatten() {
+                            by[follow_index(&x.choice)] += 1;
+                        }
+                    }
+                }
+                let d = bot.decide(&pos, &choice).unwrap();
+                pos.apply(d).unwrap();
+            }
+        }
+        println!("games {games}: fused-kind questions {nodes} (per kind: questions, fused) {by_kind:?}, fused {fused_nodes}");
+        println!("fused first options per follow-up class: {:?}", FOLLOW_CLASSES.iter().zip(by).collect::<Vec<_>>());
+        println!("ACTION_CARD_PLAYED windows {acp_windows}, seeing a declared target {announced}, cancel options describing it {described}");
     }
 }

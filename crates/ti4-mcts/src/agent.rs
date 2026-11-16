@@ -79,6 +79,8 @@ pub struct Counts {
     pub fused_chosen: u64,
     pub fused_second: u64,
     pub fused_missed: u64,
+    /// The follow-ups answered from a chosen pair, per class (`crate::fuse::FOLLOW_CLASSES`).
+    pub fused_second_by: [u64; crate::fuse::FOLLOW_CLASSES.len()],
 }
 
 /// The search seat.
@@ -322,6 +324,7 @@ impl SeatAgent for MctsAgent {
                 && let Some(pick) = choice.opts.iter().position(|o| *o == opt).and_then(|j| choice.pick(j))
             {
                 self.counts.fused_second += 1;
+                self.counts.fused_second_by[crate::fuse::follow_index(choice)] += 1;
                 return Ok(Answer::Pick(pick).into());
             }
             self.counts.fused_missed += 1;

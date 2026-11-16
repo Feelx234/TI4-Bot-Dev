@@ -41,6 +41,11 @@ pub fn pick(choice: &Choice, seen: &dyn SeatView, me: &PlayerId) -> Option<usize
     if tuning::legendary_rule() && subtype.starts_with("legendary_") {
         return legendary(choice, observed, me, subtype);
     }
+    if tuning::window_cards() && tuning::sabotage_sees_targets()
+        && let Some(index) = cancel_window(choice, observed, me, subtype)
+    {
+        return Some(index);
+    }
     if tuning::window_cards() {
         return window_cards(choice, seen, me, subtype);
     }
@@ -439,6 +444,109 @@ const CANCEL: &[&str] = &[
     "coup", "extremeduress", "lieinwait", "dp", "veto", "deadly_plot",
 ];
 
+// -- 4b. the declared target of a played card (rules version 37, knob sabotage_sees_targets, docs/MCTS_SABOTAGE2.md) --------------
+
+/// Cards whose declared seat, planet or units LOSE something (the victim is the declared seat, the planet's controller or the units' owner).
+const HARMS: &[&str] = &[
+    "insub", "spy", "assassin", "dp", "confusing", "abs", "jamming", "seize", "extremeduress", "disgrace", "uprising", "cripple", "meltdown",
+    "plague", "unstable", "reparations", "tactical", "lucky",
+];
+/// Of [`HARMS`], the cheap ones: a cancel is kept for something better unless the declared planet is worth a lot.
+const CHEAP_HARMS: &[&str] = &["insub", "cripple", "uprising", "reparations", "disgrace"];
+/// Cards whose declarations name the player's own gain (a planet, ships, a system to move into or build in).
+const BOONS: &[&str] = &[
+    "mining_initiative", "f_deployment", "upgrade", "ghost_ship", "war_effort", "rescue", "refit", "arch_expedition", "probe", "experimental",
+    "silence_space", "unexpected", "fsb", "piratecontract", "piratefleet", "mercenarycontract", "crashlanding", "ghost_squad", "decoy",
+    "exchangeprogram", "s_retreat", "frontline",
+];
+/// A planet worth at least this much makes a cheap harm (or a boon) important.
+const IMPORTANT_PLANET: f64 = 4.0;
+/// A rival this close to the win (or leading the table) is worth a cancel of a big boon.
+const NEAR_WIN: i32 = 7;
+
+fn controller(seen: &dyn View, planet: &ti4_model::id::PlanetId) -> Option<PlayerId> {
+    seen.board().values().find_map(|system| system.planet_control.get(planet).cloned())
+}
+
+fn points(seen: &dyn View, p: &PlayerId) -> i32 {
+    seen.seat(p).map_or(0, |s| s.victory_points)
+}
+
+/// Whether to cancel the card the trigger (an `ACTION_CARD_PLAYED` window) announces, by what its declarations name (rules version 37):
+/// never an own card; a harm whose victim is the seat is cancelled unless it is cheap (a cheap one only on a planet worth
+/// [`IMPORTANT_PLANET`]); a harm on a rival is let through; a big boon (a planet worth [`IMPORTANT_PLANET`], two or more units) is cancelled
+/// for a rival that leads the table or is within [`NEAR_WIN`]; a small boon is let through. `None`: nothing declared (version 36, a card
+/// without a board target) or a card outside both lists: the name list decides.
+fn cancel_declared(t: &DecisionTrigger, seen: &dyn View, me: &PlayerId) -> Option<bool> {
+    if t.event_type != "ACTION_CARD_PLAYED" {
+        return None;
+    }
+    let actor = t.actor.as_ref()?;
+    if actor == me {
+        return Some(false);
+    }
+    if t.subject.is_none() && t.planet.is_none() && t.system.is_none() && t.units.is_empty() {
+        return None;
+    }
+    let base = base_of(t.card.as_deref()?);
+    let planet_worth = t.planet.as_ref().map_or(0.0, |p| planet_worth(seen, p.as_str()));
+    if HARMS.contains(&base) {
+        let victim_is_me = t.subject.as_ref() == Some(me)
+            || t.planet.as_ref().and_then(|p| controller(seen, p)).as_ref() == Some(me)
+            || t.units.iter().any(|u| &u.owner == me);
+        if !victim_is_me {
+            return Some(false);
+        }
+        if CHEAP_HARMS.contains(&base) {
+            return Some(planet_worth >= IMPORTANT_PLANET);
+        }
+        if base == "lucky" {
+            // A destroyer or a fighter is not worth the Sabotage; a cruiser and up is.
+            let value = t.units.iter().filter(|u| &u.owner == me).map(|u| ti4_engine::valuation::unit_value(seen.content(), seen.sources(), &u.unit_type)).fold(0.0, f64::max);
+            return Some(value >= 2.0);
+        }
+        return Some(true);
+    }
+    if BOONS.contains(&base) {
+        let units: u32 = t.units.iter().filter(|u| &u.owner == actor).map(|u| u.count).sum();
+        let big = planet_worth >= IMPORTANT_PLANET || units >= 2;
+        let theirs = points(seen, actor);
+        let leads = seen.players().into_iter().filter(|p| *p != actor).all(|p| points(seen, p) < theirs);
+        return Some(big && (theirs >= NEAR_WIN || (leads && theirs >= points(seen, me) + 2)));
+    }
+    None
+}
+
+/// The windows of a played card with declarations (knob `sabotage_sees_targets`): Instinct Training's own question, and the window that offers
+/// the seat's cancels (the Sabotage slot, Instinct Training, the Watcher). With a cancel decided: the slot (a Sabotage), else Instinct
+/// Training, else the Watcher; with none: the decline, when every other option is a cancel. `None`: the other rules answer.
+fn cancel_window(choice: &Choice, seen: &dyn View, me: &PlayerId, subtype: &str) -> Option<usize> {
+    let trigger = choice.context.as_ref().and_then(|c| c.trigger.as_ref())?;
+    let cancel = cancel_declared(trigger, seen, me)?;
+    if subtype == "instinct_training_cancel" {
+        return if cancel { by_id(choice, "use") } else { decline(choice) };
+    }
+    if subtype != "reaction_when_ACTION_CARD_PLAYED" {
+        return None;
+    }
+    let is_slot = |o: &ChoiceOption| o.id.starts_with("reaction:");
+    let is_it = |o: &ChoiceOption| o.id.contains(":it:ACTION_CARD_PLAYED");
+    let is_watcher = |o: &ChoiceOption| o.id.contains("empyrean_mech:ACTION_CARD_PLAYED");
+    if choice.options.iter().any(|o| !o.is_decline() && !is_slot(o) && !is_it(o) && !is_watcher(o)) {
+        return None;
+    }
+    if !cancel {
+        return decline(choice);
+    }
+    // The slot is offered only with a playable card: at this event that is a Sabotage (the card question that follows takes it). Taken once
+    // per event (a re-offer after a declined card question would loop).
+    let slot = choice.options.iter().position(is_slot).filter(|_| !slot_taken(me, trigger, seen.round()));
+    if slot.is_some() {
+        remember_slot(me, trigger, seen.round());
+    }
+    slot.or_else(|| choice.options.iter().position(is_it)).or_else(|| choice.options.iter().position(is_watcher)).or_else(|| decline(choice))
+}
+
 /// Whether playing `alias` in `window` is worth the card. Unknown cards: `false`.
 #[expect(clippy::too_many_lines, reason = "one arm per card class: the table is the point")]
 fn play_it(alias: &str, window: &Window<'_>, seen: &dyn SeatView, me: &PlayerId) -> bool {
@@ -483,7 +591,12 @@ fn play_it(alias: &str, window: &Window<'_>, seen: &dyn SeatView, me: &PlayerId)
         "parley" | "reparations" | "reverse_engineer" | "infiltrate" | "crashlanding" => true,
         "master_plan" => mine && own_seat.is_some_and(|s| s.tactic_tokens >= 1),
         // -- sabotage and the coup --
-        "sabo" => !mine && window.trigger.and_then(|t| t.card.as_deref()).is_some_and(|card| CANCEL.contains(&base_of(card))),
+        "sabo" => {
+            !mine
+                && window.trigger.and_then(|t| cancel_declared(t, view, me)).unwrap_or_else(|| {
+                    window.trigger.and_then(|t| t.card.as_deref()).is_some_and(|card| CANCEL.contains(&base_of(card)))
+                })
+        }
         "coup" => {
             !mine && window.trigger.and_then(|t| t.card.as_deref()).is_some_and(|card| card.ends_with("imperial"))
         }
@@ -604,5 +717,50 @@ mod tests {
         assert_eq!(legendary(&c, &obs, &me, "legendary_end_of_turn"), Some(1), "the Galactic Council is declined");
         let c = offer(&["mrte", "hopesend"]);
         assert_eq!(legendary(&c, &obs, &me, "legendary_end_of_turn"), Some(1));
+    }
+
+    fn played(card: &str, actor: &str, subject: Option<&str>) -> DecisionTrigger {
+        let mut t: DecisionTrigger = serde_json::from_value(serde_json::json!({
+            "kind": "ActionCardPlayed", "event_type": "ACTION_CARD_PLAYED", "event_id": 9, "relation": "when", "actor": actor, "card": card
+        }))
+        .expect("a trigger");
+        t.subject = subject.map(PlayerId::new);
+        t
+    }
+
+    /// docs/MCTS_SABOTAGE2.md: the declared target decides; never an own card; nothing declared leaves the name list.
+    #[test]
+    fn the_declared_target_decides_the_cancel() {
+        let content = ti4_content::ContentStore::embedded();
+        let state = ti4_engine::fixtures::loadable_game(&["a", "b", "c"]);
+        let obs = ti4_engine::choice::Observed::new(&state, content, ti4_model::POK, None);
+        let me = PlayerId::new("a");
+        let on = crate::tuning::Tuning { sabotage_sees_targets: true, ..crate::tuning::for_version(9) };
+        crate::tuning::with(on, || {
+            assert_eq!(cancel_declared(&played("spy", "b", Some("a")), &obs, &me), Some(true), "a harm to the seat");
+            assert_eq!(cancel_declared(&played("spy", "b", Some("c")), &obs, &me), Some(false), "a harm to a rival");
+            assert_eq!(cancel_declared(&played("insub", "b", Some("a")), &obs, &me), Some(false), "a cheap harm is kept for better");
+            assert_eq!(cancel_declared(&played("spy", "a", Some("b")), &obs, &me), Some(false), "never the own card");
+            assert_eq!(cancel_declared(&played("spy", "b", None), &obs, &me), None, "nothing declared (rules 36): the name list");
+        });
+        let off = crate::tuning::for_version(8);
+        crate::tuning::with(off, || assert!(!crate::tuning::sabotage_sees_targets(), "off in v8"));
+        assert!(crate::tuning::for_version(9).sabotage_sees_targets);
+    }
+
+    #[test]
+    fn instinct_training_follows_the_declared_target() {
+        let content = ti4_content::ContentStore::embedded();
+        let state = ti4_engine::fixtures::loadable_game(&["a", "b", "c"]);
+        let obs = ti4_engine::choice::Observed::new(&state, content, ti4_model::POK, None);
+        let me = PlayerId::new("a");
+        let ask = |t: DecisionTrigger| {
+            let mut c = Choice::new(me.clone(), "Instinct Training".to_owned(), vec![labelled("use", "cancel it", "technology"), ChoiceOption::decline()]);
+            c.context = Some(ti4_engine::decision_context::DecisionContext::new(me.clone(), ti4_engine::decision_context::DecisionSource::Reaction("ACTION_CARD_PLAYED".to_owned()), "instinct_training_cancel", ti4_model::state::Phase::Action, 2).with_trigger(t));
+            c
+        };
+        assert_eq!(cancel_window(&ask(played("spy", "b", Some("a"))), &obs, &me, "instinct_training_cancel"), Some(0));
+        assert_eq!(cancel_window(&ask(played("spy", "b", Some("c"))), &obs, &me, "instinct_training_cancel"), Some(1));
+        assert_eq!(cancel_window(&ask(played("spy", "b", None)), &obs, &me, "instinct_training_cancel"), None);
     }
 }

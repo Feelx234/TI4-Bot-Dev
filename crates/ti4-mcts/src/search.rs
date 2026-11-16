@@ -282,6 +282,8 @@ pub struct Stats {
     /// Fused nodes (docs/MCTS_NEWKINDS.md) and their pairs with a follow-up option.
     pub fused_nodes: u64,
     pub fused_pairs: u64,
+    /// Fused first options per follow-up class (`crate::fuse::FOLLOW_CLASSES`, docs/MCTS_SABOTAGE2.md).
+    pub fused_follow: [u64; crate::fuse::FOLLOW_CLASSES.len()],
 }
 
 /// How deep the simulations went, counted per backed-up simulation from the root to where its value came from: the major decisions
@@ -372,6 +374,9 @@ impl Stats {
         self.minor_evals += o.minor_evals;
         self.fused_nodes += o.fused_nodes;
         self.fused_pairs += o.fused_pairs;
+        for (a, b) in self.fused_follow.iter_mut().zip(o.fused_follow) {
+            *a += b;
+        }
     }
 
     /// The depth and speed summary as JSON (reports).
@@ -532,6 +537,9 @@ fn decision_body(pos: &Position, cands: Vec<usize>, last_move: Option<(u8, MoveK
         Some(f) => {
             stats.fused_nodes += 1;
             stats.fused_pairs += f.fused_pairs() as u64;
+            for x in f.follow.iter().flatten() {
+                stats.fused_follow[crate::fuse::follow_index(&x.choice)] += 1;
+            }
             eval.evaluate_fused(pos, &choice, f, key)?
         }
         None => eval.evaluate(pos, &choice, &cands, key)?,

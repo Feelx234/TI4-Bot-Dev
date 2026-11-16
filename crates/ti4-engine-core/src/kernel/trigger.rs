@@ -139,6 +139,8 @@ impl Trigger {
             | TriggerKind::GroundRolls => (None, None),
             TriggerKind::Transaction => (seat(Key::Player), seat(Key::Partner)),
             TriggerKind::CombatStarted => (seat(Key::Attacker).or_else(|| seat(Key::Player)), seat(Key::Defender)),
+            // Rules version 37: the seat a played card's declarations name (docs/MCTS_SABOTAGE2.md; absent below 37).
+            TriggerKind::ActionCardPlayed => (seat(Key::Player), seat(Key::DeclaredTarget)),
             _ => (seat(Key::Player), None),
         };
         let card = if matches!(
@@ -171,8 +173,9 @@ impl Trigger {
             subject,
             card,
             agenda,
-            system: p.system(Key::System),
-            planet: p.planet(Key::Planet),
+            // An `ACTION_CARD_PLAYED` of version 37 names the declared system and planet (it carries no other).
+            system: p.system(Key::System).or_else(|| p.system(Key::DeclaredSystem)),
+            planet: p.planet(Key::Planet).or_else(|| p.planet(Key::DeclaredPlanet)),
             units: p.units.clone(),
             hits: p.int(Key::Hits).and_then(|h| u32::try_from(h).ok()),
             chain: chain.to_vec(),

@@ -163,6 +163,13 @@ pub fn mcts_spec(seed: u64) -> GameSpec {
         rotation: None,
         starting_tech: true,
         thunders_edge: false,
-        rules_version: None,
+        // `TI4_MCTS_RULES_VERSION=36` plays an older supported rules version (the replays of old data, docs/MCTS_SABOTAGE2.md); unset: the newest.
+        rules_version: mcts_rules_version(),
     }
+}
+
+/// The rules version `TI4_MCTS_RULES_VERSION` pins for the MCTS table (`None`: unset, the newest).
+#[must_use]
+pub fn mcts_rules_version() -> Option<u32> {
+    std::env::var("TI4_MCTS_RULES_VERSION").ok().and_then(|v| v.parse().ok())
 }
