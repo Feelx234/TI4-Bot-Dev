@@ -225,6 +225,7 @@ fn main() {
                                 // rules version of the table game and the sabotage knob: bench result files with different rules / bot flags must not be compared (paired_diff warns)
                                 m.insert("rules_version".into(), json!(ti4_engine_search::mcts_rules_version().unwrap_or(ti4_model::state::RULES_VERSION)));
                                 m.insert("sabotage_targets".into(), json!(ti4_rule_bot::tuning::sabotage_sees_targets()));
+                                m.insert("takenfix".into(), json!(true)); // the reaction-slot / dock memories travel with the position (docs/MCTS_TAKENFIX.md): results without the field are from the leaking bot
                                 m.insert("heuristics".into(), json!(ti4_rule_bot::tuning::HEURISTIC_KNOBS.iter().all(|k| ti4_rule_bot::tuning::entry(k) == Some("true".to_owned()))));
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));

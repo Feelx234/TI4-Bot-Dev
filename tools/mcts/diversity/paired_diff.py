@@ -14,7 +14,7 @@ def leaders(p):
     for l in open(p):
         try: r = json.loads(l)
         except Exception: continue
-        flags.add((bool(r.get("leaders", False)), bool(r.get("heuristics", False)), bool(r.get("sabotage_targets", False)), r.get("rules_version"))); vers.add(r.get("rule_bot_version"))
+        flags.add((bool(r.get("leaders", False)), bool(r.get("heuristics", False)), bool(r.get("sabotage_targets", False)), bool(r.get("takenfix", False)), r.get("rules_version"))); vers.add(r.get("rule_bot_version"))
     return flags, vers
 la, lb = leaders(sys.argv[1]), leaders(sys.argv[2])
 a, b = load(sys.argv[1]), load(sys.argv[2]); ks = sorted(set(a) & set(b))
