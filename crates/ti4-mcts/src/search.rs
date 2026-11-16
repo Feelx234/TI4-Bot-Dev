@@ -95,6 +95,11 @@ pub struct Config {
     /// The tree kinds this seat searches (a prefix of `TreeKind::ALL`): its net's `dims.kinds`, or fewer with the seat key `kinds=N`
     /// (docs/MCTS_NEWKINDS.md). Default the 13 old kinds.
     pub kinds: usize,
+    /// Own-seat rule `own_split` (docs/MCTS_OWNSEAT.md; adopted 2026-11-16, default on): at the round-2 status redistribution the seat
+    /// plays its answer's split with one token moved to tactic (from fleet when fleet >= strategy, else from strategy), when legal.
+    /// Off: seat key `split=off` or the table line's per-seat xp `"own_split": false` (the references before the adoption, e.g.
+    /// b960-w5f-S2, are split off).
+    pub own_split: bool,
 }
 
 /// The default budget of a new kind (docs/MCTS_NEWKINDS.md) that no `kb=` rule names: `None` is the seat's plain budget.
@@ -147,6 +152,7 @@ impl Default for Config {
             ptop: 0.0,
             ptopn: 0,
             kinds: ti4_mcts_features::kind::BASE_KINDS,
+            own_split: true,
         }
     }
 }

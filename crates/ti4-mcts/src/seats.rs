@@ -451,6 +451,12 @@ impl SeatSpec {
                     time_ramp = Some((p[0], p[1], p[2]));
                 }
                 "hgate" => hgate = v == "1",
+                // The own-seat split rule (docs/MCTS_OWNSEAT.md): default on since 2026-11-16; `split=off` replays the references before it.
+                "split" => cfg.own_split = match v {
+                    "on" | "1" => true,
+                    "off" | "0" => false,
+                    _ => return Err(format!("seat {text}: split={v}: want on or off")),
+                },
                 "reach" => reach = v == "1",
                 "reuse" => cfg.reuse = v == "1",
                 "kb" => cfg.kind_sims.push(crate::search::KindRule::parse(v).map_err(|e| bad(&e))?),
@@ -597,7 +603,7 @@ pub fn play_table_recording(seed: u64, specs: &[SeatSpec], limits: Limits, recor
         let mut cx = BuildCx { seed, record, recorded, handles: &mut handles, goals: &mut goal_handles };
         let built = build_seat(spec, seat, None, &mut cx);
         let prod_wrapped = matches!(spec.base(), SeatSpec::Mcts(m) if mcts_needs_prod(m, seat));
-        let agent = xp_wrap(seat, seed, built, prod_wrapped);
+        let agent = xp_wrap(seat, seed, built, prod_wrapped, spec.is_mcts());
         agents.push(if crate::waste::meter_on() { Box::new(crate::waste::MeterAgent { inner: agent }) } else { agent });
     }
     let t = Instant::now();
@@ -678,7 +684,7 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
             agent
         }
         SeatSpec::Mcts(m) => {
-            let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
+            let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), own_split: own_split_of(m, seat), ..m.cfg.clone() };
             crate::eval::set_time_mix(m.time);
             // Every encoder built for this seat (leaf net, greedy, chooser, recorder) takes the gate at construction.
             ti4_mcts_features::encode::set_home_gate(m.hgate);
@@ -725,6 +731,22 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
     }
 }
 
+/// The own-seat split rule of an MCTS seat (docs/MCTS_OWNSEAT.md): the table line's per-seat xp `"own_split"` when given, else the seat
+/// spec's (`split=`, default on).
+fn own_split_of(m: &MctsSpec, seat: u8) -> bool {
+    crate::diversity::seat_own_split(seat).unwrap_or(m.cfg.own_split)
+}
+
+/// Whether `seat` of a table plays the own-seat split rule (for the result lines: a split-on result must not be compared with a split-off
+/// reference unnoticed). Call with the table's xp installed ([`crate::diversity::set_table_xp`]).
+#[must_use]
+pub fn own_split_on(spec: &SeatSpec, seat: u8) -> bool {
+    match spec.base() {
+        SeatSpec::Mcts(m) => own_split_of(m, seat),
+        _ => crate::diversity::seat_own_split(seat) == Some(true),
+    }
+}
+
 /// Whether an MCTS seat is wrapped by a [`crate::prodplan::ProdAgent`] (chooser flags, process-wide production switches, or the seat's own
 /// exploration / tally).
 fn mcts_needs_prod(m: &MctsSpec, seat: u8) -> bool {
@@ -753,7 +775,7 @@ pub fn play_table_wrapped(seed: u64, specs: &[SeatSpec], limits: Limits, mut wra
         match spec.base() {
             SeatSpec::Rule | SeatSpec::Goal(_) | SeatSpec::Dummy(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
             SeatSpec::Mcts(m) => {
-                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), ..m.cfg.clone() };
+                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56), own_split: own_split_of(m, seat), ..m.cfg.clone() };
                 let mut agent = MctsAgent::new(cfg, m.eval.build());
                 if m.peek {
                     agent = agent.with_determinizer(Box::new(PerfectInformation));
@@ -801,7 +823,7 @@ pub fn build_agents(seed: u64, specs: &[SeatSpec], salt: u64, mut wrap: impl FnM
             SeatSpec::Rule | SeatSpec::Goal(_) | SeatSpec::Dummy(_) => agents.push(wrap(seat, Box::new(RuleBotAgent::seeing()))),
             SeatSpec::Mcts(m) => {
                 any = true;
-                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56) ^ salt.wrapping_mul(0xc2b2_ae3d_27d4_eb4f), ..m.cfg.clone() };
+                let cfg = Config { seed: m.cfg.seed ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(seat) << 56) ^ salt.wrapping_mul(0xc2b2_ae3d_27d4_eb4f), own_split: own_split_of(m, seat), ..m.cfg.clone() };
                 let mut agent = MctsAgent::new(cfg, m.eval.build());
                 if m.peek {
                     agent = agent.with_determinizer(Box::new(PerfectInformation));
@@ -838,7 +860,7 @@ pub fn score(o: &Outcome) -> (Vec<f32>, Vec<f32>) {
 
 /// The seat's exploration and tuning variant around `base` (`crate::diversity`); `prod_wrapped`: `base` is a [`crate::prodplan::ProdAgent`]
 /// already (an MCTS seat that needs one). A rule seat with production exploration or the dock knob gets its own ProdAgent.
-fn xp_wrap(seat: u8, seed: u64, base: Box<dyn SeatAgent>, prod_wrapped: bool) -> Box<dyn SeatAgent> {
+fn xp_wrap(seat: u8, seed: u64, base: Box<dyn SeatAgent>, prod_wrapped: bool, mcts: bool) -> Box<dyn SeatAgent> {
     let Some(xp) = crate::diversity::seat_xp(seat) else { return base };
     let tuning = if xp.knobs.is_empty() { None } else { Some(xp.tuning(ti4_rule_bot::tuning::get()).unwrap_or_else(|e| panic!("seat {seat} knobs: {e}"))) };
     let mut base = base;
@@ -852,5 +874,34 @@ fn xp_wrap(seat: u8, seed: u64, base: Box<dyn SeatAgent>, prod_wrapped: bool) ->
         }
         base = Box::new(p);
     }
-    Box::new(crate::diversity::DiversityAgent::new(seat, seed, base, xp, tuning))
+    let own_split = !mcts && xp.own_split == Some(true);
+    let mut d = crate::diversity::DiversityAgent::new(seat, seed, base, xp, tuning);
+    d.own_split = own_split;
+    Box::new(d)
+}
+
+#[cfg(test)]
+mod own_split_tests {
+    use super::{NetCache, SeatSpec, own_split_on};
+
+    /// docs/MCTS_OWNSEAT.md: the split rule is on for every MCTS seat by default; `split=off` and the table line's `"own_split": false`
+    /// switch it off; a rule seat plays it only with `"own_split": true`.
+    #[test]
+    fn own_split_default_on_with_off_switches() {
+        let mut nets = NetCache::default();
+        let on = SeatSpec::parse("mcts", &mut nets).unwrap();
+        let off = SeatSpec::parse("mcts:split=off", &mut nets).unwrap();
+        assert!(SeatSpec::parse("mcts:split=maybe", &mut nets).is_err());
+        assert!(crate::search::Config::default().own_split);
+        crate::diversity::set_table_xp(Vec::new());
+        assert!(own_split_on(&on, 0));
+        assert!(!own_split_on(&off, 0));
+        assert!(!own_split_on(&SeatSpec::Rule, 0));
+        let xp = |v: bool| Some(crate::diversity::SeatXp::from_json(&serde_json::json!({"own_split": v})).unwrap());
+        crate::diversity::set_table_xp(vec![xp(false), xp(true), xp(true)]);
+        assert!(!own_split_on(&on, 0));
+        assert!(own_split_on(&off, 1));
+        assert!(own_split_on(&SeatSpec::Rule, 2));
+        crate::diversity::set_table_xp(Vec::new());
+    }
 }

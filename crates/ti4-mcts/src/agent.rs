@@ -315,6 +315,18 @@ fn declines(choice: &Choice, answer: &Answer) -> bool {
 
 impl SeatAgent for MctsAgent {
     fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+        let d = self.decide_inner(pos, choice)?;
+        // The own-seat split rule (docs/MCTS_OWNSEAT.md, default on): only which answer this seat gives, never the rules.
+        Ok(if self.cfg.own_split { crate::diversity::own_split(pos, choice, d) } else { d })
+    }
+
+    fn observe(&mut self, pos: &Position, applied: &Applied) {
+        self.observe_inner(pos, applied);
+    }
+}
+
+impl MctsAgent {
+    fn decide_inner(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
         // The tree kinds of this seat's net, the new ones at its own questions only (docs/MCTS_NEWKINDS.md); everything below (the
         // search, the encoders' notion of a tree question, the recorder) sees this scope.
         let _scope = ti4_mcts_features::kind::scope(self.cfg.kinds, Some(choice.actor.0));
@@ -396,7 +408,7 @@ impl SeatAgent for MctsAgent {
         Ok(Answer::Pick(pick).into())
     }
 
-    fn observe(&mut self, pos: &Position, applied: &Applied) {
+    fn observe_inner(&mut self, pos: &Position, applied: &Applied) {
         let _scope = ti4_mcts_features::kind::scope(self.cfg.kinds, None);
         match applied {
             Applied::Decision { seat, choice, .. } if tree_kind_of(choice).is_some() && self.last_move.is_some_and(|(s, _)| s != *seat) => {

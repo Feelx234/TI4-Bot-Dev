@@ -39,13 +39,16 @@ pub struct SeatXp {
     pub leadlog: bool,
     /// `key=value` overrides of the rule-bot tuning the seat plays with (a rule seat; the harness's tuning is the base).
     pub knobs: Vec<(String, String)>,
+    /// Own-seat rule `own_split` (`docs/MCTS_OWNSEAT.md`, `"own_split": true|false`; `None`: not given). On an MCTS seat it overrides the
+    /// seat's own setting (default on; `false` is the off switch next to the seat key `split=off`); on another seat `true` switches it on.
+    pub own_split: Option<bool>,
 }
 
 impl SeatXp {
     /// Whether anything is switched on.
     #[must_use]
     pub fn any(&self) -> bool {
-        self.prod > 0.0 || self.lead > 0.0 || self.split > 0.0 || self.pay > 0.0 || self.retreat > 0.0 || self.vote > 0.0 || self.tally || self.leadlog || !self.knobs.is_empty()
+        self.prod > 0.0 || self.lead > 0.0 || self.split > 0.0 || self.pay > 0.0 || self.retreat > 0.0 || self.vote > 0.0 || self.tally || self.leadlog || !self.knobs.is_empty() || self.own_split == Some(true)
     }
 
     /// Parse a table line's seat object: `{"prod":0.2,"prod_k":8,"lead":0.3,"split":0.2,"pay":0.1,"retreat":0.1,"vote":0.2,"knobs":"k=v,k=v"}`.
@@ -61,7 +64,7 @@ impl SeatXp {
                 knobs.push((k.trim().to_owned(), val.trim().to_owned()));
             }
         }
-        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(12, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), tally: v.get("tally").and_then(Value::as_bool).unwrap_or(false), leadlog: v.get("leadlog").and_then(Value::as_bool).unwrap_or(false), knobs })
+        Ok(Self { prod: f("prod"), prod_k: v.get("prod_k").and_then(Value::as_u64).map_or(12, |k| k as usize), lead: f("lead"), split: f("split"), pay: f("pay"), retreat: f("retreat"), vote: f("vote"), tally: v.get("tally").and_then(Value::as_bool).unwrap_or(false), leadlog: v.get("leadlog").and_then(Value::as_bool).unwrap_or(false), knobs, own_split: v.get("own_split").and_then(Value::as_bool) })
     }
 
     /// The tuning this seat plays with: `base` plus the knobs.
@@ -91,6 +94,12 @@ pub fn set_table_xp(xp: Vec<Option<SeatXp>>) {
 #[must_use]
 pub fn seat_xp(seat: u8) -> Option<SeatXp> {
     TABLE_XP.with(|t| t.borrow().get(usize::from(seat)).cloned().flatten()).filter(SeatXp::any)
+}
+
+/// The table line's `own_split` for `seat` (`None`: not given; unlike [`seat_xp`] also when nothing else is switched on).
+#[must_use]
+pub fn seat_own_split(seat: u8) -> Option<bool> {
+    TABLE_XP.with(|t| t.borrow().get(usize::from(seat)).and_then(|x| x.as_ref().and_then(|x| x.own_split)))
 }
 
 /// Log one explored answer (drained into the result line by [`take_log`]).
@@ -152,6 +161,8 @@ pub struct DiversityAgent {
     lead_tally: [u32; 9],
     split_tally: std::collections::BTreeMap<String, u32>,
     lead_pts: Vec<Value>,
+    /// Apply [`own_split`] here (a non-MCTS seat whose xp says `"own_split": true`; set by the harness).
+    pub own_split: bool,
 }
 
 fn unit(h: u64) -> f64 {
@@ -174,7 +185,7 @@ fn answer_index(a: &Answer, q: &Q, choice: &Choice, pos: &Position) -> Option<us
 impl DiversityAgent {
     #[must_use]
     pub fn new(seat: u8, game: u64, inner: Box<dyn SeatAgent>, xp: SeatXp, tuning: Option<ti4_rule_bot::tuning::Tuning>) -> Self {
-        Self { seat, game, inner, xp, tuning, lead_pending: None, lead_tally: [0; 9], split_tally: std::collections::BTreeMap::new(), lead_pts: Vec::new() }
+        Self { seat, game, inner, xp, tuning, lead_pending: None, lead_tally: [0; 9], split_tally: std::collections::BTreeMap::new(), lead_pts: Vec::new(), own_split: false }
     }
 
     fn rate(&self, c: Cls) -> f64 {
@@ -279,6 +290,45 @@ impl DiversityAgent {
     }
 }
 
+/// `"tactic T / fleet F / strategy S"` -> (T, F, S).
+fn split_of(label: &str) -> Option<(u32, u32, u32)> {
+    let mut it = label.split(" / ");
+    let t = it.next()?.strip_prefix("tactic ")?.trim().parse().ok()?;
+    let f = it.next()?.strip_prefix("fleet ")?.trim().parse().ok()?;
+    let s = it.next()?.strip_prefix("strategy ")?.trim().parse().ok()?;
+    Some((t, f, s))
+}
+
+/// The own-seat "+1 tactic" split: the answer's (t, f, s) becomes (t+1, f-1, s) when f >= s, else (t+1, f, s-1) (the W5f review's arm).
+#[must_use]
+pub fn plus_tactic(rule: (u32, u32, u32)) -> Option<(u32, u32, u32)> {
+    let (t, f, s) = rule;
+    if f >= s { f.checked_sub(1).map(|f| (t + 1, f, s)) } else { s.checked_sub(1).map(|s| (t + 1, f, s)) }
+}
+
+/// The own-seat rule `own_split` (`docs/MCTS_OWNSEAT.md`; default on for the MCTS seats, [`crate::search::Config::own_split`]): at the
+/// round-2 status redistribution (`status_redistribute_tokens`) the answer `d` becomes its split with one token moved to tactic, when
+/// that split is an option; any other question, or no such option, keeps `d`. Logged as `own_split` in the harness's `xp_log`.
+#[must_use]
+pub fn own_split(pos: &Position, choice: &Choice, d: Decision) -> Decision {
+    if pos.round() != 2 {
+        return d;
+    }
+    let Some(q) = quest(pos) else { return d };
+    if q.subtype != "status_redistribute_tokens" {
+        return d;
+    }
+    let Some(ri) = answer_index(&d.answer, &q, choice, pos) else { return d };
+    let Some(rule) = q.labels.get(ri).and_then(|l| split_of(l)) else { return d };
+    let Some(want) = plus_tactic(rule) else { return d };
+    let Some(ai) = q.labels.iter().position(|l| split_of(l) == Some(want)) else { return d };
+    // Only a harness table (one installed by `set_table_xp`) drains the log; the server's seats must not grow it.
+    if TABLE_XP.with(|t| !t.borrow().is_empty()) {
+        log(json!({"kind": "own_split", "seat": choice.actor.0, "round": pos.round(), "decision": pos.decisions(), "rule": q.labels[ri], "alt": q.labels[ai]}));
+    }
+    Decision { answer: Answer::Index(ai), memory: d.memory }
+}
+
 impl SeatAgent for DiversityAgent {
     fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
         let saved = self.tuning.map(|t| {
@@ -290,6 +340,8 @@ impl SeatAgent for DiversityAgent {
             let own = choice.actor.0 == self.seat;
             let cls = if own { quest(pos).and_then(|q| Cls::of(&q.subtype).map(|c| (q, c))) } else { None };
             let d = self.inner.decide(pos, choice)?;
+            // A non-MCTS seat with `"own_split": true` (an MCTS seat applies its own setting inside the agent).
+            let d = if own && self.own_split { own_split(pos, choice, d) } else { d };
             let d = match &cls {
                 Some((q, c)) if self.rate(*c) > 0.0 || (*c == Cls::Lead && self.lead_pending.is_some()) => self.explore(pos, choice, q, *c, d),
                 _ => d,
@@ -330,6 +382,35 @@ impl SeatAgent for DiversityAgent {
     }
 }
 
+
+#[cfg(test)]
+mod own_split_tests {
+    #[test]
+    fn plus_tactic_moves_one_token_to_tactic() {
+        assert_eq!(super::plus_tactic((1, 3, 1)), Some((2, 2, 1)));
+        assert_eq!(super::plus_tactic((1, 3, 0)), Some((2, 2, 0)));
+        assert_eq!(super::plus_tactic((1, 1, 2)), Some((2, 1, 1)));
+        assert_eq!(super::plus_tactic((3, 0, 0)), None);
+        assert_eq!(super::split_of("tactic 1 / fleet 3 / strategy 1"), Some((1, 3, 1)));
+    }
+
+    /// The off switch of the table line: `"own_split": false` is kept (it overrides an MCTS seat's default) without switching the
+    /// seat's wrapper on; `true` does.
+    #[test]
+    fn own_split_xp_flag() {
+        let off = super::SeatXp::from_json(&serde_json::json!({"own_split": false})).unwrap();
+        assert_eq!(off.own_split, Some(false));
+        assert!(!off.any());
+        let on = super::SeatXp::from_json(&serde_json::json!({"own_split": true})).unwrap();
+        assert!(on.any());
+        assert_eq!(super::SeatXp::from_json(&serde_json::json!({})).unwrap().own_split, None);
+        super::set_table_xp(vec![None, Some(off)]);
+        assert_eq!(super::seat_own_split(1), Some(false));
+        assert_eq!(super::seat_own_split(0), None);
+        assert!(super::seat_xp(1).is_none());
+        super::set_table_xp(Vec::new());
+    }
+}
 
 impl Drop for DiversityAgent {
     fn drop(&mut self) {

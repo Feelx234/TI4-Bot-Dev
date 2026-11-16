@@ -226,6 +226,8 @@ fn main() {
                                 m.insert("rules_version".into(), json!(ti4_engine_search::mcts_rules_version().unwrap_or(ti4_model::state::RULES_VERSION)));
                                 m.insert("sabotage_targets".into(), json!(ti4_rule_bot::tuning::sabotage_sees_targets()));
                                 m.insert("takenfix".into(), json!(true)); // the reaction-slot / dock memories travel with the position (docs/MCTS_TAKENFIX.md): results without the field are from the leaking bot
+                                // the own-seat split rule per seat (docs/MCTS_OWNSEAT.md, default on for MCTS seats since 2026-11-16): results without the field are split off (paired_diff warns on a mix)
+                                m.insert("own_split".into(), json!(t.specs.iter().enumerate().map(|(s, sp)| u8::from(ti4_mcts::seats::own_split_on(sp, u8::try_from(s).unwrap_or(u8::MAX)))).collect::<Vec<_>>()));
                                 m.insert("heuristics".into(), json!(ti4_rule_bot::tuning::HEURISTIC_KNOBS.iter().all(|k| ti4_rule_bot::tuning::entry(k) == Some("true".to_owned()))));
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
