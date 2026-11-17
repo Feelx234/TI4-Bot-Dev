@@ -104,6 +104,9 @@ pub struct SeenView<'a> {
     sheets: Vec<OnceCell<Option<Sheet>>>,
     laws: OnceCell<BTreeMap<String, String>>,
     board: OnceCell<BTreeMap<SystemId, SystemState>>,
+    /// The string model of each system, built on first use (docs/MCTS_RULEBOT_SPEED.md: the bot asks for the same system many times in
+    /// one decision, and `movable_into` once per hull).
+    systems: Vec<OnceCell<SystemState>>,
     bails: Cell<u32>,
 }
 
@@ -124,6 +127,7 @@ impl<'a> SeenView<'a> {
             sheets: (0..16).map(|_| OnceCell::new()).collect(),
             laws: OnceCell::new(),
             board: OnceCell::new(),
+            systems: (0..System::COUNT).map(|_| OnceCell::new()).collect(),
             bails: Cell::new(0),
         }
     }
@@ -177,7 +181,12 @@ impl<'a> SeenView<'a> {
     }
 
     /// The string model of one system (units, tokens, control, units on planets), as `SeenOwned::to_model_system`.
-    fn model_system(&self, system: System) -> SystemState {
+    fn model_system(&self, system: System) -> &SystemState {
+        self.systems[system.index()].get_or_init(|| self.model_system_uncached(system))
+    }
+
+    /// [`Self::model_system`] built from the position (the definition).
+    fn model_system_uncached(&self, system: System) -> SystemState {
         let view = self.seen.system(system);
         let mut out = SystemState::default();
         out.units = view.units().iter().map(|p| self.model_unit(p)).collect();
@@ -367,13 +376,13 @@ impl View for SeenView<'_> {
                 .filter_map(|s| {
                     let m = self.model_system(*s);
                     let touched = !m.units.is_empty() || !m.command_tokens.is_empty() || !m.planet_control.is_empty() || !m.planet_units.is_empty();
-                    touched.then(|| (self.sys_id(*s).clone(), m))
+                    touched.then(|| (self.sys_id(*s).clone(), m.clone()))
                 })
                 .collect()
         })
     }
     fn system(&self, system: &SystemId) -> SystemState {
-        <System as IdStr>::from_id(system.as_str()).map_or_else(SystemState::default, |s| self.model_system(s))
+        <System as IdStr>::from_id(system.as_str()).map_or_else(SystemState::default, |s| self.model_system(s).clone())
     }
     fn active_system(&self) -> Option<&SystemId> {
         self.seen.active_system().map(|s| self.sys_id(s))
@@ -405,7 +414,7 @@ impl View for SeenView<'_> {
             .filter_map(|m| {
                 let origin = SystemId::new(m.origin.as_str());
                 // The hull is the `index`th unit of the player in the origin system (`GameState::ships_of`).
-                let unit = self.model_system(m.origin).units.into_iter().filter(|u| &u.owner == player).nth(usize::from(m.index))?;
+                let unit = self.model_system(m.origin).units.iter().filter(|u| &u.owner == player).nth(usize::from(m.index))?.clone();
                 Some(Movable { origin, index: usize::from(m.index), unit, capacity: m.capacity, gravity_drive: m.gravity_drive, ionian: m.ionian })
             })
             .collect()

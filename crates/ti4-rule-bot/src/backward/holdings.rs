@@ -68,6 +68,11 @@ pub fn keep(choice: &Choice, seen: &dyn SeatView, me: &PlayerId) -> Option<Vec<u
     if !tuning::bw_enabled() || !tuning::bw_holdings() {
         return None;
     }
+    // Nothing to hold back in a question that offers neither a card play nor a purge: the filter below would keep every option
+    // (`None`), whatever the goals say; the goal list is not asked for (docs/MCTS_RULEBOT_SPEED.md).
+    if !choice.options.iter().any(|o| is_card_play(o) || is_purge(o)) {
+        return None;
+    }
     let holds_cards = held_goal(seen, me, "fsn").is_some_and(|g| g.have <= g.threshold);
     let holds_fragments = held_goal(seen, me, "dhw")
         .is_some_and(|g| g.have >= g.threshold && g.have - 3.0 < g.threshold);

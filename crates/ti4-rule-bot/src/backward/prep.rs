@@ -572,6 +572,8 @@ pub fn prepared(seen: &dyn View, me: &PlayerId, ctx: &PlanCtx) -> Vec<Step> {
         return Vec::new();
     };
     let tokened = seen.systems_with_token(me);
+    // The research facts are the same for every system: asked for at the first system that gets as far as the technology preps.
+    let tech = std::cell::OnceCell::new();
     let mut out = Vec::new();
     for id in galaxy.system_ids() {
         let system = SystemId::new(id);
@@ -601,7 +603,7 @@ pub fn prepared(seen: &dyn View, me: &PlayerId, ctx: &PlanCtx) -> Vec<Step> {
             options.extend(warfare_prep(seen, me, ctx, &case, plain.as_ref()));
         }
         if tuning::bw_prep_tech_range() || tuning::bw_prep_tech_strength() {
-            options.extend(tech_preps(seen, me, ctx, &case, plain.as_ref()));
+            options.extend(tech_preps(seen, me, ctx, &case, plain.as_ref(), tech.get_or_init(|| TechFacts::of(seen, me))));
         }
         let best = options.into_iter().max_by(|a, b| {
             let key = |o: &(Outcome, PrepInfo)| o.0.success * o.1.odds;
@@ -821,20 +823,41 @@ fn ground_with(
 }
 
 /// Technology preps for `case`: a movement technology (range) or a unit upgrade (strength).
+/// What [`tech_preps`] reads of the seat alone (not of the system it is asked for): computed once per [`prepared`]
+/// (docs/MCTS_RULEBOT_SPEED.md).
+struct TechFacts {
+    /// [`research_source`].
+    source: Option<super::technology::Source>,
+    /// [`upgrades`] (empty without a source: never read then).
+    upgrades: Vec<Upgrade>,
+    /// Whether Gravity Drive is [`researchable`] (false without a source or with the range knob off: never read then).
+    gravity_drive: bool,
+}
+
+impl TechFacts {
+    fn of(seen: &dyn View, me: &PlayerId) -> Self {
+        let source = research_source(seen, me);
+        let upgrades = if source.is_some() { upgrades(seen, me) } else { Vec::new() };
+        let gravity_drive = source.is_some() && tuning::bw_prep_tech_range() && researchable(seen, me, "gd");
+        Self { source, upgrades, gravity_drive }
+    }
+}
+
 fn tech_preps(
     seen: &dyn View,
     me: &PlayerId,
     ctx: &PlanCtx,
     case: &SysCase,
     plain: Option<&Outcome>,
+    facts: &TechFacts,
 ) -> Vec<(Outcome, PrepInfo)> {
-    let Some(source) = research_source(seen, me) else {
+    let Some(source) = facts.source else {
         return Vec::new();
     };
     let have_taken = plain.map_or(0, |o| o.planets.len());
     let better =
         |o: &Outcome| o.planets.len() > have_taken || (o.ship && !plain.is_some_and(|p| p.ship));
-    let upgrades = upgrades(seen, me);
+    let upgrades = &facts.upgrades;
     let mut out: Vec<(Outcome, PrepInfo)> = Vec::new();
     let info = |kind: PrepKind, label: String, alias: &str| PrepInfo {
         kind,
@@ -856,7 +879,7 @@ fn tech_preps(
     };
     if tuning::bw_prep_tech_range() {
         // Gravity Drive: one ship of the activation moves one hex further.
-        if researchable(seen, me, "gd") {
+        if facts.gravity_drive {
             let extra = newly_in_range(seen, me, case, |kind| {
                 crate::unit_type(seen, kind).map(|t| i32::try_from(t.move_value()).unwrap_or(1) + 1)
             });
@@ -886,7 +909,7 @@ fn tech_preps(
             }
         }
         // A faster unit upgrade moves every ship of that type.
-        for up in &upgrades {
+        for up in upgrades {
             let Some(to) = crate::unit_type(seen, &up.to) else {
                 continue;
             };
@@ -925,7 +948,7 @@ fn tech_preps(
         }
     }
     if tuning::bw_prep_tech_strength() && case.hostile {
-        for up in &upgrades {
+        for up in upgrades {
             if !case.own.iter().any(|(k, _)| k == &up.from) {
                 continue;
             }
