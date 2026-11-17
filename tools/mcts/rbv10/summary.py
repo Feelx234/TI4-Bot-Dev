@@ -8,7 +8,7 @@ mean over the 3 rule seats), seconds per game, the net seat's win / VP / margin 
 Pace lines (replayed games): per rule bot per round, VP by source (public objectives, secrets, Imperial primary, other), command-token
 income (every token gained), planets at the start of the action phase in rounds 3 and 5, and the share of rule-bot status phases from
 round 3 with no public objective scoreable."""
-import json, math, sys
+import gzip, json, math, os, sys
 from collections import defaultdict
 
 O = "/root/deploytmp/rbv10"
@@ -18,7 +18,9 @@ def lines(tag, kind):
     parts = ["ref-480", "ref-480-480"] if tag == "ref-960" else [tag]
     for p in parts:
         try:
-            for line in open(f"{O}/{p}{kind}"):
+            path = f"{O}/{p}{kind}"
+            fh = gzip.open(path + ".gz", "rt") if not os.path.exists(path) and os.path.exists(path + ".gz") else open(path)
+            for line in fh:
                 yield json.loads(line)
         except FileNotFoundError:
             pass

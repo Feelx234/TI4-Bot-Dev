@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Public objectives the rule bots scored per game (from the last status entry of the vp_pace lines; scored before that status phase),
 and the Mecatol / Imperial facts per arm. usage: objcount.py TAG [TAG ...] (docs/MCTS_RB_V10.md)."""
-import json, sys
+import gzip, json, os, sys
 from collections import Counter
 
 KEYS = ["EngineerAMarvel", "RaiseAFleet", "ErectAMonument", "SwayTheCouncil", "LeadFromTheFront", "DevelopWeaponry", "DiversifyResearch",
@@ -10,7 +10,8 @@ for tag in sys.argv[1:]:
     c = Counter()
     n = 0
     imp = Counter()
-    for line in open(f"/root/deploytmp/rbv10/{tag}.pace.jsonl"):
+    path = f"/root/deploytmp/rbv10/{tag}.pace.jsonl"
+    for line in (open(path) if os.path.exists(path) else gzip.open(path + ".gz", "rt")):
         g = json.loads(line)
         n += 1
         net = g["net"]
