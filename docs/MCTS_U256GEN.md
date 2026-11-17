@@ -40,4 +40,26 @@ policy loss of its adaptive-half games (TI4_ADAPT_SEEDS, as the loop); arm U has
 
 ## Results
 
-(filled in below as the stages finish)
+Stage G (2026-11-16 22:00 - 2026-11-17 01:37 UTC): 2,500 / 2,500 games, 0 errors, 0 hung, 31.1 worker-s per game vs 21.7 for the same
+control templates (x1.44; less than the sweep's x2.3 because many seats were already 256/64 or 16/4 or rule), 21.6 core-h, 113 records
+per game (control 114), 485 MB.
+
+Stage T: U 283,656 / C 284,391 records, repeat x7 (share 0.30), 15,625 steps each, about 36 min at 3 threads. Held-out (loop sets):
+policy CE vs search U 1.1040 / C 1.1037 (W5f 1.1038), value CE vs outcome U 0.9883 / C 0.9879: no held-out difference.
+
+Stage B (960 S2 seeds, 64/16 net seat, split off, all 960 finished per arm, paired):
+
+| net | win % | VP | margin |
+|---|---|---|---|
+| U (u256 games) | 77.5 | 9.28 | +1.77 |
+| C (64/16 games) | 74.6 | 9.24 | +1.64 |
+| W5f | 76.1 | 9.27 | +1.67 |
+
+| paired | win (pp) | VP | margin |
+|---|---|---|---|
+| U - C | +2.92 +- 1.87 | +0.04 +- 0.07 | +0.13 +- 0.13 |
+| U - W5f | +1.35 +- 1.83 | +0.01 +- 0.07 | +0.09 +- 0.13 |
+| C - W5f | -1.56 +- 1.88 | -0.03 +- 0.07 | -0.03 +- 0.13 |
+
+Reading: at equal games the u256 data comes out ahead of 64/16 data (+2.9 pp, 1.6 SE: positive estimate, not significant); neither
+fine-tune is distinguishable from W5f on its own. The extra cost is x1.44 CPU per game on this mix.
