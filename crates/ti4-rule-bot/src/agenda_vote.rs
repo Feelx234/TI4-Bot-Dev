@@ -109,10 +109,28 @@ impl Seat {
 struct Ctx<'a> {
     seen: &'a dyn View,
     me: usize,
+    table: std::rc::Rc<Table>,
+}
+
+/// The part of a [`Ctx`] that is the same for every seat that asks: the table as data.
+struct Table {
     seats: Vec<Seat>,
     /// Technologies owned, per seat (aliases).
     techs: Vec<Vec<String>>,
     rl: f64,
+}
+
+impl std::ops::Deref for Ctx<'_> {
+    type Target = Table;
+    fn deref(&self) -> &Table {
+        &self.table
+    }
+}
+
+thread_local! {
+    /// The [`Table`] of the view the open decision scope (`backward::with_verdict_memo`) is on, under that scope's number: one decision
+    /// builds the context several times (the seat's own verdict, every other seat's forecast ballot, the planet pick) on the same view.
+    static TABLE: std::cell::RefCell<Option<(u64, Option<std::rc::Rc<Table>>)>> = const { std::cell::RefCell::new(None) };
 }
 
 fn planet_value(res: i64, inf: i64) -> f64 {
@@ -132,12 +150,30 @@ impl<'a> Ctx<'a> {
     fn build(seen: &'a dyn View, me: &PlayerId) -> Option<Self> {
         let players = seen.players();
         let me_idx = players.iter().position(|p| *p == me)?;
+        // The table is a function of the view alone (not of `me`): kept for the decision when its scope is open on this very view.
+        let scope = crate::backward::memo_scope_at(std::ptr::from_ref(seen).cast::<()>() as usize);
+        if let Some(serial) = scope
+            && let Some(kept) = TABLE.with(|t| match &*t.borrow() {
+                Some((at, table)) if *at == serial => Some(table.clone()),
+                _ => None,
+            })
+        {
+            return Some(Self { seen, me: me_idx, table: kept? });
+        }
+        let table = Self::table(seen, &players).map(std::rc::Rc::new);
+        if let Some(serial) = scope {
+            TABLE.with(|t| *t.borrow_mut() = Some((serial, table.clone())));
+        }
+        Some(Self { seen, me: me_idx, table: table? })
+    }
+
+    fn table(seen: &dyn View, players: &[&PlayerId]) -> Option<Table> {
         let content = seen.content();
         let sources = seen.sources();
         let mut seats: Vec<Seat> = Vec::new();
         let mut techs: Vec<Vec<String>> = Vec::new();
         let mut cache: BTreeMap<String, (String, bool, bool, bool, bool, f64)> = BTreeMap::new();
-        for p in &players {
+        for p in players {
             let public = seen.seat(p)?;
             let mut planets = Vec::new();
             for (system, planet) in seen.controlled_planets(p) {
@@ -228,13 +264,7 @@ impl<'a> Ctx<'a> {
             }
         }
         let rl = (GAME_ROUNDS - f64::from(seen.round())).max(1.0);
-        Some(Self {
-            seen,
-            me: me_idx,
-            seats,
-            techs,
-            rl,
-        })
+        Some(Table { seats, techs, rl })
     }
 
     fn n(&self) -> usize {
