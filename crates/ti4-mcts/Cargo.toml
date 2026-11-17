@@ -85,3 +85,7 @@ path = "src/bin/chooseoracle.rs"
 [[bin]]
 name = "leader_usage"
 path = "src/bin/leader_usage.rs"
+
+[[bin]]
+name = "vp_pace"
+path = "src/bin/vp_pace.rs"
