@@ -2,19 +2,21 @@
 
 use super::player::Player;
 use super::seats::MAX_PLAYERS;
-use crate::containers::Cow;
+use crate::containers::{Cow, Shared};
 use crate::ids::Seat;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Players {
     n: u8,
-    list: [Cow<Player>; MAX_PLAYERS],
+    /// The seat table, itself shared ([`Shared`]): a clone is one reference count, and the first write after a clone copies the table
+    /// (8 counts) and then the player it writes.
+    list: Shared<[Cow<Player>; MAX_PLAYERS]>,
 }
 
 impl Default for Players {
     fn default() -> Self {
         let shared = Cow::new(Player::default());
-        Self { n: 0, list: std::array::from_fn(|_| shared.clone()) }
+        Self { n: 0, list: Shared::new(std::array::from_fn(|_| shared.clone())) }
     }
 }
 
@@ -25,8 +27,9 @@ impl Players {
         debug_assert!(players.len() <= MAX_PLAYERS);
         let mut p = Self::default();
         p.n = players.len() as u8;
+        let list = p.list.edit();
         for (i, player) in players.into_iter().enumerate() {
-            p.list[i] = Cow::new(player);
+            list[i] = Cow::new(player);
         }
         p
     }
@@ -51,7 +54,7 @@ impl Players {
     /// Mutable access; copies the player first if a checkpoint shares it.
     pub fn edit(&mut self, i: usize) -> &mut Player {
         debug_assert!(i < self.len());
-        self.list[i].edit()
+        self.list.edit()[i].edit()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Player> {

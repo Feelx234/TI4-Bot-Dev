@@ -112,7 +112,7 @@ fn grantable(sx: &Sx<'_>, who: Seat) -> Vec<Technology> {
 /// "You may spend 6 resources and purge this card to research 1 technology": the bill first (an unpayable use resolves nothing and costs nothing),
 /// then the technology among those the seat could research by prerequisites, then the research.
 fn enigmatic_device(sx: &mut Sx<'_>, who: Seat) -> Result<bool, Flow> {
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else { return Err(gap_flow(sx, TurnGap::NoRoster)) };
+    let Some(roster) = sx.table.facts.plays.roster() else { return Err(gap_flow(sx, TurnGap::NoRoster)) };
     let mut bill = crate::rules::production::pay::PayBill::new(who, crate::query::economy::Spend::Resources, 6);
     if run_window(sx, &mut bill) == Flow::Halt {
         return Err(Flow::Halt);
@@ -184,7 +184,7 @@ fn nano_forge(sx: &mut Sx<'_>, who: Seat) -> Result<bool, Flow> {
 /// owner names the builder, then the builder's own build window runs with the structure rules read for that seat.
 fn titan_prototype(sx: &mut Sx<'_>, who: Seat) -> Result<bool, Flow> {
     use crate::rules::production::strategy_cards::TitanBuild;
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else { return Err(gap_flow(sx, TurnGap::NoRoster)) };
+    let Some(roster) = sx.table.facts.plays.roster() else { return Err(gap_flow(sx, TurnGap::NoRoster)) };
     let mut choose = crate::rules::relic_windows::TitanPrototype::new(who);
     if run_window(sx, &mut choose) == Flow::Halt {
         return Err(Flow::Halt);

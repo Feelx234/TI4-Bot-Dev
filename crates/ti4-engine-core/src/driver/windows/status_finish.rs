@@ -184,7 +184,7 @@ fn genesis(sx: &mut Sx<'_>) -> Flow {
     if flagships.is_empty() {
         return Flow::Done;
     }
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else {
+    let Some(roster) = sx.table.facts.plays.roster() else {
         gap(sx, TurnGap::NoRoster);
         return Flow::Halt;
     };

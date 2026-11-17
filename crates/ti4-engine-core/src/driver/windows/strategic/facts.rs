@@ -190,7 +190,7 @@ pub fn te_uses(core: &CoreState, kernel: &Kernel, roster: &UnitRoster, who: Seat
 /// facts of the sources are missing) the abilities that need one are `Unsupported`.
 #[must_use]
 pub fn perform_facts(sx: &Sx<'_>, who: Seat, card: StrategyCard) -> Facts {
-    let roster = sx.table.facts.plays.as_ref().and_then(|p| p.roster);
+    let roster = sx.table.facts.plays.roster();
     facts_at(sx.state, sx.kernel, &sx.table.codes.turn, roster, who, card)
 }
 
