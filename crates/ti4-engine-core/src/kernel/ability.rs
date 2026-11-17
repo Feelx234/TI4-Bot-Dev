@@ -557,6 +557,8 @@ struct LazyPlays {
     at: CoreState,
     provider: PlaysProvider,
     kernel: &'static Kernel,
+    /// The roster the value will carry ([`PlaysSource::roster`]: the provider's own, known without computing the value).
+    roster: Option<&'static crate::query::tech::UnitRoster>,
     value: std::sync::OnceLock<Option<PlayFacts>>,
 }
 
@@ -580,6 +582,19 @@ impl Plays {
         match &self.lazy {
             Some(lazy) => lazy.value.get_or_init(|| (lazy.provider.0)(&lazy.at, lazy.kernel)).as_ref(),
             None => self.eager.as_ref(),
+        }
+    }
+
+    /// The unit roster of the facts (`as_ref().and_then(|p| p.roster)`), without computing a deferred value: the provider's facts carry the
+    /// roster of its source (`AdapterFacts::provider_roster`), and no facts at all when the scope has none (docs/MCTS_CORE_SPEED.md).
+    #[must_use]
+    pub fn roster(&self) -> Option<&'static crate::query::tech::UnitRoster> {
+        match &self.lazy {
+            Some(lazy) => match lazy.value.get() {
+                Some(value) => value.as_ref().and_then(|p| p.roster),
+                None => lazy.roster,
+            },
+            None => self.eager.as_ref().and_then(|p| p.roster),
         }
     }
 
@@ -733,7 +748,7 @@ impl AdapterFacts {
         let Some(provider) = &self.plays_provider else { return };
         self.plays = match self.plays_source {
             Some(source) if std::ptr::eq(source.kernel, kernel) => {
-                Plays { eager: None, lazy: Some(std::sync::Arc::new(LazyPlays { at: core.clone(), provider: provider.clone(), kernel: source.kernel, value: std::sync::OnceLock::new() })) }
+                Plays { eager: None, lazy: Some(std::sync::Arc::new(LazyPlays { at: core.clone(), provider: provider.clone(), kernel: source.kernel, roster: source.roster, value: std::sync::OnceLock::new() })) }
             }
             _ => Plays::of((provider.0)(core, kernel)),
         };

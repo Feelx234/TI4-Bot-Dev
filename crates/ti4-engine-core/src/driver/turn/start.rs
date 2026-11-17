@@ -30,7 +30,7 @@ const SPEC_OPS_UNIT: Unit = Unit::SpecOpsII;
 /// What Chaos Mapping's window needs of the position (`technology_dual::start_turn`): the systems where the seat has a PRODUCTION capacity, in
 /// system order, and the facts of the one-unit production that follows. `None`: the table holds no single-unit production (a gap).
 fn chaos_facts(sx: &Sx<'_>, active: Seat) -> Result<ChaosFacts, TurnGap> {
-    let roster = sx.table.facts.plays.as_ref().and_then(|p| p.roster).ok_or(TurnGap::NoRoster)?;
+    let roster = sx.table.facts.plays.roster().ok_or(TurnGap::NoRoster)?;
     let link = sx.table.links.one.ok_or(TurnGap::ChaosMapping)?;
     let (buildable, fleet_limit) = (link.facts)(sx.state, sx.kernel, roster, active).ok_or(TurnGap::ChaosMapping)?;
     let cx = production::Cx::new(sx.state, sx.kernel, reach::scope_of(sx.kernel), reach::blanked(sx.state));
@@ -93,7 +93,7 @@ pub(super) fn commanders(sx: &mut Sx<'_>, active: Seat) {
 /// return this card to the Sol player."
 fn military_support(sx: &mut Sx<'_>, active: Seat) -> Flow {
     let Some(holder) = promissory::holder_of(sx.state, PromissoryNote::MilitarySupport, active) else { return Flow::Done };
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else {
+    let Some(roster) = sx.table.facts.plays.roster() else {
         gap(sx, TurnGap::NoRoster);
         return Flow::Halt;
     };

@@ -48,7 +48,7 @@ fn close_facts(sx: &Sx<'_>) -> Facts {
         drop_unofficial: sx.state.meta().rules_at_least(RULES_OFFICIAL_ACTION_DECK),
         blanked: reach::blanked(sx.state),
         hooked: 0,
-        research: sx.table.facts.plays.as_ref().and_then(|p| p.roster).map(|roster| (scope, roster)),
+        research: sx.table.facts.plays.roster().map(|roster| (scope, roster)),
         fleet_pool: sx.table.codes.agenda.fleet_pool,
     }
 }
@@ -76,7 +76,7 @@ fn effect_facts(sx: &Sx<'_>, ballot: &[(crate::ids::Seat, Outcome)]) -> EffectFa
         hooked: 0,
         drop_unofficial: sx.state.meta().rules_at_least(RULES_OFFICIAL_ACTION_DECK),
         blanked: reach::blanked(sx.state),
-        roster: sx.table.facts.plays.as_ref().and_then(|p| p.roster),
+        roster: sx.table.facts.plays.roster(),
         redistribution: codes.agenda.redistribution,
     }
 }
@@ -85,7 +85,7 @@ fn effect_facts(sx: &Sx<'_>, ballot: &[(crate::ids::Seat, Outcome)]) -> EffectFa
 fn run_effect(sx: &mut Sx<'_>, agenda: Agenda, effective: Outcome, ballot: &[(crate::ids::Seat, Outcome)]) -> Flow {
     // Research Grant Reallocation composes the technology question of the relics, which an area window may not import.
     if let (Agenda::ResearchGrantReallocation, Outcome::Seat(who)) = (agenda, effective) {
-        let mut grant = Grant::new(who, reach::scope_of(sx.kernel), sx.table.facts.plays.as_ref().and_then(|p| p.roster), sx.table.codes.agenda);
+        let mut grant = Grant::new(who, reach::scope_of(sx.kernel), sx.table.facts.plays.roster(), sx.table.codes.agenda);
         if run(sx, &mut grant) == Flow::Halt {
             return Flow::Halt;
         }

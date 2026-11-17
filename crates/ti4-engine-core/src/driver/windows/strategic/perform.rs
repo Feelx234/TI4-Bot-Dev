@@ -335,7 +335,7 @@ pub(crate) fn integrated_economy(sx: &mut Sx<'_>, who: Seat, system: System, pla
     if budget <= 0 { // mutants:skip: a budget of nothing ends the window without a question and the enforcement asks only when a form is over
         return Flow::Done;
     }
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else { return gap_flow(sx, TurnGap::NoRoster) };
+    let Some(roster) = sx.table.facts.plays.roster() else { return gap_flow(sx, TurnGap::NoRoster) };
     let facts = (crate::driver::children::one_link().facts)(sx.state, sx.kernel, roster, who);
     let (Some((buildable, fleet_limit)), Ok(budget)) = (facts, i32::try_from(budget)) else { return gap_flow(sx, TurnGap::PeaceAccords) };
     let mut window = EconomyWindow::new(who, system, planet, budget, fleet_limit, buildable);

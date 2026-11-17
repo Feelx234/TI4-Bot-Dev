@@ -464,7 +464,7 @@ impl Window for Construction {
                 // PRODUCTION abilities" (from rules version 25 the ordinary production window; `strategy_cards::construct`).
                 if !pds && self.industry_produces(sx) {
                     self.advance();
-                    let roster = sx.table.facts.plays.as_ref().and_then(|p| p.roster).ok_or(Illegal)?;
+                    let roster = sx.table.facts.plays.roster().ok_or(Illegal)?;
                     let agent_rules = sx.state.meta().rules_version >= RULES_WINNU_AGENT_PRODUCTION;
                     self.resume = Some(self.stage);
                     self.using.start(HomeProduction::at(self.who, system, roster, agent_rules));

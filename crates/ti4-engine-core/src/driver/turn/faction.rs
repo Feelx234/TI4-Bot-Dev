@@ -16,7 +16,7 @@ use crate::rules::relic_windows::{Fabrication, FabMode};
 
 /// The unit roster of the table's play facts (the forms a seat places).
 fn roster(sx: &Sx<'_>) -> Option<&'static crate::query::tech::UnitRoster> {
-    sx.table.facts.plays.as_ref().and_then(|p| p.roster)
+    sx.table.facts.plays.roster()
 }
 
 /// Run the faction component action `action` chosen as option `key`.

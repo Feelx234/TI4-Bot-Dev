@@ -54,7 +54,7 @@ fn legendary_when(sx: &mut Sx<'_>, active: Seat, when: When, planets: &[crate::g
     if !planets.iter().any(|p| explore::legendary_available(sx.state, active, *p)) {
         return Flow::Done;
     }
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else {
+    let Some(roster) = sx.table.facts.plays.roster() else {
         gap(sx, TurnGap::NoRoster);
         return Flow::Halt;
     };
@@ -191,7 +191,7 @@ pub fn run_finish(sx: &mut Sx<'_>) -> Flow {
             let p = sx.state.pending_mut();
             p.actions_this_turn = p.actions_this_turn.saturating_add(1);
             p.turn_closing = Some(active);
-            let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else {
+            let Some(roster) = sx.table.facts.plays.roster() else {
                 gap(sx, TurnGap::NoRoster);
                 return Flow::Halt;
             };

@@ -341,6 +341,35 @@ mod tests {
         assert_eq!(walk(&mut stopped, &bare), Err(LiveError::Unknown(ti4_engine_core::kernel::ability::Unknown::PlayFacts)));
     }
 
+    /// docs/MCTS_CORE_SPEED.md: `Plays::roster` answers what `as_ref().and_then(|p| p.roster)` answers, without computing the facts of the
+    /// call (most calls read the roster alone), and a play of the reaction slot that is not Infiltrate leaves them uncomputed too.
+    #[test]
+    fn the_roster_of_the_facts_is_read_without_computing_them() {
+        let kernel = crate::live::kernel::kernel_for(POK);
+        let (core, r) = position();
+        let env = crate::live::env::env_with_plays(&r, &core, kernel, POK);
+        let mut facts = env.table.facts.clone();
+        facts.arm_plays(&core, kernel);
+        assert!(facts.plays.is_pending(), "the product kernel defers the facts");
+        let quick = facts.plays.roster();
+        assert!(quick.is_some());
+        assert!(facts.plays.is_pending(), "the roster alone computes nothing");
+        // Flank Speed in the hand, a system activated: the slot judges the card without the facts (they are Infiltrate's).
+        let event = ti4_engine_core::kernel::fx::event(EventKind::SystemActivated, Payload::new().with(Key::Player, Val::Seat(Seat(0))).with(Key::System, Val::System(ti4_engine_core::generated::System::ALL[0])));
+        for relation in [ti4_engine_core::choice::reaction::Relation::When, ti4_engine_core::choice::reaction::Relation::After] {
+            let _ = ti4_engine_core::rules::action_cards::reaction_slot::playable(&core, kernel, &facts, false, Seat(0), &event, relation);
+        }
+        assert!(facts.plays.is_pending(), "a card that is not Infiltrate reads no play facts");
+        let slow = facts.plays.as_ref().and_then(|p| p.roster);
+        assert!(!facts.plays.is_pending());
+        assert!(matches!((quick, slow), (Some(a), Some(b)) if std::ptr::eq(a, b)), "the same roster");
+        assert!(matches!((facts.plays.roster(), slow), (Some(a), Some(b)) if std::ptr::eq(a, b)), "and the same once computed");
+        // A table whose facts were given at once (no source): the roster is the value's.
+        let eager = ti4_engine_core::kernel::ability::Plays::of(facts.plays.as_ref().cloned());
+        assert!(matches!((eager.roster(), slow), (Some(a), Some(b)) if std::ptr::eq(a, b)));
+        assert!(ti4_engine_core::kernel::ability::Plays::of(None).roster().is_none());
+    }
+
     /// The product Env names the invasion's texts (`ground`, the combat values, the unit names of the dice groups): without them every ground-dice
     /// question of a product session is labelled by code 0 (the legacy lockstep tests filled them by hand; the product never did).
     #[test]

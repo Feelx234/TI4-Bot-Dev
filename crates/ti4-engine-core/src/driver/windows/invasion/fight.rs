@@ -273,7 +273,7 @@ impl InvasionMachine {
         if !sx.state.players().by_seat(winner).is_some_and(|p| p.tech.owned.contains(Technology::DacxiveAnimators)) {
             return Ok(());
         }
-        let roster = sx.table.facts.roster.or_else(|| sx.table.facts.plays.as_ref().and_then(|p| p.roster)).ok_or(Why::AssimilateRoster)?;
+        let roster = sx.table.facts.roster.or_else(|| sx.table.facts.plays.roster()).ok_or(Why::AssimilateRoster)?;
         let scope = reach::scope_of(sx.kernel);
         let Some(infantry) = fx_strategy::placed_unit(sx.state, sx.kernel, scope, roster, winner, UnitBaseType::Infantry) else { return Err(Why::AssimilateRoster) };
         if crate::query::fleet::remaining_all(sx.state, scope, winner, infantry) >= 1 {
@@ -580,7 +580,7 @@ impl InvasionMachine {
     pub(super) fn finish_control_gain(&mut self, sx: &mut Sx<'_>, planet: Planet, previous: Option<Seat>) -> Result<Option<ExploreRun>, Bail> {
         let (invader, system) = (self.p.invader, self.p.system);
         let infiltrate_fix = sx.state.meta().rules_at_least(1); // mutants:skip: only the latest rules version is played, which is past version 2 as well
-        let roster = sx.table.facts.roster.or_else(|| sx.table.facts.plays.as_ref().and_then(|p| p.roster));
+        let roster = sx.table.facts.roster.or_else(|| sx.table.facts.plays.roster());
         let mut w = ControlGained::new(ControlFacts { invader, system, planet, previous, infiltrate_fix, announce: true }, roster);
         let _ = w.step(sx);
         if w.unsupported {

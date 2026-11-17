@@ -1,10 +1,13 @@
 use super::cow::Cow;
+use super::shared::Shared;
 
 /// A fixed-length array of `CHUNK * N` cells in `N` copy-on-write chunks. A clone bumps `N`
 /// refcounts and copies nothing; an edit copies one chunk (`CHUNK` cells) if it is shared.
 #[derive(Debug)]
 pub struct Chunked<T: Clone, const CHUNK: usize, const N: usize> {
-    chunks: [Cow<[T; CHUNK]>; N],
+    /// The chunk table, itself shared ([`Shared`]): a clone is ONE reference count, and the first edit after a clone copies the table
+    /// (`N` counts) and then the chunk it writes.
+    chunks: Shared<[Cow<[T; CHUNK]>; N]>,
 }
 
 impl<T: Clone, const CHUNK: usize, const N: usize> Chunked<T, CHUNK, N> {
@@ -12,7 +15,7 @@ impl<T: Clone, const CHUNK: usize, const N: usize> Chunked<T, CHUNK, N> {
     #[must_use]
     pub fn new(fill: &T) -> Self {
         let shared = Cow::new(std::array::from_fn::<T, CHUNK, _>(|_| fill.clone()));
-        Self { chunks: std::array::from_fn(|_| shared.clone()) }
+        Self { chunks: Shared::new(std::array::from_fn(|_| shared.clone())) }
     }
 
     /// Number of cells (`CHUNK * N`).
@@ -27,7 +30,7 @@ impl<T: Clone, const CHUNK: usize, const N: usize> Chunked<T, CHUNK, N> {
     /// Mutable access; copies the chunk first if another clone shares it.
     #[inline]
     pub fn edit(&mut self, index: usize) -> &mut T {
-        &mut self.chunks[index / CHUNK].edit()[index % CHUNK]
+        &mut self.chunks.edit()[index / CHUNK].edit()[index % CHUNK]
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &T> {
@@ -85,5 +88,25 @@ mod tests {
         assert_eq!((*a.get(37), *a.get(38)), (7, 8));
         assert_eq!((*b.get(37), *b.get(38)), (7, 0));
         assert_eq!(a.iter().count(), 240);
+    }
+
+    /// docs/MCTS_CORE_SPEED.md: the chunk table is shared by a clone; a write copies the table and one chunk, and never shows in the other.
+    #[test]
+    fn a_clone_shares_the_chunk_table_until_a_write() {
+        let mut a: Chunked<u32, 16, 15> = Chunked::new(&0);
+        *a.edit(5) = 1;
+        let b = a.clone();
+        assert!(Shared::ptr_eq(&a.chunks, &b.chunks));
+        assert_eq!(a, b);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        *a.edit(5) = 2;
+        *a.edit(100) = 3;
+        assert!(!Shared::ptr_eq(&a.chunks, &b.chunks));
+        assert_eq!(a.shared_chunks(&b), 13);
+        assert_eq!((*a.get(5), *a.get(100), *b.get(5), *b.get(100)), (2, 3, 1, 0));
+        assert_ne!(a, b);
+        let c = a.clone();
+        drop(a);
+        assert_eq!((*c.get(5), *c.get(100), *b.get(5)), (2, 3, 1));
     }
 }

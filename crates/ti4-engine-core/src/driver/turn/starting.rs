@@ -82,7 +82,7 @@ pub fn settle_core(core: &mut CoreState, k: &Kernel, scope: Scope, roster: &Unit
 
 /// The reconcile's share (`Game::step_flow`: `starting_tech::settle` while picks are left).
 pub fn settle(sx: &mut Sx<'_>) -> Flow {
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else {
+    let Some(roster) = sx.table.facts.plays.roster() else {
         gap(sx, TurnGap::NoRoster);
         return Flow::Halt;
     };
