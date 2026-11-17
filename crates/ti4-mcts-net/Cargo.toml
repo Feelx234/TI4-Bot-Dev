@@ -15,5 +15,32 @@ path = "src/bin/mcts_net_bench.rs"
 ti4-mcts-features = { path = "../ti4-mcts-features" }
 serde_json = { workspace = true }
 
-[lints]
-workspace = true
+[features]
+# Fused multiply-adds in `gemm` by default even in a build compiled without FMA (the run-time AVX2 copy then fuses). Without the
+# feature only a build compiled with FMA (`x86-64-v3`, tools/mcts/build_bins.sh) fuses by default. Run time: `TI4_NET_FMA=1|0`
+# overrides either default (docs/MCTS_SPEED_FMA.md).
+fma = []
+# The f16 measurement of docs/MCTS_SPEED_FMA.md (`TI4_NET_F16=w|ws|a16|bf16`; x86-64 only). Never in a shipped build.
+f16-experiment = []
+
+# The workspace lints, except `unsafe_code`: deny instead of forbid, so that the kernels that call `#[target_feature]` functions
+# (run-time AVX2 dispatch, F16C rounding) can allow it one function at a time. Keep in step with `[workspace.lints]`.
+[lints.rust]
+unsafe_code = "deny"
+dead_code = "warn"
+unused_imports = "warn"
+unused_variables = "warn"
+duplicate_macro_attributes = "deny"
+
+[lints.clippy]
+all = { level = "allow", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+perf = { level = "warn", priority = -1 }
+type_complexity = "warn"
+cargo = { level = "allow", priority = -1 }
+too_many_arguments = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
