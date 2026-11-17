@@ -129,8 +129,8 @@ static BOT_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// # Errors
 /// Any other number.
 pub fn set_bot_version(version: u32) -> Result<(), String> {
-    if !(1..=ti4_rule_bot::tuning::MAX_BOT_VERSION).contains(&version) && version != 7 && version != 8 && version != 9 {
-        return Err(format!("bot version {version}: 1 to {} or the staging 7", ti4_rule_bot::tuning::MAX_BOT_VERSION));
+    if !(1..=ti4_rule_bot::tuning::MAX_BOT_VERSION).contains(&version) && !(7..=10).contains(&version) {
+        return Err(format!("bot version {version}: 1 to {} or the staging 7-10", ti4_rule_bot::tuning::MAX_BOT_VERSION));
     }
     BOT_VERSION.store(version, std::sync::atomic::Ordering::SeqCst);
     // The core driver's tables (`ti4_mcts::seats::play_table`, the `mcts:` agents of `mcts_eval`) install it too.

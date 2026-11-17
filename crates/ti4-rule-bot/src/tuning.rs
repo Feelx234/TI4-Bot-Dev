@@ -183,6 +183,18 @@ tuning! {
     prod_slot_fill: bool = false, "v7 staged production knob (off): with resources to spare (rich) a non-fighter ship weighs 25 % more per slot, so free slots take capital ships first";
     prod_dock_activation: bool = false, "v7 staged production knob (off): when the action pick would otherwise pass or play a card, a seat with a tactic token and 5 spare resources activates one more dock system of its own for production";
     prod_dock_spare: i64 = 5, "v7 staged (prod_dock_activation): spare resources a dock activation needs";
+    lead_min_buy: i32 = 0, "Leadership staging (0 in every version; docs/MCTS_RB_TOKENS.md): tokens a purchase always buys while the influence pays for them, whatever enough_tokens, lead_saving and the Mecatol reserve say";
+    lead_mecatol_reserve: i64 = 6, "Leadership staging (6 in every version): influence a purchase keeps back while Mecatol Rex is in reach (the custodians' six)";
+    lead_saving: bool = true, "Leadership staging (true in every version): no token bought while a round-1 build plan saves its planets (reserved resources, transport plan, Warfare secondary to come)";
+    lead_reserve_fix: bool = false, "Leadership staging (off in every version): the Mecatol reserve applies only when it could still pay the custodians this round (influence before the purchase at least the reserve, no Blood Ties)";
+    close_first: bool = false, "v10 item 1 (off in v1-v9; docs/MCTS_RB_V10.md): from the objective round, while no public objective is met, an activation that alone meets one (or a secret) is taken before any strategic action, and that system is the one activated; a research that meets one is taken first, the Technology secondary is followed for it";
+    reserve_round: bool = false, "v10 item 2 (off in v1-v9): the bought-objective reserve also binds the Leadership purchase count, the payments (planets the price needs are paid last) and every production; it is kept all action phase";
+    imperial_ready_bonus: f64 = 12.0, "v10 item 3 (12 in v1-v9, 6 in v10): draft score of Imperial while a public objective is met (its primary scores one at once)";
+    imperial_yield: bool = false, "v10 item 3 (off in v1-v9): no imperial_ready_bonus while a rival that holds Mecatol Rex still drafts after the seat (Imperial is its point)";
+    mecatol_retake: bool = false, "v10 item 3 (off in v1-v9): a Mecatol Rex held by a rival counts as takeable (Imperial draft and play) when an activation now would win it (fight won, ground forces enough, a tactic token)";
+    mecatol_camp: bool = false, "v10 item 4 (off in v1-v9): the mecatol_camper head's scoring on the rule bot: Imperial +6 at the draft while holding Mecatol Rex, +2 for activating Mecatol Rex when the seat lands there or holds it";
+    marvel_flagship: bool = false, "v10 item 5 (off in v1-v9): while Engineer a Marvel is revealed and unscored and no own flagship or war sun is on the board, a dock system with the flagship's cost spare is worth an activation (complete_value) and its production builds the flagship first";
+    raise_fleet_pool: i32 = 0, "v10 item 5 (0 = off in v1-v9, 5 in v10): fleet pool kept while Raise a Fleet is revealed and unscored";
 }
 
 /// The rule bot's behaviour version that new games play. Version 1 is the bot before the
@@ -210,6 +222,7 @@ pub fn for_version(version: u32) -> Tuning {
         7 => v7(),
         8 => v8(),
         9 => v9(),
+        10 => v10(),
         _ => v6(),
     }
 }
@@ -307,6 +320,40 @@ pub fn v9() -> Tuning {
     }
 }
 
+/// The knobs of [`v10`] by item (docs/MCTS_RB_V10.md): `(item, key, v10 value)`; the bench arms switch one item on top of version 9.
+pub const V10_ITEMS: &[(u8, &str, &str)] = &[
+    (1, "close_first", "true"),
+    (2, "reserve_round", "true"),
+    (2, "lead_reserve_fix", "true"),
+    (5, "marvel_flagship", "true"),
+    (5, "raise_fleet_pool", "5"),
+];
+
+/// The item 3 and 4 knobs, staged but NOT in [`v10`]: their 480-seed arms lowered the rule bots' VP (docs/MCTS_RB_V10.md). `--bot-set`
+/// with these values reproduces those arms.
+pub const V10_DROPPED: &[(u8, &str, &str)] = &[
+    (3, "mecatol_imperial_priority", "true"),
+    (3, "imperial_ready_bonus", "6"),
+    (3, "imperial_yield", "true"),
+    (3, "mecatol_retake", "true"),
+    (4, "mecatol_guard", "true"),
+    (4, "mecatol_camp", "true"),
+];
+
+/// Version 10, **staging only** (user decision 2026-11-17: items 1-5 of `docs/STUDY_OBJECTIVES.md`, of which items 1, 2 and 5 are kept;
+/// [`BOT_VERSION`] and [`MAX_BOT_VERSION`] stay, the browser host refuses it): version 9 plus every knob of [`V10_ITEMS`]: the closing
+/// activation or research first, the bought-objective reserve kept all round (and the Leadership `lead_reserve_fix`), the flagship for
+/// Engineer a Marvel and five fleet tokens for Raise a Fleet. Items 3 and 4 ([`V10_DROPPED`]) stay staged knobs. Reached through
+/// `bot_version=10` in the self-play harness and `--bot-version 10` in the MCTS binaries.
+#[must_use]
+pub fn v10() -> Tuning {
+    let mut t = v9();
+    for (_, key, value) in V10_ITEMS {
+        t.set_key(key, value).expect("a v10 knob");
+    }
+    t
+}
+
 /// Version 3: version 2 plus the `v3:` knobs (`tech_pick_rule`, `r1_tech`, `nekro_tech`). The `v4:`
 /// knobs (backward planning, `planner_gap` 5, no `nekro_tech`) are named here with their old values
 /// so a later default cannot change a version-3 game.
@@ -358,6 +405,18 @@ fn v1() -> Tuning {
         expansion_rounds: crate::EXPANSION_ROUNDS,
         plenty_resources: crate::PLENTY_RESOURCES,
         enough_tokens: crate::ENOUGH_TOKENS,
+        lead_min_buy: 0,
+        lead_mecatol_reserve: 6,
+        lead_saving: true,
+        lead_reserve_fix: false,
+        close_first: false,
+        reserve_round: false,
+        imperial_ready_bonus: 12.0,
+        imperial_yield: false,
+        mecatol_retake: false,
+        mecatol_camp: false,
+        marvel_flagship: false,
+        raise_fleet_pool: 0,
         objective_round: crate::objectives::OBJECTIVE_ROUND,
         complete_value: crate::objectives::COMPLETE_VALUE,
         progress_value: crate::objectives::PROGRESS_VALUE,
@@ -553,6 +612,43 @@ mod tests {
         assert!((win_margin() - crate::WIN_MARGIN).abs() < f64::EPSILON);
     }
 
+    /// The Leadership purchase knobs (docs/MCTS_RB_TOKENS.md) keep the purchase of every version as it was.
+    #[test]
+    fn leadership_purchase_knobs_are_off_in_every_version() {
+        for v in 1..=9 {
+            let t = for_version(v);
+            assert_eq!(t.enough_tokens, crate::ENOUGH_TOKENS, "v{v}");
+            assert_eq!((t.lead_min_buy, t.lead_mecatol_reserve, t.lead_saving, t.lead_reserve_fix), (0, 6, true, false), "v{v}");
+        }
+    }
+
+    /// The v10 knobs (docs/MCTS_RB_V10.md) keep versions 1-9 as they were; version 10 is version 9 plus exactly those knobs.
+    #[test]
+    fn v10_knobs_are_off_in_versions_1_to_9_and_on_in_10() {
+        for v in 1..=9 {
+            let t = for_version(v);
+            assert!(!t.close_first && !t.reserve_round && !t.imperial_yield && !t.mecatol_retake && !t.mecatol_camp && !t.marvel_flagship, "v{v}");
+            assert!(!t.mecatol_guard && !t.mecatol_imperial_priority && !t.lead_reserve_fix, "v{v}");
+            assert!((t.imperial_ready_bonus - 12.0).abs() < f64::EPSILON && t.raise_fleet_pool == 0, "v{v}");
+        }
+        let v10 = for_version(10);
+        assert!(v10.close_first && v10.reserve_round && v10.lead_reserve_fix && v10.marvel_flagship && v10.raise_fleet_pool == 5);
+        // Items 3 and 4 were dropped after their arms (docs/MCTS_RB_V10.md): staged, off in v10.
+        assert!(!v10.imperial_yield && !v10.mecatol_retake && !v10.mecatol_imperial_priority && !v10.mecatol_guard && !v10.mecatol_camp);
+        assert!((v10.imperial_ready_bonus - 12.0).abs() < f64::EPSILON);
+        let back = Tuning { close_first: false, reserve_round: false, lead_reserve_fix: false, marvel_flagship: false, raise_fleet_pool: 0, ..v10 };
+        assert_eq!(back, for_version(9), "v10 = v9 + the item knobs only");
+        let mut dropped = v10;
+        for (_, key, value) in V10_DROPPED {
+            dropped.set_key(key, value).unwrap();
+        }
+        assert_ne!(dropped, v10, "the dropped knobs are real knobs");
+        let mut t = Tuning::default();
+        t.set_key("bot_version", "10").unwrap();
+        assert_eq!(t, v10);
+        assert_eq!(BOT_VERSION, 6, "the shipped version does not move");
+    }
+
     #[test]
     fn bot_version_key_sets_that_version() {
         let mut t = Tuning::default();
@@ -606,7 +702,7 @@ mod tests {
         assert!(for_version(6).muaat_keeps_note && !for_version(5).muaat_keeps_note);
         assert!(for_version(6).rift_risk && !for_version(5).rift_risk && !for_version(1).rift_risk);
         assert_eq!(for_version(9), v9());
-        assert_eq!(for_version(10), for_version(6));
+        assert_eq!(for_version(11), for_version(6));
         assert_eq!(Tuning { capacity_removal_rule: false, other_rerolls: false, legendary_rule: false, window_cards: false, sabotage_sees_targets: false, ..v9() }, v8());
         for v in 1..=8 {
             let t = for_version(v);
