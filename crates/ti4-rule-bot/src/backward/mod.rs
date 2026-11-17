@@ -829,6 +829,8 @@ thread_local! {
 #[cfg(not(target_arch = "wasm32"))]
 struct Memo {
     at: usize,
+    /// This scope's number on the thread (never reused): what a memo kept elsewhere checks ([`memo_scope_at`]).
+    serial: u64,
     verdict: Option<(PlayerId, Verdict)>,
     goals: Option<(PlayerId, Vec<Goal>)>,
 }
@@ -857,6 +859,26 @@ pub(crate) fn memo_goals(seen: &dyn SeatView, me: &PlayerId, compute: impl FnOnc
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// The scopes opened on this thread so far.
+    static SERIAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of the open [`with_verdict_memo`] scope when it was opened on the view at address `at` (the view's data pointer), else `None`.
+/// A value that is a function of that view alone may be kept under this number for the life of the scope: the view cannot change while
+/// the decision borrows it, and the number is never given to another scope (docs/MCTS_RULEBOT_SPEED.md).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn memo_scope_at(at: usize) -> Option<u64> {
+    MEMO.with(|m| m.borrow().as_ref().filter(|memo| memo.at == at).map(|memo| memo.serial))
+}
+
+/// [`memo_scope_at`] of the browser build: no scope.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn memo_scope_at(_at: usize) -> Option<u64> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn view_addr(seen: &dyn SeatView) -> usize {
     std::ptr::from_ref(seen).cast::<()>() as usize
 }
@@ -876,7 +898,11 @@ pub fn with_verdict_memo<R>(seen: &dyn SeatView, f: impl FnOnce() -> R) -> R {
             MEMO.with(|m| *m.borrow_mut() = prev);
         }
     }
-    let prev = MEMO.with(|m| m.borrow_mut().replace(Memo { at: view_addr(seen), verdict: None, goals: None }));
+    let serial = SERIAL.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    let prev = MEMO.with(|m| m.borrow_mut().replace(Memo { at: view_addr(seen), serial, verdict: None, goals: None }));
     let _restore = Restore(prev);
     f()
 }

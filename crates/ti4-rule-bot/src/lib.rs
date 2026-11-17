@@ -1002,6 +1002,39 @@ fn has_own_production(seen: &dyn View, me: &PlayerId, system: &SystemId) -> bool
 /// Negative when the fight there would be lost; zero when the bot has no reason to go.
 #[must_use]
 pub fn activation_value(seen: &dyn View, me: &PlayerId, system: &SystemId) -> f64 {
+    // Kept per decision like [`movable_for`]'s list (the plan context and the objective values ask for the same systems).
+    let Some(serial) = backward::memo_scope_at(std::ptr::from_ref(seen).cast::<()>() as usize) else {
+        return activation_value_uncached(seen, me, system);
+    };
+    let kept = ACTIVATION.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 != serial {
+            *m = (serial, Vec::new());
+        }
+        m.1.iter().find(|(who, at, _)| who == me && at == system).map(|(_, _, value)| *value)
+    });
+    if let Some(value) = kept {
+        if memo_verify() {
+            assert_eq!(value.to_bits(), activation_value_uncached(seen, me, system).to_bits(), "activation_value memo: {me:?} at {system:?}");
+        }
+        return value;
+    }
+    let value = activation_value_uncached(seen, me, system);
+    ACTIVATION.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 == serial {
+            m.1.push((me.clone(), system.clone(), value));
+        }
+    });
+    value
+}
+
+thread_local! {
+    /// [`activation_value`]'s values of the open decision scope: its number, and `(seat, system, value)`.
+    static ACTIVATION: std::cell::RefCell<(u64, Vec<(PlayerId, SystemId, f64)>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+fn activation_value_uncached(seen: &dyn View, me: &PlayerId, system: &SystemId) -> f64 {
     let movable = movable_for(seen, me, system);
     // Bot version 6 (rift_risk): the expected loss of the ships that must cross a rift.
     let penalty = rift::penalty(seen, me, system, &movable);
@@ -2506,7 +2539,53 @@ fn mecatol_surplus(seen: &dyn View, me: &PlayerId) -> Option<BTreeMap<String, us
 
 /// The ships that could move into `system` ([`Observed::movable_into`]), less the Mecatol Rex
 /// garrison ([`mecatol_surplus`]).
+///
+/// A function of the view, the seat, the system and the tuning: inside one decision (`backward::with_verdict_memo`) on the view the
+/// decision was opened on, the list of a `(seat, system)` is computed once (the plan context, the activation values and the reach ask
+/// for the same systems; docs/MCTS_RULEBOT_SPEED.md). `TI4_RULEBOT_MEMO=verify` recomputes every reuse and compares.
 pub(crate) fn movable_for(seen: &dyn View, me: &PlayerId, system: &SystemId) -> Vec<Movable> {
+    let Some(serial) = backward::memo_scope_at(std::ptr::from_ref(seen).cast::<()>() as usize) else {
+        return movable_for_uncached(seen, me, system);
+    };
+    let kept = MOVABLE.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 != serial {
+            *m = (serial, Vec::new());
+        }
+        m.1.iter().find(|(who, at, _)| who == me && at == system).map(|(_, _, list)| list.clone())
+    });
+    if let Some(list) = kept {
+        if memo_verify() {
+            assert_eq!(list, movable_for_uncached(seen, me, system), "movable_for memo: {me:?} into {system:?}");
+        }
+        return list;
+    }
+    let list = movable_for_uncached(seen, me, system);
+    MOVABLE.with(|m| {
+        let mut m = m.borrow_mut();
+        // (The computation may have opened no other scope on this thread: the serial is still this decision's; checked all the same.)
+        if m.0 == serial {
+            m.1.push((me.clone(), system.clone(), list.clone()));
+        }
+    });
+    list
+}
+
+/// One kept list of [`movable_for`]: the seat, the system, its ships.
+type MovableKept = (PlayerId, SystemId, Vec<Movable>);
+
+thread_local! {
+    /// [`movable_for`]'s lists of the open decision scope: its number, and `(seat, system, ships)`.
+    static MOVABLE: std::cell::RefCell<(u64, Vec<MovableKept>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+/// Whether `TI4_RULEBOT_MEMO=verify` is set (read once): every reuse of a per-decision memo is recomputed and compared.
+pub(crate) fn memo_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("TI4_RULEBOT_MEMO").is_ok_and(|v| v == "verify"))
+}
+
+fn movable_for_uncached(seen: &dyn View, me: &PlayerId, system: &SystemId) -> Vec<Movable> {
     rift::prune(seen, me, system, movable_guarded(seen, me, system))
 }
 

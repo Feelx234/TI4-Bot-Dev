@@ -107,8 +107,14 @@ fn can_matter(s: &CoreState, k: &Kernel, scope: Scope, who: Seat, card: ActionCa
     let rifts = k.hooks.movement.gravity_rifts(s);
     let forbidden = |unit| k.hooks.economy.effect_placement_forbidden(s, k, who, unit);
     let hooks = Hooks { rifts: rifts.as_slice(), forbidden: &forbidden };
-    // The PDS and the space dock the seat would place (the form is the host's fact; only whether a swap exists is judged here).
-    let own = facts.plays.as_ref().and_then(|f| f.seats.iter().find(|p| p.who == who)).map_or((None, None), |p| (p.more.pds.0, p.more.spacedock.0));
+    // The PDS and the space dock the seat would place (the form is the host's fact; only whether a swap exists is judged here). Only Infiltrate
+    // reads them (`reaction_can_matter_with`): for every other card the play facts of the call are not asked for, so a lazy `Plays` is not
+    // computed for them (docs/MCTS_CORE_SPEED.md; the facts are a function of the position the call started from, read or not).
+    let own = if card == ActionCard::Infiltrate {
+        facts.plays.as_ref().and_then(|f| f.seats.iter().find(|p| p.who == who)).map_or((None, None), |p| (p.more.pds.0, p.more.spacedock.0))
+    } else {
+        (None, None)
+    };
     Ok(reaction_can_matter_with(s, scope, who, card, Window { system, actor, planet: event.payload.planet(Key::Planet) }, &hooks, own))
 }
 

@@ -146,3 +146,25 @@ fn a_wrong_file_is_refused() {
     raw.extend_from_slice(&0u32.to_le_bytes());
     assert!(Net::from_bytes(&raw).unwrap_err().contains("format"));
 }
+
+/// The system-block cache is exact: every record evaluated twice through one scratch (the second time from the cache) gives the bits
+/// of a fresh scratch, and the cache counts the repeats as hits.
+#[test]
+fn the_system_block_cache_is_exact() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny");
+    let net = Net::load(&dir.join("weights.t4w")).expect("the weights load");
+    let recs = plain_shard::read(&dir.join("inputs")).expect("the inputs load");
+    let bits = |o: &ti4_mcts_net::Out| -> Vec<u32> { o.win.iter().chain(&o.vp).chain(&o.logits).chain(&o.gain).map(|v| v.to_bits()).collect() };
+    let mut s = Scratch::default();
+    for round in 0..2 {
+        for e in &recs {
+            let cached = net.forward(e, &mut s);
+            let fresh = net.forward(e, &mut Scratch::default());
+            assert_eq!(bits(&cached), bits(&fresh), "round {round}");
+        }
+    }
+    let (hits, _) = s.sys_cache_stats();
+    if std::env::var("TI4_NET_SYS_CACHE").is_err() {
+        assert!(hits >= recs.len() as u64, "{hits} hits for {} repeated records", recs.len());
+    }
+}

@@ -93,8 +93,10 @@ pub struct Render {
     free: RefCell<Vec<(String, f64)>>,
     /// The typed ids of the registered abilities by (rule, owner, lender, their factions): the text of an id is a function of those and of this
     /// `Render`'s tables alone and its code is stable (the code table only grows), so the live loop builds each id once per game instead of
-    /// formatting and interning it again at every step (docs/PERF_WHY.md). A new `Render` (a fork, the rollback of a failed step) starts empty.
-    ability_ids: RefCell<std::collections::HashMap<u64, ti4_engine_core::choice::reaction::AbilityId, std::hash::BuildHasherDefault<KeyMix>>>,
+    /// formatting and interning it again at every step (docs/PERF_WHY.md). A new `Render` (the rollback of a failed step) starts empty; a warm
+    /// copy ([`Self::fork_warm`]) shares the map until one of the two adds an id (docs/MCTS_CORE_SPEED.md; not in the browser build, where
+    /// the copy starts empty as before).
+    ability_ids: RefCell<ti4_engine_core::containers::Shared<AbilityIds>>,
     /// The values of `AbilityTable::codes` this `Render` gave the table (the same texts always get the same codes).
     table_codes: std::cell::Cell<Option<ti4_engine_core::kernel::ability::Codes>>,
     /// The values of `AbilityTable::codes.explore` this `Render` gave the table (same reason as [`Self::table_codes`]).
@@ -102,6 +104,8 @@ pub struct Render {
     /// The live `Env` of the last call (`live::env::env_with_plays`) with the facts it was built from; reused while they hold. A new `Render` starts empty.
     pub(crate) env_template: RefCell<Option<crate::live::env::Template>>,
 }
+
+type AbilityIds = std::collections::HashMap<u64, ti4_engine_core::choice::reaction::AbilityId, std::hash::BuildHasherDefault<KeyMix>>;
 
 /// The key of [`Render::ability_id_memo`]: the rule's slot, the owner seat, the lender seat (255: none), the owner's and the lender's faction (255: none), packed.
 #[must_use]
@@ -132,7 +136,7 @@ impl std::hash::Hasher for KeyMix {
 impl Render {
     #[must_use]
     pub fn new(seats: Vec<String>) -> Self {
-        Self { seats, factions: Vec::new(), codes: RefCell::new(ti4_engine_core::containers::Interner::default()), position: RefCell::new(None), shapes: RefCell::new(Vec::new()), free: RefCell::new(Vec::new()), ability_ids: RefCell::new(std::collections::HashMap::default()), table_codes: std::cell::Cell::new(None), explore_codes: std::cell::Cell::new(None), env_template: RefCell::new(None) }
+        Self { seats, factions: Vec::new(), codes: RefCell::new(ti4_engine_core::containers::Interner::default()), position: RefCell::new(None), shapes: RefCell::new(Vec::new()), free: RefCell::new(Vec::new()), ability_ids: RefCell::new(ti4_engine_core::containers::Shared::default()), table_codes: std::cell::Cell::new(None), explore_codes: std::cell::Cell::new(None), env_template: RefCell::new(None) }
     }
 
     /// A WARM copy for a search position (lane C6, `ti4-engine-search`): the code table, the free-form deals, the memoized table codes and the
@@ -149,9 +153,13 @@ impl Render {
             position: RefCell::new(self.position.borrow().clone()),
             shapes: RefCell::new(self.shapes.borrow().clone()),
             free: RefCell::new(self.free.borrow().clone()),
-            // (Not the ability ids: a memo of the cold `Env` build only, 17 KB per copy; a copy whose leaders change rebuilds the ids it needs,
-            // and interning a text again gives its old code.)
-            ability_ids: RefCell::new(std::collections::HashMap::default()),
+            // (The ability ids are shared, not copied (17 KB): every id in the map is a code of `codes`, which the copy continues, and interning
+            // a text again gives its old code, so the copy reads from the map what it would build. Without them every copy whose leaders
+            // changed formatted and interned all ids again: 2 % of a search game.)
+            #[cfg(not(target_arch = "wasm32"))]
+            ability_ids: RefCell::new(self.ability_ids.borrow().clone()),
+            #[cfg(target_arch = "wasm32")]
+            ability_ids: RefCell::new(ti4_engine_core::containers::Shared::default()),
             table_codes: std::cell::Cell::new(self.table_codes.get()),
             explore_codes: std::cell::Cell::new(self.explore_codes.get()),
             env_template: RefCell::new(self.env_template.borrow().clone()),
@@ -164,7 +172,7 @@ impl Render {
             return *id;
         }
         let id = build();
-        self.ability_ids.borrow_mut().insert(key, id);
+        self.ability_ids.borrow_mut().edit().insert(key, id);
         id
     }
 

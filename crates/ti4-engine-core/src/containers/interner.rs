@@ -1,5 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
+use super::shared::Shared;
+
 /// How many texts a table keeps in its private suffix before they are sealed into a new shared base.
 const LOCAL_MAX: usize = 64;
 
@@ -62,9 +64,10 @@ fn empty_base() -> Arc<Base> {
 /// changes and an index is never reused.
 ///
 /// State-owned, not process-global (docs/todo/D2-prereqs.md D2-3): the table is a sealed, shared
-/// **base** (`Arc`) plus a short private **local** suffix. A clone is one refcount bump and a copy of
-/// the suffix (empty right after [`Self::compact`], which `intern` also does by itself every 64 new
-/// texts); two clones that go on interning diverge, each resolving its own texts and the shared
+/// **base** (`Arc`) plus a short **local** suffix of its lineage. A clone is two refcount bumps: the
+/// suffix is shared until one of the clones interns a new text, which copies it first (it is empty
+/// right after [`Self::compact`], which `intern` also does by itself every 64 new texts; in the
+/// browser build a clone copies the suffix); two clones that go on interning diverge, each resolving its own texts and the shared
 /// base and nothing of the other's. Equality is by content in index order, never by pointer: equal
 /// histories give equal tables.
 ///
@@ -73,12 +76,27 @@ fn empty_base() -> Arc<Base> {
 #[derive(Clone)]
 pub struct Interner {
     base: Arc<Base>,
-    local: Vec<Arc<[u8]>>,
+    /// The suffix, shared by the clones until one of them interns a new text ([`Shared`]; a clone and its drop were one allocation and
+    /// one reference count per text of the suffix, up to `LOCAL_MAX` of them).
+    local: Shared<Vec<Arc<[u8]>>>,
+}
+
+/// The empty suffix: one shared allocation for every table that has none (an empty `Vec` in the browser build, which allocates nothing).
+fn empty_local() -> Shared<Vec<Arc<[u8]>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static EMPTY: OnceLock<Shared<Vec<Arc<[u8]>>>> = OnceLock::new();
+        EMPTY.get_or_init(|| Shared::new(Vec::new())).clone()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Shared::new(Vec::new())
+    }
 }
 
 impl Default for Interner {
     fn default() -> Self {
-        Self { base: empty_base(), local: Vec::new() }
+        Self { base: empty_base(), local: empty_local() }
     }
 }
 
@@ -107,7 +125,7 @@ impl Interner {
     #[must_use]
     pub fn sealed<'a>(items: impl IntoIterator<Item = &'a [u8]>) -> Self {
         let items: Vec<Arc<[u8]>> = items.into_iter().map(Arc::from).collect();
-        Self { base: Arc::new(Base::of(items)), local: Vec::new() }
+        Self { base: Arc::new(Base::of(items)), local: empty_local() }
     }
 
     /// The index of `bytes`, adding it when new. `None` when it is new and the table already holds
@@ -123,7 +141,7 @@ impl Interner {
             self.compact();
         }
         let i = self.len() as u32;
-        self.local.push(Arc::from(bytes));
+        self.local.edit().push(Arc::from(bytes));
         Some(i)
     }
 
@@ -188,7 +206,8 @@ impl Interner {
         if self.local.is_empty() {
             return;
         }
-        self.base = Arc::new(Base::grown(&self.base, std::mem::take(&mut self.local)));
+        let local = std::mem::replace(&mut self.local, empty_local()).into_inner();
+        self.base = Arc::new(Base::grown(&self.base, local));
     }
 
     /// How many texts are in the private suffix (what a clone has to copy).
@@ -215,7 +234,7 @@ impl Interner {
         let mut from = 0;
         if Arc::ptr_eq(&self.base, &earlier.base) {
             from = self.base.items.len().min(earlier.len());
-            let shared = self.local.iter().zip(&earlier.local).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+            let shared = if Shared::ptr_eq(&self.local, &earlier.local) { self.local.len() } else { self.local.iter().zip(earlier.local.iter()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count() };
             from = (from + shared).min(earlier.len());
         }
         (from as u32..earlier.len() as u32).all(|i| self.get(i) == earlier.get(i))
@@ -263,6 +282,36 @@ mod tests {
         assert_eq!(t.get(2), Some(&b""[..]));
         assert_eq!(t.get(3), None);
         assert_eq!(t.len(), 3);
+    }
+
+    /// docs/MCTS_CORE_SPEED.md: a clone shares the suffix (no copy, one count); a new text in one lineage leaves the other as it was; the
+    /// codes, `==`, `extends` and the `Debug` text (which the state hash prints) are those of a table with a private suffix.
+    #[test]
+    fn a_clone_shares_the_suffix_and_a_new_text_stays_in_its_lineage() {
+        let mut a = Interner::default();
+        for i in 0..5u32 {
+            a.intern(format!("t{i}").as_bytes(), CAP);
+        }
+        let mut b = a.clone();
+        assert!(Shared::ptr_eq(&a.local, &b.local), "the suffix is shared");
+        assert_eq!(a, b);
+        assert!(a.extends(&b) && b.extends(&a));
+        assert_eq!(b.intern(b"t3", CAP), Some(3), "a known text copies nothing");
+        assert!(Shared::ptr_eq(&a.local, &b.local));
+        assert_eq!(b.intern(b"only b", CAP), Some(5));
+        assert_eq!(a.intern(b"only a", CAP), Some(5));
+        assert_eq!((a.len(), b.len()), (6, 6));
+        assert_eq!((a.get(5), b.get(5)), (Some(&b"only a"[..]), Some(&b"only b"[..])));
+        assert_eq!((a.find(b"only b"), b.find(b"only a")), (None, None));
+        assert_ne!(a, b);
+        assert!(!a.extends(&b) && !b.extends(&a));
+        assert_eq!(format!("{a:?}"), "Interner { len: 6, local: 6 }");
+        // A compaction of one lineage leaves the other's suffix whole, and the empty table of `default` is never written to.
+        let c = b.clone();
+        b.compact();
+        assert_eq!((b.local_len(), c.local_len()), (0, 6));
+        assert_eq!(b, c);
+        assert_eq!(Interner::default().len(), 0);
     }
 
     #[test]

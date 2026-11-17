@@ -14,6 +14,7 @@ mod interner;
 mod log;
 mod opt32;
 mod set;
+mod shared;
 mod small_list;
 mod sorted_map;
 
@@ -26,5 +27,6 @@ pub use interner::Interner;
 pub use log::Log;
 pub use opt32::Opt32;
 pub use set::{Set, SeatSet};
+pub use shared::Shared;
 pub use small_list::SmallList;
 pub use sorted_map::SortedMap;

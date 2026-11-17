@@ -450,7 +450,7 @@ fn yin_unported(sx: &Sx<'_>, who: Seat, spots: &[(System, crate::generated::Plan
 pub fn dannel(sx: &mut Sx<'_>, who: Seat, key: u32) -> Flow {
     use crate::rules::invasion::fight::FightFacts;
     use crate::rules::invasion::yin_hero::{YinFacts, YinHero};
-    let Some(roster) = sx.table.facts.plays.as_ref().and_then(|p| p.roster) else { return gap_flow(sx, TurnGap::NoRoster) };
+    let Some(roster) = sx.table.facts.plays.roster() else { return gap_flow(sx, TurnGap::NoRoster) };
     let scope = reach::scope_of(sx.kernel);
     let Some(infantry) = crate::kernel::fx_strategy::placed_unit(sx.state, sx.kernel, scope, roster, who, UnitBaseType::Infantry) else { return gap_flow(sx, TurnGap::NoRoster) };
     let stock = crate::query::fleet::remaining_all(sx.state, scope, who, infantry).min(3);
