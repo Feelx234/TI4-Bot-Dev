@@ -4,7 +4,7 @@
 answers.jsonl, MANIFEST.json). Workers: 5 baseline; 9-10 while the 1-minute load is < 12 at two checks (and no train_reach.py runs); back to 5 when the reach agent
 trains. A change of workers restarts the generator (resume by table id) at most every 20 minutes."""
 import json, os, subprocess, sys, time
-D = "/root/deploytmp/diversity"; V = f"{D}/v5d"; BIN = f"{D}/bin/mcts_tables"
+D = "/root/deploytmp/diversity"; V = f"{D}/v5d"; BIN = f"{D}/bin-int/mcts_tables"  # speed-int build (-22% CPU/game), user 2026-11-17
 def nlines(p):
     try: return sum(1 for _ in open(p))
     except Exception: return 0
@@ -42,7 +42,7 @@ while p.poll() is None:
     elif time.time() - last_t > 900:  # no finished game for 15 minutes: every worker is stuck (or the games are huge): drop the in-flight tables and restart
         hung = inflight(); p.terminate(); p.wait(60); drop_hung(hung); print(time.strftime("%H:%M"), "STALL: dropped", len(hung), "tables", hung, flush=True)
         p = start(cur); last = time.time(); last_n, last_t = nlines(f"{V}/results.jsonl"), time.time(); continue
-    if free_gb() < 45:
+    if free_gb() < 30:
         p.terminate(); p.wait(60); open(f"{V}/DISK_LOW", "w").write(str(free_gb())); print(time.strftime("%H:%M"), "DISK LOW, stopped", flush=True); break
     CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0
     w = CAP or (6 if busy() else 14)
