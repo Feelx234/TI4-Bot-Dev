@@ -18,7 +18,12 @@ ITEMS = {
     5: "marvel_flagship=true,raise_fleet_pool=5",
 }
 ARMS = {"ref": None, "i1": ITEMS[1], "i2": ITEMS[2], "i3": ITEMS[3], "i4": ITEMS[4], "i34": ITEMS[3] + "," + ITEMS[4], "i5": ITEMS[5],
-        "v10": "VERSION"}
+        "v10": "VERSION",
+        # item 3 without the weaker Imperial draft bonus (the +12 stays, no yield): the Imperial priority and the retake only
+        "i3b": "mecatol_imperial_priority=true,mecatol_retake=true"}
+# The v10 candidates after the item arms (items 3 and 4 as specified lowered the rule bots' VP: dropped), as overrides on version 9.
+ARMS["v10a"] = ",".join([ITEMS[1], ITEMS[2], ITEMS[5]])
+ARMS["v10b"] = ",".join([ITEMS[1], ITEMS[2], ITEMS[5], ARMS["i3b"]])
 arm, workers = sys.argv[1], sys.argv[2]
 n = int(sys.argv[3]) if len(sys.argv) > 3 else 480
 first = int(sys.argv[4]) if len(sys.argv) > 4 else 0

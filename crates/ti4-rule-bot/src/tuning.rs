@@ -325,21 +325,26 @@ pub const V10_ITEMS: &[(u8, &str, &str)] = &[
     (1, "close_first", "true"),
     (2, "reserve_round", "true"),
     (2, "lead_reserve_fix", "true"),
+    (5, "marvel_flagship", "true"),
+    (5, "raise_fleet_pool", "5"),
+];
+
+/// The item 3 and 4 knobs, staged but NOT in [`v10`]: their 480-seed arms lowered the rule bots' VP (docs/MCTS_RB_V10.md). `--bot-set`
+/// with these values reproduces those arms.
+pub const V10_DROPPED: &[(u8, &str, &str)] = &[
     (3, "mecatol_imperial_priority", "true"),
     (3, "imperial_ready_bonus", "6"),
     (3, "imperial_yield", "true"),
     (3, "mecatol_retake", "true"),
     (4, "mecatol_guard", "true"),
     (4, "mecatol_camp", "true"),
-    (5, "marvel_flagship", "true"),
-    (5, "raise_fleet_pool", "5"),
 ];
 
-/// Version 10, **staging only** (user decision 2026-11-17: items 1-5 of `docs/STUDY_OBJECTIVES.md`; [`BOT_VERSION`] and
-/// [`MAX_BOT_VERSION`] stay, the browser host refuses it): version 9 plus every knob of [`V10_ITEMS`]: the closing activation or research
-/// first, the bought-objective reserve kept all round (and the Leadership `lead_reserve_fix`), the Imperial draft rule, the Mecatol guard
-/// and camper scoring, the flagship for Engineer a Marvel and five fleet tokens for Raise a Fleet. Reached through `bot_version=10` in
-/// the self-play harness and `--bot-version 10` in the MCTS binaries.
+/// Version 10, **staging only** (user decision 2026-11-17: items 1-5 of `docs/STUDY_OBJECTIVES.md`, of which items 1, 2 and 5 are kept;
+/// [`BOT_VERSION`] and [`MAX_BOT_VERSION`] stay, the browser host refuses it): version 9 plus every knob of [`V10_ITEMS`]: the closing
+/// activation or research first, the bought-objective reserve kept all round (and the Leadership `lead_reserve_fix`), the flagship for
+/// Engineer a Marvel and five fleet tokens for Raise a Fleet. Items 3 and 4 ([`V10_DROPPED`]) stay staged knobs. Reached through
+/// `bot_version=10` in the self-play harness and `--bot-version 10` in the MCTS binaries.
 #[must_use]
 pub fn v10() -> Tuning {
     let mut t = v9();
@@ -627,24 +632,17 @@ mod tests {
             assert!((t.imperial_ready_bonus - 12.0).abs() < f64::EPSILON && t.raise_fleet_pool == 0, "v{v}");
         }
         let v10 = for_version(10);
-        assert!(v10.close_first && v10.reserve_round && v10.lead_reserve_fix && v10.imperial_yield && v10.mecatol_retake);
-        assert!(v10.mecatol_imperial_priority && v10.mecatol_guard && v10.mecatol_camp && v10.marvel_flagship);
-        assert!((v10.imperial_ready_bonus - 6.0).abs() < f64::EPSILON && v10.raise_fleet_pool == 5);
-        let back = Tuning {
-            close_first: false,
-            reserve_round: false,
-            lead_reserve_fix: false,
-            mecatol_imperial_priority: false,
-            imperial_ready_bonus: 12.0,
-            imperial_yield: false,
-            mecatol_retake: false,
-            mecatol_guard: false,
-            mecatol_camp: false,
-            marvel_flagship: false,
-            raise_fleet_pool: 0,
-            ..v10
-        };
+        assert!(v10.close_first && v10.reserve_round && v10.lead_reserve_fix && v10.marvel_flagship && v10.raise_fleet_pool == 5);
+        // Items 3 and 4 were dropped after their arms (docs/MCTS_RB_V10.md): staged, off in v10.
+        assert!(!v10.imperial_yield && !v10.mecatol_retake && !v10.mecatol_imperial_priority && !v10.mecatol_guard && !v10.mecatol_camp);
+        assert!((v10.imperial_ready_bonus - 12.0).abs() < f64::EPSILON);
+        let back = Tuning { close_first: false, reserve_round: false, lead_reserve_fix: false, marvel_flagship: false, raise_fleet_pool: 0, ..v10 };
         assert_eq!(back, for_version(9), "v10 = v9 + the item knobs only");
+        let mut dropped = v10;
+        for (_, key, value) in V10_DROPPED {
+            dropped.set_key(key, value).unwrap();
+        }
+        assert_ne!(dropped, v10, "the dropped knobs are real knobs");
         let mut t = Tuning::default();
         t.set_key("bot_version", "10").unwrap();
         assert_eq!(t, v10);
