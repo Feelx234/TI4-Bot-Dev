@@ -14,7 +14,6 @@ use std::sync::Arc;
 use ti4_engine_core::choice::Choice;
 use ti4_engine_core::seen::Seen;
 use ti4_mcts_features::encode::{self, Encoded, Encoder, Layout, MAX_OBJ, MAX_SYS};
-use ti4_mcts_features::npy;
 use ti4_mcts_net::{Net, Scratch};
 use ti4_engine_search::agent::{RuleBotAgent, SeatAgent};
 use ti4_engine_search::chance::SearchRng;
@@ -608,10 +607,7 @@ impl NetEvaluator {
             _ => return Err("net: no decision".into()),
         };
         self.enc.encode_into(&seen, &choice, &mut self.buf);
-        let e = &mut self.buf;
-        for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
-            *v = npy::f16_round(*v);
-        }
+        ti4_mcts_net::round_inputs(&mut self.buf);
         let out = self.net.forward_value(&self.buf, &mut self.scratch);
         self.passes += 1;
         let win = out.win_probs();
@@ -668,10 +664,7 @@ impl NetEvaluator {
     /// The forward pass of the encoding in `self.buf` and the evaluation of its rows `candidates`.
     fn evaluate_buf(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], _key: u64) -> Result<Evaluation, String> {
         let seen = pos.seen().ok_or("net: the position asks no question")?;
-        let e = &mut self.buf;
-        for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
-            *v = npy::f16_round(*v);
-        }
+        ti4_mcts_net::round_inputs(&mut self.buf);
         crate::speed::note_eval(&self.buf, _key);
         let out = match self.cache.as_mut() {
             None => {

@@ -13,7 +13,6 @@ use ti4_engine_search::agent::RuleBotAgent;
 use ti4_engine_search::chance::SearchRng;
 use ti4_engine_search::{Position, determinize};
 use ti4_mcts_features::encode::{self, Encoded, Encoder};
-use ti4_mcts_features::npy;
 use ti4_mcts_net::{GAIN_CLASSES, Net, Scratch, softmax};
 
 use crate::canon::{MoveKey, candidates};
@@ -137,10 +136,7 @@ impl Greedy {
     pub(crate) fn evaluate(&mut self, pos: &Position, choice: &Choice) -> Option<([f32; SEATS], Option<[f32; SEATS]>)> {
         let seen = pos.seen()?;
         self.enc.encode_into(&seen, choice, &mut self.buf);
-        let e = &mut self.buf;
-        for v in e.sys.iter_mut().chain(e.seat.iter_mut()).chain(e.obj.iter_mut()).chain(e.glob.iter_mut()).chain(e.opt.iter_mut()) {
-            *v = npy::f16_round(*v);
-        }
+        ti4_mcts_net::round_inputs(&mut self.buf);
         let out = self.spec.net.forward_value(&self.buf, &mut self.scratch);
         if out.gain.len() < SEATS * GAIN_CLASSES {
             return None;

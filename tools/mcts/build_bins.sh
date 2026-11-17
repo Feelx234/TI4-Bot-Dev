@@ -9,6 +9,7 @@
 #
 # Env: CARGO_TARGET_DIR (default /root/deploytmp/mcts-v3-target), JOBS (default 3).
 # The binaries refuse nothing at run time: run them only on a CPU with AVX2 + FMA (any x86-64-v3 machine).
+# The net fuses multiply-adds by default here (TI4_NET_FMA=0: the separate numerics of a baseline build; docs/MCTS_SPEED_FMA.md).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=${1:-/root/deploytmp/mcts-data/bin-v3}
