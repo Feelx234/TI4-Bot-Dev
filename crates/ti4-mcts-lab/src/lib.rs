@@ -147,13 +147,17 @@ pub fn bot_version() -> u32 {
     }
 }
 
-/// `--bot-version N` of a lab binary's arguments: installs it ([`set_bot_version`]) and returns the version played.
+/// `--bot-version N` of a lab binary's arguments: installs it ([`set_bot_version`]) and returns the version played. Without the
+/// flag, a binary whose version is still unset plays the research default `ti4_mcts::seats::DEFAULT_BOT_VERSION` (v10), not the
+/// shipped version (`--bot-version 6` = the shipped tuning).
 ///
 /// # Errors
 /// A value that is not a known version.
 pub fn bot_version_from_args(args: &[String]) -> Result<u32, String> {
     if let Some(text) = args.iter().position(|a| a == "--bot-version").and_then(|i| args.get(i + 1)) {
         set_bot_version(text.parse().map_err(|_| format!("--bot-version {text}: not a number"))?)?;
+    } else if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        set_bot_version(ti4_mcts::seats::DEFAULT_BOT_VERSION)?;
     }
     Ok(bot_version())
 }

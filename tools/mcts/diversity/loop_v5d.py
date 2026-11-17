@@ -6,7 +6,9 @@ recorded as v5, every second checkpoint the 960 bench) with hgate=1,reach=1 on t
 The v3 loop (loop.py) stays as the explicit control. usage: loop_v5.py [CK=2500] [--consumed N]   state: /root/deploytmp/diversity/loop5/state.json (resumable)"""
 import json, os, re, subprocess, sys, time, shutil, datetime
 D = "/root/deploytmp/diversity"; L = f"{D}/loop5d"; V = f"{D}/v5d"; VB = f"{D}/v5b"; VC = f"{D}/v5c"; R = "/root/deploytmp/reach"; T = "/root/TI4-Bot-Dev/.claude/worktrees/diversity-1/tools/mcts"
-BIN = f"{D}/bin/mcts_tables"; PY = "/root/mcts-venv/bin/python"; TD = f"{T}/diversity"
+BIN = os.environ.get("LOOP_BIN", f"{D}/bin-int2/mcts_tables"); PY = "/root/mcts-venv/bin/python"; TD = f"{T}/diversity"
+RB = os.environ.get("LOOP_BOT_VERSION", "10")  # rule bot v10 = the default since 2026-11-17 (docs/MCTS_INT_V10.md); 9 = the old -S files
+SFX = "" if RB == "9" else f"v{RB}"  # bench files b960/big-<name>-S<SFX>: a v10 bench never reuses a v9 file (reference and arm share the version)
 CK = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 2500
 os.makedirs(L, exist_ok=True); ST = f"{L}/state.json"
 def nlines(p):
@@ -23,7 +25,7 @@ def link_baselines():
 def hg(net):
     return ",hgate=1,reach=1" if ("/reach/nets/" in net or f"{D}/nets/" in net or "/newkinds/" in net or "-k2" in net or "/tokensplit/" in net) else ""
 def run_tables(tb, res, workers="4", extra=(), env=None):
-    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", workers, "--bot-version", "9", "--no-support-trade", "--rule-leadership-multi", "--game-timeout", "1800", "--max-decisions", "15000", *extra],
+    subprocess.run(["nice", "-n", "5", BIN, "--tables", tb, "--out", res, "--workers", workers, "--bot-version", RB, "--no-support-trade", "--rule-leadership-multi", "--game-timeout", "1800", "--max-decisions", "15000", *extra],
                    env=dict(os.environ, TI4_MCTS_CARD_SET="te", TI4_REACH_CACHE="1", **(env or {})), stderr=open(res + ".log", "a"))
 def evaluate(name, net, prev):
     tb = f"{L}/eval-{name}.tables.jsonl"; res = f"{L}/eval-{name}.jsonl"
@@ -40,14 +42,14 @@ def evaluate_rot(k, net, prev):
     s = subprocess.run(["python3", f"{TD}/eval_summary.py", res], capture_output=True, text=True).stdout.strip()
     open(f"{d}/summary", "w").write(s); open(f"{d}/done", "w").write("1"); return json.loads(s)
 def bench(kind, name, net, n):
-    res = f"{L}/{kind}-{name}-S.jsonl"; tb = f"{L}/{kind}-{name}-S.tables.jsonl"   # -H: heuristics + leaders on (bot version 9)
-    if os.path.exists(f"{L}/{kind}-{name}-S.done"): return res
+    res = f"{L}/{kind}-{name}-S{SFX}.jsonl"; tb = f"{L}/{kind}-{name}-S{SFX}.tables.jsonl"   # -H: heuristics + leaders on (bot version RB)
+    if os.path.exists(f"{L}/{kind}-{name}-S{SFX}.done"): return res
     rows = []
     for i in range(n):
         p = (i // 24) % 4 if kind == "b960" else i % 4; seats = ["rule"] * 4; seats[p] = f"mcts:net={net},sims=64/16,m=8,gumbel=0,lead=product{hg(net)}"
         rows.append({"id": f"{kind}-{name}-{i}", "seed": (1000000 if kind == "b960" else 6100000) + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
     open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows); run_tables(tb, res)
-    open(f"{L}/{kind}-{name}-S.done", "w").write("1"); return res
+    open(f"{L}/{kind}-{name}-S{SFX}.done", "w").write("1"); return res
 def pd(a, b): return json.loads(subprocess.run(["python3", f"{TD}/paired_diff.py", a, b], capture_output=True, text=True).stdout)
 def reshard():
     old = [f"{VB}/shards", f"{D}/v5/shards"]

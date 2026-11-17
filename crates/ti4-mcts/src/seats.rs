@@ -84,13 +84,21 @@ pub fn bot_version() -> u32 {
     }
 }
 
-/// `--bot-version N` of a binary's arguments: installs it ([`set_bot_version`]) and returns the version played.
+/// The rule bot version of the research binaries when neither `--bot-version` nor an earlier [`set_bot_version`] chose one (user
+/// decision 2026-11-17, docs/MCTS_INT_V10.md): v10 for the harness, the generators and the benches. The shipped version of the alpha
+/// server and the browser ([`ti4_rule_bot::tuning::BOT_VERSION`]) is a separate constant and does not follow this one.
+pub const DEFAULT_BOT_VERSION: u32 = 10;
+
+/// `--bot-version N` of a binary's arguments: installs it ([`set_bot_version`]) and returns the version played. Without the flag, a
+/// binary whose version is still unset plays [`DEFAULT_BOT_VERSION`] (`--bot-version 6` = the shipped tuning).
 ///
 /// # Errors
 /// A value that is not a known version.
 pub fn bot_version_from_args(args: &[String]) -> Result<u32, String> {
     if let Some(text) = args.iter().position(|a| a == "--bot-version").and_then(|i| args.get(i + 1)) {
         set_bot_version(text.parse().map_err(|_| format!("--bot-version {text}: not a number"))?)?;
+    } else if BOT_VERSION.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        set_bot_version(DEFAULT_BOT_VERSION)?;
     }
     bot_set_from_args(args)?;
     Ok(bot_version())

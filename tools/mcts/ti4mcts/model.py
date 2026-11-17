@@ -56,8 +56,9 @@ class Config:
     obj_dim: int = 16
     kind_dim: int = 16
     head_hidden: int = 64
-    #: The readout of the joint tokens: "attn" (learned attention pooling, weights format 2) or "mean" (masked mean, format 1).
-    pool: str = "attn"
+    #: The readout of the joint tokens: "mean" (masked mean, format 1; the default since 2026-11-17, every shipped net is mean) or "attn"
+    #: (learned attention pooling, weights format 2: pass pool="attn" / `--pool-mode attn` explicitly).
+    pool: str = "mean"
     #: Learned (fixed) pooling queries of `pool = "attn"`; one more query is computed from the actor's seat and the global token.
     pool_queries: int = 3
     #: The greedy head (docs/MCTS_GREEDY_VALUE.md): per seat, 6 class logits of the victory points gained until the end of the round

@@ -273,7 +273,7 @@ class Export(Tmp):
 
     def test_a_config_without_pool_is_a_mean_net(self):
         """Weights written before the `pool` field (format 1, run-v1/v2) load as the mean readout."""
-        self.assertEqual(Config().pool, "attn")
+        self.assertEqual(Config().pool, "mean")
         self.assertEqual(Config.from_dict({"d": 16, "heads": 2}).pool, "mean")
         s = data.Shard(synth.write_synthetic(self.tmp / "s", 40, seed=9))
         net = Net(s.schema, Config(d=16, heads=2, ff=32, pool="mean"))
