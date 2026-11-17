@@ -326,4 +326,64 @@ mod tests {
         // The knob off: nothing held back.
         assert_eq!(kept(3, false), None);
     }
+
+    /// The early return of [`keep`] (docs/MCTS_RULEBOT_SPEED.md): a question that offers neither a card play nor a purge holds nothing
+    /// back, with the secret held and the hand short (the case the filter would answer with every option, i.e. `None`).
+    #[test]
+    fn a_question_without_a_card_play_or_a_purge_holds_nothing_back() {
+        let menu = Choice::new(
+            PlayerId::new("a"),
+            "take an action",
+            vec![ChoiceOption::labelled("tactical", "action", "tactical"), ChoiceOption::labelled("pass", "action", "pass")],
+        );
+        let mut state = game(&["a", "b"]);
+        state.round = 3;
+        {
+            let seat = state.player_mut(&PlayerId::new("a")).expect("seat");
+            seat.secret_objectives = vec![SecretObjectiveId::new("fsn")];
+            seat.action_cards = vec![ActionCardId::new("abs"), ActionCardId::new("assassin"), ActionCardId::new("bribery")];
+        }
+        let mut knobs = crate::tuning::Tuning::default();
+        knobs.bw_enabled = true;
+        knobs.bw_holdings = true;
+        let mut probe = KeepProbe(Some(Vec::new()));
+        crate::tuning::with(knobs, || {
+            ti4_engine::choice::ask_private(&menu, &state, ContentStore::embedded(), POK, None, &mut probe).expect("legal");
+        });
+        assert_eq!(probe.0, None);
+    }
+
+    /// The scope numbers the per-decision memos are kept under (`memo_scope_at`): none outside a scope, one per scope and never the
+    /// same twice, only for the view the scope was opened on, and the outer scope's again after an inner one closed.
+    #[test]
+    fn a_memo_scope_number_names_one_scope_on_one_view() {
+        struct ScopeProbe;
+        impl Decider for ScopeProbe {
+            fn choose(&mut self, choice: &Choice) -> Result<ChoiceOption, IllegalChoice> {
+                Ok(choice.options[0].clone())
+            }
+            fn choose_seeing(&mut self, choice: &Choice, seen: &SeatObservation<'_>) -> Result<ChoiceOption, IllegalChoice> {
+                use crate::backward::{memo_scope_at, with_verdict_memo};
+                let view: &dyn SeatView = seen;
+                let at = std::ptr::from_ref(view).cast::<()>() as usize;
+                assert_eq!(memo_scope_at(at), None);
+                let (outer, elsewhere, inner, again) = with_verdict_memo(view, || {
+                    let outer = memo_scope_at(at);
+                    let inner = with_verdict_memo(view, || memo_scope_at(at));
+                    (outer, memo_scope_at(at + 1), inner, memo_scope_at(at))
+                });
+                assert!(outer.is_some() && inner.is_some());
+                assert_ne!(outer, inner);
+                assert_eq!(elsewhere, None);
+                assert_eq!(again, outer);
+                assert_eq!(memo_scope_at(at), None);
+                let next = with_verdict_memo(view, || memo_scope_at(at));
+                assert!(next.is_some() && next != outer && next != inner);
+                Ok(choice.options[0].clone())
+            }
+        }
+        let menu = Choice::new(PlayerId::new("a"), "take an action", vec![ChoiceOption::labelled("pass", "action", "pass")]);
+        let state = game(&["a", "b"]);
+        ti4_engine::choice::ask_private(&menu, &state, ContentStore::embedded(), POK, None, &mut ScopeProbe).expect("legal");
+    }
 }
