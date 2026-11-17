@@ -4,6 +4,6 @@
 cd "$(dirname "$0")"
 for arm in ${ARMS:-A D B C E F G}; do
   echo "$(date -u +%H:%M) start $arm"
-  python3 train_arm.py $arm --threads 4 ${SAMPLES:+--samples $SAMPLES}
+  python3 train_arm.py $arm --threads ${THREADS:-4} ${SAMPLES:+--samples $SAMPLES}
   echo "$(date -u +%H:%M) end $arm rc $?"
 done

@@ -23,7 +23,7 @@ O = "/root/deploytmp/strongdata-target"; D = "/root/deploytmp/diversity"; R = "/
 PY = "/root/mcts-venv/bin/python"; W5F = f"{R}/nets/reach-w5f/weights.t4w"; CK9 = f"{D}/nets/ck9/weights.t4w"
 OLD = [f"{F}/data/gen-a-train", f"{TE}/data/genb-train", f"{TE}/data/te-train", f"{D}/data/div-train"]
 V5 = [f"{D}/data/v5all-train", f"{D}/data/v5call-train", f"{D}/data/v5dall-train", f"{O}/data/v5dnew-train", "/root/deploytmp/u256gen/data/U-train"]
-HELD = [f"{R}/data/v5-held", f"{D}/data/div-held", f"{TE}/data/te-held", f"{F}/data/gen-a-held", f"{TE}/data/genb-held"]
+HELD = [f"{R}/data/v5-held"]   # the reach v5 held games only (the v3 held sets cost 10+ minutes per report on the crowded box; the arms are read with held_eval.py)
 STRONG_TRAIN = 824781; ALL_TRAIN = 4990470          # counts.json (13-kind records with a policy target, train dirs)
 SUBSET = round(STRONG_TRAIN / ALL_TRAIN, 4)
 
