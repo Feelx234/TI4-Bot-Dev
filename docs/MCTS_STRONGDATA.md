@@ -74,3 +74,12 @@ inside the v5 family; the v3 pool's seeds overlap v5d's, so classes are only app
 * Benches with one frozen binary (`bin/mcts_tables` = copy of the hazard-utility build, tip 8df658160 + tools-only commits; own-seat
   split ON, rule bots v9, S2 flags of loop5d): prior-only (net seat sims=1/1, 480 seeds), the S2 screen (net seat 64/16, 960 seeds),
   2,000 seeds for the best arm, a 2-vs-2 head-to-head with W5f; W5f re-run as the matched reference on the same binary.
+
+## 4. Status (interim, 2026-11-17 23:40 UTC)
+
+* W5f matched reference (frozen binary, own split ON): S2 960 = 77.4 % +- 1.4, VP 9.34, margin +1.81, won by R6 34.5 %, mean last round
+  6.79; prior-only (1/1) 480 = 66.0 % +- 2.2. Held: W5f ref4 1.1046 / 56.8 %, strong 1.0915 / 54.4 %, mixed 1.1002 / 54.2 %
+  (U 1.0893 on strong, C256 1.0916, W5e 1.0933, ck9 1.1025).
+* Trained: A (5,192 s), D (4,350 s). Training: B, C (2 threads each), then scratch F, G (16M samples = 62,500 steps, ~6 h each).
+* Running in the background: `tools/mcts/strongdata/run_all.sh` (two queues) and `eval_queue.sh` (held eval, prior 480, S2 960 per arm);
+  results land in `/root/deploytmp/strongdata-target/{held.json,bench/}`; summarize with `summarize.py s2 960 W5f A D B C F G`.
