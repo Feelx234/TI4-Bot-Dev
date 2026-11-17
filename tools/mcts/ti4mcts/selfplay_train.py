@@ -57,6 +57,9 @@ def selfplay_shards(gen_dirs: list[str | Path]) -> list[list[Path]]:
 def load_sp(path: Path, per_game: float) -> Shard:
     s = Shard(path)
     s.w_value = value_weights(s, per_game)
+    if "zo" in s.a:   # selected / grouped shard (docs/MCTS_STRONGDATA.md): the outcome rows travel with the selection
+        s.zo = s.a["zo"]
+        return s
     zo = path / "zo.npy"
     s.zo = read_array(path / "zo") if (zo.exists() or Path(str(zo) + ".gz").exists()) else None
     return s

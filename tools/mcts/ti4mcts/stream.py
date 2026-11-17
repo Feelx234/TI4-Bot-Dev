@@ -37,10 +37,10 @@ def find_shards(paths: list[str | Path]) -> list[Path]:
     found: list[Path] = []
     for p in paths:
         p = Path(p)
-        if (p / "schema.json").exists():
+        if (p / "schema.json").exists() or (p / "group.json").exists():
             found.append(p)
         elif p.is_dir():
-            found.extend(q for q in sorted(p.iterdir()) if (q / "schema.json").exists())
+            found.extend(q for q in sorted(p.iterdir()) if (q / "schema.json").exists() or (q / "group.json").exists())
     if not found:
         raise FileNotFoundError(f"no shard under {paths}")
     return sorted(found)
