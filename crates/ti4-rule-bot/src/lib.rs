@@ -324,24 +324,26 @@ fn pay_set(choice: &Choice, seen: &dyn View, me: &PlayerId, owed: i64) -> Option
     Some(picked)
 }
 
-/// How many Leadership tokens the bot buys: each one as the old purchase question decided it ([`pick_secondary`]'s rule: the pools
-/// below [`tuning::enough_tokens`], nothing saved for a build, six influence kept while Mecatol Rex is in reach), with the pools and the
-/// spare influence the tokens before it leave.
+/// How many Leadership tokens the bot buys: each one as the old purchase question decided it ([`pick_secondary`]'s rule,
+/// [`wants_token`]: the pools below [`tuning::enough_tokens`], nothing saved for a build, six influence kept while Mecatol Rex is in
+/// reach), with the pools and the spare influence the tokens before it leave; at least [`tuning::lead_min_buy`] tokens (the caller
+/// lowers the count to what the influence pays).
+///
+/// The pools include the tokens the seat already holds when the purchase opens: at the primary that is the three free tokens it just
+/// gained, so the primary stops three tokens earlier than a secondary in the same position (docs/MCTS_RB_TOKENS.md).
 fn purchase_count(choice: &Choice, seen: &dyn View, me: &PlayerId, each: i64, min: u8, max: u8) -> u8 {
     let _ = choice;
     let Some(seat) = seen.seat(me) else { return min };
     let available = seen.available_spend(me, Spend::Influence);
-    let saving = reserved_resources(seen, me) > 0
-        || (transport_plan(seen, me).is_some() && home_builder_ahead(seen, me))
-        || (seen.round() <= 1 && secondary_to_come(seen, me, StrategyCardKind::Warfare) && seat.strategic_tokens > 0);
+    let saving = token_saving(seen, me);
+    let floor = u8::try_from(tuning::lead_min_buy().max(0)).unwrap_or(u8::MAX).max(min);
     let wanted_fleet = fleet_wanted(seen, me);
     let (mut tactic, mut fleet, mut strategic) = (seat.tactic_tokens, seat.fleet_tokens, seat.strategic_tokens);
     let mut buy = 0u8;
     while buy < max {
-        let spare = available - each * i64::from(buy + 1);
-        let pools = tactic + strategic;
-        let wants = pools < tuning::enough_tokens() && !saving && (!mecatol_in_reach(seen, me) || spare >= 6);
-        if !wants && buy >= min {
+        let before = available - each * i64::from(buy);
+        let wants = wants_token(seen, me, tactic + strategic, before, each, saving);
+        if !wants && buy >= floor {
             break;
         }
         buy += 1;
@@ -355,6 +357,28 @@ fn purchase_count(choice: &Choice, seen: &dyn View, me: &PlayerId, each: i64, mi
         }
     }
     buy
+}
+
+/// Whether a round-1 build plan saves the planets a Leadership purchase would exhaust (reserved resources, the transport plan with a
+/// home build to come, another seat's Warfare secondary in round 1). Always false with [`tuning::lead_saving`] off.
+fn token_saving(seen: &dyn View, me: &PlayerId) -> bool {
+    tuning::lead_saving()
+        && (reserved_resources(seen, me) > 0
+            || (transport_plan(seen, me).is_some() && home_builder_ahead(seen, me))
+            || (seen.round() <= 1
+                && secondary_to_come(seen, me, StrategyCardKind::Warfare)
+                && seen.seat(me).is_some_and(|seat| seat.strategic_tokens > 0)))
+}
+
+/// The rule for one more Leadership token at `each` influence, with `pools` tactic plus strategy tokens and `available` influence
+/// before it: the pools below [`tuning::enough_tokens`], not `saving`, and [`tuning::lead_mecatol_reserve`] influence left after it
+/// while Mecatol Rex is in reach. With [`tuning::lead_reserve_fix`] the reserve applies only while it could still pay the custodians
+/// this round (`available` at least the reserve, no Blood Ties).
+fn wants_token(seen: &dyn View, me: &PlayerId, pools: i32, available: i64, each: i64, saving: bool) -> bool {
+    let reserve = tuning::lead_mecatol_reserve();
+    let reserve_applies =
+        mecatol_in_reach(seen, me) && (!tuning::lead_reserve_fix() || (available >= reserve && !blood_ties(seen, me)));
+    pools < tuning::enough_tokens() && !saving && (!reserve_applies || available - each >= reserve)
 }
 
 /// The id the bot answers `choice` with: [`multi_answer`] for a multi-pick when it sees the position, else the picked option's
@@ -3691,25 +3715,16 @@ fn pick_secondary(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usi
     }
     if prompt.contains("influence for a command token") {
         // Keep six influence for the custodians only while Mecatol Rex is within reach, and stop
-        // once the pools are full enough to use.
-        let spare = seen.available_spend(me, Spend::Influence)
-            - ti4_engine::strategy_cards::INFLUENCE_PER_TOKEN;
+        // once the pools are full enough to use; nothing while a round-1 plan still needs its
+        // planets (paying influence exhausts planets whose resources the build needs).
         let pools = seen
             .seat(me)
             .map_or(0, |seat| seat.tactic_tokens + seat.strategic_tokens);
-        // Nor while a round-1 plan still needs its planets' resources (they pay influence too).
-        // (Paying influence exhausts planets whose resources the build needs, so any purchase
-        // can spoil it while the build is still to come.)
-        let saving = reserved_resources(seen, me) > 0
-            || (transport_plan(seen, me).is_some() && home_builder_ahead(seen, me))
-            // Another seat's Warfare secondary still to come in round 1: its home build.
-            || (seen.round() <= 1
-                && secondary_to_come(seen, me, StrategyCardKind::Warfare)
-                && seen.seat(me).is_some_and(|seat| seat.strategic_tokens > 0));
+        let available = seen.available_spend(me, Spend::Influence);
+        let each = ti4_engine::strategy_cards::INFLUENCE_PER_TOKEN;
         return answer(
-            pools < tuning::enough_tokens()
-                && !saving
-                && (!mecatol_in_reach(seen, me) || spare >= 6),
+            (tuning::lead_min_buy() > 0 && available >= each)
+                || wants_token(seen, me, pools, available, each, token_saving(seen, me)),
         );
     }
     None
@@ -6006,5 +6021,30 @@ mod tests {
         assert_eq!(purchase_count(&choice, &seen, &me(), 3, 0, 1), 0, "ten tokens: enough");
         let ids = pay_set(&choice, &seen, &me(), 3).expect("three trade goods pay one token");
         assert_eq!(ids, vec!["trade_good", "trade_good", "trade_good"], "the decline is not an atom");
+    }
+
+    /// The Leadership purchase knobs (docs/MCTS_RB_TOKENS.md): defaults buy as before, `enough_tokens`, `lead_mecatol_reserve` and
+    /// `lead_min_buy` move the count.
+    #[test]
+    fn the_purchase_knobs_move_the_count_and_the_defaults_keep_it() {
+        let (mut state, hub, _, _) = board();
+        let seat = state.player_mut(&me()).expect("seat");
+        seat.trade_goods = 15;
+        seat.tactic_tokens = 6;
+        seat.strategic_tokens = 2;
+        let seen = observe(&state, &hub);
+        let choice = Choice::new(me(), "buy command tokens", vec![ChoiceOption::decline()]);
+        let count = |t: tuning::Tuning| tuning::with(t, || purchase_count(&choice, &seen, &me(), 3, 0, 5));
+        let base = tuning::for_version(9);
+        assert_eq!(count(base), 0, "eight tokens: enough");
+        let all = tuning::Tuning { enough_tokens: 99, lead_mecatol_reserve: 0, ..base };
+        assert_eq!(count(all), 5, "no cap, no reserve: as many as asked");
+        let capped = tuning::Tuning { enough_tokens: 10, lead_mecatol_reserve: 0, ..base };
+        assert_eq!(count(capped), 2, "up to ten tokens");
+        let reserve = tuning::Tuning { enough_tokens: 99, lead_mecatol_reserve: 100, ..base };
+        let in_reach = mecatol_in_reach(&seen, &me());
+        assert_eq!(count(reserve), if in_reach { 0 } else { 5 }, "the reserve only while Mecatol Rex is in reach");
+        let floor = tuning::Tuning { lead_min_buy: 3, ..base };
+        assert_eq!(count(floor), 3, "the floor buys past the cap");
     }
 }

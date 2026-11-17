@@ -183,6 +183,10 @@ tuning! {
     prod_slot_fill: bool = false, "v7 staged production knob (off): with resources to spare (rich) a non-fighter ship weighs 25 % more per slot, so free slots take capital ships first";
     prod_dock_activation: bool = false, "v7 staged production knob (off): when the action pick would otherwise pass or play a card, a seat with a tactic token and 5 spare resources activates one more dock system of its own for production";
     prod_dock_spare: i64 = 5, "v7 staged (prod_dock_activation): spare resources a dock activation needs";
+    lead_min_buy: i32 = 0, "Leadership staging (0 in every version; docs/MCTS_RB_TOKENS.md): tokens a purchase always buys while the influence pays for them, whatever enough_tokens, lead_saving and the Mecatol reserve say";
+    lead_mecatol_reserve: i64 = 6, "Leadership staging (6 in every version): influence a purchase keeps back while Mecatol Rex is in reach (the custodians' six)";
+    lead_saving: bool = true, "Leadership staging (true in every version): no token bought while a round-1 build plan saves its planets (reserved resources, transport plan, Warfare secondary to come)";
+    lead_reserve_fix: bool = false, "Leadership staging (off in every version): the Mecatol reserve applies only when it could still pay the custodians this round (influence before the purchase at least the reserve, no Blood Ties)";
 }
 
 /// The rule bot's behaviour version that new games play. Version 1 is the bot before the
@@ -358,6 +362,10 @@ fn v1() -> Tuning {
         expansion_rounds: crate::EXPANSION_ROUNDS,
         plenty_resources: crate::PLENTY_RESOURCES,
         enough_tokens: crate::ENOUGH_TOKENS,
+        lead_min_buy: 0,
+        lead_mecatol_reserve: 6,
+        lead_saving: true,
+        lead_reserve_fix: false,
         objective_round: crate::objectives::OBJECTIVE_ROUND,
         complete_value: crate::objectives::COMPLETE_VALUE,
         progress_value: crate::objectives::PROGRESS_VALUE,
@@ -551,6 +559,16 @@ mod tests {
         assert!(t.set_key("nope", "1").is_err());
         with(t, || assert!((win_margin() - 0.9).abs() < f64::EPSILON));
         assert!((win_margin() - crate::WIN_MARGIN).abs() < f64::EPSILON);
+    }
+
+    /// The Leadership purchase knobs (docs/MCTS_RB_TOKENS.md) keep the purchase of every version as it was.
+    #[test]
+    fn leadership_purchase_knobs_are_off_in_every_version() {
+        for v in 1..=9 {
+            let t = for_version(v);
+            assert_eq!(t.enough_tokens, crate::ENOUGH_TOKENS, "v{v}");
+            assert_eq!((t.lead_min_buy, t.lead_mecatol_reserve, t.lead_saving, t.lead_reserve_fix), (0, 6, true, false), "v{v}");
+        }
     }
 
     #[test]
