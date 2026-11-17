@@ -253,16 +253,25 @@ pub fn multi_answer(choice: &Choice, seen: &dyn SeatView) -> Option<String> {
     let multi = choice.multi_pick.as_ref()?;
     let me = seen.bound_seat().clone();
     let observed = seen.observed();
+    // Bot version 10 (item 2, `reserve_round`): what a bought objective keeps is paid last and not spent on tokens.
+    let reserve = tuning::reserve_round().then(|| objectives::Reserve::of(seen, &me)).filter(|r| !r.is_empty());
     match multi.kind.as_str() {
-        "payment" => pay_set(choice, observed, &me, multi.owed).map(|ids| ids.join("+")),
+        "payment" => pay_set(choice, observed, &me, multi.owed, reserve.as_ref()).map(|ids| ids.join("+")),
         "purchase" => {
             let [min, max] = multi.buy.unwrap_or([0, 0]);
+            let spare = reserve
+                .as_ref()
+                .map(|r| objectives::spare_influence(&objectives::ready_planets(observed, &me), objectives::trade_goods(observed, &me), r));
             let mut buy = purchase_count(choice, observed, &me, multi.owed, min, max);
+            if let Some(spare) = spare {
+                let affordable = u8::try_from((spare / multi.owed.max(1)).max(0)).unwrap_or(u8::MAX);
+                buy = buy.min(affordable).max(min);
+            }
             loop {
                 if buy == 0 {
                     return Some("buy:0".to_owned());
                 }
-                if let Some(ids) = pay_set(choice, observed, &me, multi.owed * i64::from(buy)) {
+                if let Some(ids) = pay_set(choice, observed, &me, multi.owed * i64::from(buy), reserve.as_ref()) {
                     return Some(std::iter::once(format!("buy:{buy}")).chain(ids).collect::<Vec<_>>().join("+"));
                 }
                 if buy <= min {
@@ -277,7 +286,7 @@ pub fn multi_answer(choice: &Choice, seen: &dyn SeatView) -> Option<String> {
 
 /// The atoms that pay `owed`, one [`pick_pay`] at a time on what is left (a trade good or commodity once per one spent), each kept
 /// only while it can still complete the bill with the rest. `None` when they cannot cover it.
-fn pay_set(choice: &Choice, seen: &dyn View, me: &PlayerId, owed: i64) -> Option<Vec<String>> {
+fn pay_set(choice: &Choice, seen: &dyn View, me: &PlayerId, owed: i64, reserve: Option<&objectives::Reserve>) -> Option<Vec<String>> {
     let repeat = choice.multi_pick.as_ref().map(|m| m.repeat.clone()).unwrap_or_default();
     let worth = |o: &ChoiceOption| payload_f64(o, "worth").unwrap_or(0.0);
     // The atoms, a repeatable one once per unit held.
@@ -303,7 +312,11 @@ fn pay_set(choice: &Choice, seen: &dyn View, me: &PlayerId, owed: i64) -> Option
         }
         let mut step = choice.clone();
         step.options = viable.clone();
-        let at = pick_pay(&step, seen, me).unwrap_or(0);
+        let at = match reserve {
+            Some(r) => objectives::pick_pay(&step, seen, r),
+            None => pick_pay(&step, seen, me),
+        }
+        .unwrap_or(0);
         let atom = viable.get(at)?.clone();
         owed_left -= worth(&atom);
         picked.push(atom.id.clone());
@@ -833,6 +846,9 @@ fn mecatol_in_reach(seen: &dyn View, me: &PlayerId) -> bool {
 /// it has the six influence for them, and carriers that can reach the system bring ground forces
 /// past any defence there (no hostile fleet it cannot clearly beat).
 fn mecatol_takeable(seen: &dyn View, me: &PlayerId) -> bool {
+    if seen.custodians_removed() && tuning::mecatol_retake() {
+        return mecatol_retakeable(seen, me);
+    }
     if seen.custodians_removed()
         || (!blood_ties(seen, me) && seen.available_spend(me, Spend::Influence) < 6)
     {
@@ -846,6 +862,48 @@ fn mecatol_takeable(seen: &dyn View, me: &PlayerId) -> bool {
         return false;
     }
     activation_value(seen, me, &mr) >= tuning::mecatol_bonus()
+}
+
+/// Bot version 10 (item 3, [`tuning::mecatol_retake`]): a Mecatol Rex that a rival holds (custodians gone) could be won by an activation
+/// now: a tactic token, no own token on the system, the fight there not lost and ground forces enough to land on the planet.
+fn mecatol_retakeable(seen: &dyn View, me: &PlayerId) -> bool {
+    let Some(mr) = mecatol_system(seen) else { return false };
+    let planet = PlanetId::new(MECATOL);
+    let holder = seen.system(&mr).planet_control.get(&planet).cloned();
+    if holder.is_none() || holder.as_ref() == Some(me) {
+        return false;
+    }
+    if seen.seat(me).is_none_or(|s| s.tactic_tokens <= 0) || seen.systems_with_token(me).contains(&mr) {
+        return false;
+    }
+    if activation_value(seen, me, &mr) < 0.0 {
+        return false;
+    }
+    let (_, ground) = objectives::reach(seen, me, &mr);
+    objectives::taken_planets(seen, me, &mr, ground).contains(&planet)
+}
+
+/// Bot version 10 (item 3, [`tuning::imperial_yield`]): a rival holds Mecatol Rex and still has a strategy card to draft this round (it
+/// drafts after the seat, so Imperial would score it the point).
+pub(crate) fn mecatol_holder_drafts_later(seen: &dyn View, me: &PlayerId) -> bool {
+    let Some(mr) = mecatol_system(seen) else { return false };
+    let Some(holder) = seen.system(&mr).planet_control.get(&PlanetId::new(MECATOL)).cloned() else { return false };
+    if &holder == me {
+        return false;
+    }
+    let players = seen.players().len();
+    let per_seat = if players <= 4 { 2 } else { 1 };
+    seen.seat(&holder).is_some_and(|s| s.strategy_cards.len() < per_seat)
+}
+
+/// Bot version 10 (item 4, [`tuning::mecatol_camp`], the `mecatol_camper` head's +2 for activating Mecatol Rex): the extra worth of an
+/// activation of `system` when it is Mecatol Rex's system and the seat lands there (`lands`) or holds it with ships that could come.
+pub(crate) fn mecatol_camp_bonus(seen: &dyn View, me: &PlayerId, system: &SystemId, lands: bool) -> f64 {
+    if !tuning::mecatol_camp() || mecatol_system(seen).as_ref() != Some(system) {
+        return 0.0;
+    }
+    let reinforce = holds_mecatol(seen, me) && movable_for(seen, me, system).iter().any(|m| is_ship(seen, &m.unit));
+    if lands || reinforce { 2.0 } else { 0.0 }
 }
 
 /// Bot version 5 candidate ([`tuning::mecatol_imperial_priority`]): the seat holds Mecatol Rex
@@ -2059,7 +2117,8 @@ fn pick_action(
         .fold(f64::NEG_INFINITY, f64::max);
     // Imperial waits while Mecatol Rex could still be taken: played after landing there, it
     // scores the point.
-    let hold_imperial = !holds_mecatol(seen, me) && mecatol_in_reach(seen, me);
+    let hold_imperial = !holds_mecatol(seen, me)
+        && (mecatol_in_reach(seen, me) || (tuning::mecatol_retake() && mecatol_takeable(seen, me)));
     let strategic = choice
         .options
         .iter()
@@ -3143,6 +3202,9 @@ fn pick_produce_biased(
     {
         return Some(index);
     }
+    if let Some(index) = marvel_build(choice, seen, me) {
+        return Some(index);
+    }
     let (ships, ground) = own_counts(seen, me);
     let enough_ground = enough_ground(seen, me);
     let carriers = seen
@@ -3588,7 +3650,76 @@ fn fleet_wanted(seen: &dyn View, me: &PlayerId) -> i32 {
     } else {
         0
     };
-    tuning::fleet_tokens_wanted().max(i32::try_from(stack).unwrap_or(i32::MAX) - armada)
+    let wanted = tuning::fleet_tokens_wanted().max(i32::try_from(stack).unwrap_or(i32::MAX) - armada);
+    // Bot version 10 (item 5, `raise_fleet_pool`): five ships in one system need five fleet tokens.
+    let pool = tuning::raise_fleet_pool();
+    if pool > 0 && objective_open(seen, me, "raise_fleet") {
+        return wanted.max(pool);
+    }
+    wanted
+}
+
+/// Whether the public objective `alias` is revealed and the seat has not scored it.
+fn objective_open(seen: &dyn View, me: &PlayerId, alias: &str) -> bool {
+    !seen.scored_by(me).iter().any(|o| o.as_str() == alias)
+        && seen
+            .revealed_objective_progress_imagining(me, &ti4_engine::objectives::Imagined::NONE)
+            .iter()
+            .any(|c| c.alias == alias)
+}
+
+/// Bot version 10 (item 5, [`tuning::marvel_flagship`]): Engineer a Marvel is revealed and unscored, and the seat has no flagship or war
+/// sun on the board, so building the flagship meets it.
+pub(crate) fn marvel_open(seen: &dyn View, me: &PlayerId) -> bool {
+    tuning::marvel_flagship()
+        && !seen.board().values().flat_map(|s| s.units.iter()).any(|u| {
+            &u.owner == me && unit_type(seen, u.type_id.as_str()).is_some_and(|t| matches!(t.base_type(), "flagship" | "warsun"))
+        })
+        && objective_open(seen, me, "engineer_marvel")
+}
+
+/// The cost of the seat's flagship (`None`: the faction has none in the catalogue).
+pub(crate) fn flagship_cost(seen: &dyn View, me: &PlayerId) -> Option<f64> {
+    let faction = faction(seen, me);
+    ti4_content::units::catalogue(seen.content(), seen.sources())
+        .values()
+        .find(|t| t.base_type() == "flagship" && t.faction() == Some(faction.as_str()))
+        .map(|t| t.cost())
+}
+
+/// Bot version 10 (item 5): whether activating `system` builds the flagship for Engineer a Marvel: [`marvel_open`], an own dock there, no
+/// hostile ship, the flagship's cost spare, and a fleet token for one more ship in that system.
+pub(crate) fn marvel_dock(seen: &dyn View, me: &PlayerId, system: &SystemId, spare: i64) -> bool {
+    if !marvel_open(seen, me) || !has_own_production(seen, me, system) || has_hostile_ships(seen, me, system) {
+        return false;
+    }
+    let Some(cost) = flagship_cost(seen, me) else { return false };
+    let ships = seen
+        .system(system)
+        .units
+        .iter()
+        .filter(|u| &u.owner == me && unit_type(seen, u.type_id.as_str()).is_some_and(|t| t.is_ship() && !t.is_fighter()))
+        .count();
+    let fleet = seen.seat(me).map_or(0, |s| usize::try_from(s.fleet_tokens).unwrap_or(0));
+    #[expect(clippy::cast_precision_loss, reason = "a handful of resources")]
+    let affordable = spare as f64 >= cost;
+    affordable && ships < fleet
+}
+
+/// Bot version 10 (item 5): the production option that builds the flagship (or a war sun) while [`marvel_open`], when it is offered,
+/// affordable and within fleet supply.
+fn marvel_build(choice: &Choice, seen: &dyn View, me: &PlayerId) -> Option<usize> {
+    if !marvel_open(seen, me) {
+        return None;
+    }
+    choice.options.iter().position(|o| {
+        o.kind == "produce"
+            && payload_str(o, "unit").and_then(|id| unit_type(seen, id)).is_some_and(|k| matches!(k.base_type(), "flagship" | "warsun"))
+            && payload_f64(o, "fleet_excess_after").unwrap_or(0.0) <= 0.0
+            && payload_f64(o, "available_resources").is_none_or(|available| {
+                payload_f64(o, "owed").or_else(|| payload_f64(o, "cost")).is_none_or(|cost| cost <= available)
+            })
+    })
 }
 
 /// Redistribution ("tactic|fleet|strategy"): the fleet pool at [`fleet_wanted`], the rest split
@@ -6019,7 +6150,7 @@ mod tests {
             buy: Some([0, 1]),
         });
         assert_eq!(purchase_count(&choice, &seen, &me(), 3, 0, 1), 0, "ten tokens: enough");
-        let ids = pay_set(&choice, &seen, &me(), 3).expect("three trade goods pay one token");
+        let ids = pay_set(&choice, &seen, &me(), 3, None).expect("three trade goods pay one token");
         assert_eq!(ids, vec!["trade_good", "trade_good", "trade_good"], "the decline is not an atom");
     }
 
@@ -6046,5 +6177,164 @@ mod tests {
         assert_eq!(count(reserve), if in_reach { 0 } else { 5 }, "the reserve only while Mecatol Rex is in reach");
         let floor = tuning::Tuning { lead_min_buy: 3, ..base };
         assert_eq!(count(floor), 3, "the floor buys past the cap");
+    }
+
+    // -- bot version 10 (docs/MCTS_RB_V10.md) --
+
+    /// v10 item 5: Raise a Fleet revealed and unscored keeps `raise_fleet_pool` fleet tokens; off (v9) and once scored, as before.
+    #[test]
+    fn v10_raise_a_fleet_keeps_five_fleet_tokens_only_with_the_knob() {
+        let (mut state, hub, _, _) = board();
+        state.round = 3;
+        state.revealed_objectives.push(ti4_model::id::ObjectiveId::new("raise_fleet"));
+        let v9 = tuning::for_version(9);
+        let on = Tuning { raise_fleet_pool: 5, ..v9 };
+        let wanted = |state: &GameState, t: Tuning| tuning::with(t, || fleet_wanted(&observe(state, &hub), &me()));
+        assert_eq!(wanted(&state, v9), FLEET_TOKENS_WANTED);
+        assert_eq!(wanted(&state, on), 5);
+        state.scored_objectives.entry(me()).or_default().insert(ti4_model::id::ObjectiveId::new("raise_fleet"));
+        assert_eq!(wanted(&state, on), FLEET_TOKENS_WANTED, "scored: no more need");
+    }
+
+    /// v10 item 5: Engineer a Marvel open, a dock with the flagship's cost spare: the dock is worth an activation and its production
+    /// builds the flagship first; never with the knob off or once a flagship is on the board.
+    #[test]
+    fn v10_the_flagship_is_built_for_engineer_a_marvel() {
+        let (mut state, hub, centre, planet) = board();
+        state.round = 3;
+        state.revealed_objectives.push(ti4_model::id::ObjectiveId::new("engineer_marvel"));
+        state.system_mut(&centre).planet_control.insert(planet.clone(), me());
+        put_on_planet(&mut state, &centre, &planet, "spacedock", &me(), 1);
+        state.player_mut(&me()).expect("seat").trade_goods = 12;
+        state.player_mut(&me()).expect("seat").fleet_tokens = 3;
+        let seen = observe(&state, &hub);
+        let cost = flagship_cost(&seen, &me()).expect("the seat's faction has a flagship");
+        let faction = faction(&seen, &me());
+        let flagship = ti4_content::units::catalogue(seen.content(), seen.sources())
+            .values()
+            .find(|t| t.base_type() == "flagship" && t.faction() == Some(faction.as_str()))
+            .map(|t| t.id().to_owned())
+            .expect("flagship id");
+        let produce = |unit: &str, cost: f64| {
+            ChoiceOption::labelled(format!("build|{unit}|1"), "produce", unit)
+                .with("unit", unit)
+                .with("owed", cost)
+                .with("cost", cost)
+                .with("count", 1)
+                .with("available_resources", 12)
+        };
+        let choice = Choice::new(
+            me(),
+            "produce",
+            vec![produce("infantry", 1.0), produce("cruiser", 2.0), produce(&flagship, cost), ChoiceOption::decline()],
+        );
+        let v9 = tuning::for_version(9);
+        let on = Tuning { marvel_flagship: true, ..v9 };
+        tuning::with(v9, || {
+            assert!(!marvel_dock(&seen, &me(), &centre, 12));
+            assert_eq!(marvel_build(&choice, &seen, &me()), None, "v9: the production pick decides by worth alone");
+        });
+        tuning::with(on, || {
+            assert!(marvel_dock(&seen, &me(), &centre, 12), "dock, {cost} spare, a fleet token");
+            assert!(!marvel_dock(&seen, &me(), &centre, 3), "not enough spare");
+            assert_eq!(pick_produce(&choice, &seen, &me()), Some(2), "the flagship first");
+        });
+        put(&mut state, &centre, &flagship, &me(), 1);
+        let seen = observe(&state, &hub);
+        tuning::with(on, || assert!(!marvel_open(&seen, &me()), "a flagship on the board meets it"));
+    }
+
+    /// v10 item 3: a rival's Mecatol Rex (custodians gone) is takeable with `mecatol_retake` when the seat's carrier brings ground forces
+    /// and no fleet defends it; never with the knob off (v9), and `mecatol_holder_drafts_later` reads the rival's remaining picks.
+    #[test]
+    fn v10_a_rivals_mecatol_rex_is_takeable_with_the_retake_knob() {
+        let hub = hub_with_centre("18");
+        let mut state = game(&["a", "b"]);
+        let mr = SystemId::new("18");
+        state.round = 4;
+        state.custodians_removed = true;
+        state.system_mut(&mr).planet_control.insert(PlanetId::new(MECATOL), foe());
+        let start = outer(&hub, 0);
+        put(&mut state, &start, "carrier", &me(), 1);
+        put(&mut state, &start, "infantry", &me(), 2);
+        state.player_mut(&me()).expect("seat").tactic_tokens = 2;
+        let v9 = tuning::for_version(9);
+        let on = Tuning { mecatol_retake: true, ..v9 };
+        let seen = observe(&state, &hub);
+        tuning::with(v9, || assert!(!mecatol_takeable(&seen, &me()), "v9: never once the custodians are gone"));
+        tuning::with(on, || assert!(mecatol_takeable(&seen, &me()), "two infantry land on an undefended Mecatol Rex"));
+        assert!(mecatol_holder_drafts_later(&seen, &me()), "the holder has not drafted yet");
+        state.player_mut(&foe()).expect("seat").strategy_cards =
+            vec![ti4_model::id::StrategyCardId::new("pok1leadership"), ti4_model::id::StrategyCardId::new("pok2diplomacy")];
+        let seen = observe(&state, &hub);
+        assert!(!mecatol_holder_drafts_later(&seen, &me()), "both cards drafted");
+        // A defending fleet the seat cannot beat: not takeable.
+        put(&mut state, &mr, "dreadnought", &foe(), 3);
+        let seen = observe(&state, &hub);
+        tuning::with(on, || assert!(!mecatol_takeable(&seen, &me()), "the fight would be lost"));
+    }
+
+    /// v10 item 4: `mecatol_camp` adds the camper head's +2 for activating Mecatol Rex when the seat lands there or holds it with ships to
+    /// bring; nothing elsewhere or with the knob off.
+    #[test]
+    fn v10_the_camper_bonus_is_for_mecatol_rex_only() {
+        let (mut state, hub, mr) = mecatol_hub(0);
+        let v9 = tuning::for_version(9);
+        let on = Tuning { mecatol_camp: true, ..v9 };
+        put(&mut state, &outer(&hub, 1), "cruiser", &me(), 1);
+        let seen = observe(&state, &hub);
+        tuning::with(v9, || assert!(mecatol_camp_bonus(&seen, &me(), &mr, true).abs() < f64::EPSILON));
+        tuning::with(on, || {
+            assert!((mecatol_camp_bonus(&seen, &me(), &mr, true) - 2.0).abs() < f64::EPSILON, "landing there");
+            assert!((mecatol_camp_bonus(&seen, &me(), &mr, false) - 2.0).abs() < f64::EPSILON, "held, a cruiser can come");
+            assert!(mecatol_camp_bonus(&seen, &me(), &outer(&hub, 1), true).abs() < f64::EPSILON, "not Mecatol Rex");
+        });
+    }
+
+    /// v10 item 2: with `reserve_round` the Leadership purchase leaves the influence Sway the Council keeps; v9 buys as before.
+    #[test]
+    fn v10_the_purchase_keeps_the_bought_objectives_influence() {
+        let (mut state, hub, _, _) = board();
+        state.round = 3;
+        state.phase = ti4_model::state::Phase::Action;
+        state.revealed_objectives.clear();
+        state.revealed_objectives.push(ti4_model::id::ObjectiveId::new("sway_council"));
+        let seat = state.player_mut(&me()).expect("seat");
+        seat.trade_goods = 11;
+        seat.tactic_tokens = 1;
+        seat.strategic_tokens = 1;
+        seat.fleet_tokens = 5;
+        let mut choice = Choice::new(
+            me(),
+            "buy command tokens for 3 influence each (up to 3)",
+            vec![
+                ChoiceOption::decline(),
+                ChoiceOption::labelled("trade_good", "pay", "spend a trade good").with("worth", 1).with("kind", "influence"),
+            ],
+        );
+        choice.multi_pick = Some(ti4_engine::wire::choice::MultiPick {
+            kind: "purchase".into(),
+            owed: 3,
+            repeat: [("trade_good".to_owned(), 11)].into_iter().collect(),
+            buy: Some([0, 3]),
+        });
+        struct Seeing(Tuning, Option<String>);
+        impl Decider for Seeing {
+            fn choose(&mut self, choice: &Choice) -> Result<ChoiceOption, IllegalChoice> {
+                Ok(choice.options[0].clone())
+            }
+            fn choose_seeing(&mut self, choice: &Choice, seen: &SeatObservation<'_>) -> Result<ChoiceOption, IllegalChoice> {
+                self.1 = tuning::with(self.0, || multi_answer(choice, seen));
+                Ok(choice.options[0].clone())
+            }
+        }
+        let bought = |t: Tuning| {
+            let mut probe = Seeing(t, None);
+            ti4_engine::choice::ask_private(&choice, &state, ContentStore::embedded(), POK, Some(&hub.galaxy), &mut probe).expect("legal");
+            probe.1.and_then(|id| id.split('+').find_map(|p| p.strip_prefix("buy:")?.parse::<u8>().ok()))
+        };
+        let v9 = tuning::for_version(9);
+        assert_eq!(bought(v9), Some(3), "v9: three tokens, the monument's influence spent");
+        assert_eq!(bought(Tuning { reserve_round: true, ..v9 }), Some(1), "eleven, eight kept: one token");
     }
 }

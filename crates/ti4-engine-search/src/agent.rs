@@ -110,6 +110,14 @@ impl RuleBotAgent {
             let seen = pos.seen().ok_or("the position asks nothing")?;
             let view = SeenView::new(&seen, &t.owners, t.content, t.sources, Some(&t.galaxy));
             let (picked, smart, _) = ti4_rule_bot::choose_explained_view(&rendered, Some(&view), seed, place, index);
+            // Rule bot version 10 (item 2, `reserve_round`, docs/MCTS_RB_V10.md): a payment is answered with the whole set the bot picks
+            // (`multi_answer`, the planets a bought objective needs paid last) instead of one atom the engine fills up.
+            if ti4_rule_bot::tuning::reserve_round()
+                && rendered.multi_pick.as_ref().is_some_and(|m| m.kind == "payment")
+                && let Some(id) = ti4_rule_bot::multi_answer(&rendered, &view)
+            {
+                return Ok((picked.min(rendered.options.len() - 1), id, smart, Some(ti4_rule_bot::backward::memory())));
+            }
             (picked, smart, Some(ti4_rule_bot::backward::memory()))
         } else {
             let (picked, smart, _) = ti4_rule_bot::choose_explained_view(&rendered, None, seed, place, index);

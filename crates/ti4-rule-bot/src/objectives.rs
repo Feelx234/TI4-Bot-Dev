@@ -247,6 +247,12 @@ pub fn goals(seen: &dyn SeatView, me: &PlayerId, imagined: &Imagined<'_>) -> Vec
     goals_uncached(seen, me, imagined)
 }
 
+/// [`goals`] on the real board (nothing imagined).
+#[must_use]
+pub fn goals_now(seen: &dyn SeatView, me: &PlayerId) -> Vec<Goal> {
+    goals(seen, me, &Imagined::NONE)
+}
+
 fn goals_uncached(seen: &dyn SeatView, me: &PlayerId, imagined: &Imagined<'_>) -> Vec<Goal> {
     let observed = seen.observed();
     let scored = observed.scored_by(me);
@@ -518,7 +524,7 @@ fn pick_produce(
 
 /// Payment keeping the reserve: a planet's value of the other kind counts in full while the
 /// reserve needs that kind, and trade goods are spent last while it needs them.
-fn pick_pay(choice: &Choice, seen: &dyn View, reserve: &Reserve) -> Option<usize> {
+pub(crate) fn pick_pay(choice: &Choice, seen: &dyn View, reserve: &Reserve) -> Option<usize> {
     let resources = choice
         .options
         .iter()
@@ -730,20 +736,41 @@ fn threatens_own(seen: &dyn View, me: &PlayerId, system: &SystemId) -> bool {
             .any(|s| *s == system.as_str())
 }
 
+/// Points of the objectives (not bought ones) that `after` meets and `before` did not, counted only in a category (public, secret)
+/// where `before` meets nothing yet: what an action would add to this round's scoring (bot version 10, item 1).
+#[must_use]
+pub fn closes(before: &[Goal], after: &[Goal]) -> f64 {
+    let (public_ready, secret_ready) = ready_points(before);
+    before
+        .iter()
+        .filter(|g| !g.bought && !g.satisfied)
+        .filter(|g| if g.secret { secret_ready <= 0.0 } else { public_ready <= 0.0 })
+        .filter(|old| after.iter().any(|g| g.alias == old.alias && g.secret == old.secret && g.satisfied))
+        .map(|g| g.points)
+        .sum()
+}
+
 /// One system's worth to activate from round three: the rule bot's value, plus what it does for
-/// the objectives, plus planets taken from a rival about to win; minus a fight that wins nothing.
-fn system_value(
+/// the objectives, plus planets taken from a rival about to win; minus a fight that wins nothing. Also the points the activation would
+/// close ([`closes`]; a fight lost or a fight that wins nothing closes none).
+fn system_value_closing(
     seen: &dyn SeatView,
     me: &PlayerId,
     system: &SystemId,
     before: &[Goal],
     leaders: &[PlayerId],
-) -> f64 {
+) -> (f64, f64) {
     let observed = seen.observed();
     let base = activation_value(observed, me, system);
     if base < 0.0 {
-        return base;
+        return (base, 0.0);
     }
+    // Bot version 10 (item 5): the dock that builds the flagship for Engineer a Marvel completes it.
+    let base = if crate::marvel_dock(observed, me, system, crate::spare_resources(observed, me)) {
+        base + tuning::complete_value()
+    } else {
+        base
+    };
     let (ships, ground) = reach(observed, me, system);
     let present = observed
         .system(system)
@@ -751,7 +778,7 @@ fn system_value(
         .iter()
         .any(|u| &u.owner == me && is_ship(observed, u));
     if !ships && !present && ground == 0 {
-        return base;
+        return (base, 0.0);
     }
     let planets = taken_planets(observed, me, system, ground);
     let systems = if ships && !present {
@@ -759,8 +786,8 @@ fn system_value(
     } else {
         Vec::new()
     };
-    let objective = if planets.is_empty() && systems.is_empty() {
-        0.0
+    let (objective, closed) = if planets.is_empty() && systems.is_empty() {
+        (0.0, 0.0)
     } else {
         let after = goals(
             seen,
@@ -771,7 +798,7 @@ fn system_value(
                 ..Imagined::default()
             },
         );
-        gain(before, &after)
+        (gain(before, &after), closes(before, &after))
     };
     let board = observed.system(system);
     let denied = planets
@@ -785,7 +812,8 @@ fn system_value(
         .count();
     #[expect(clippy::cast_precision_loss, reason = "a handful of planets")]
     let deny = tuning::deny_value() * denied as f64;
-    let mut value = base + objective + deny;
+    let camp = crate::mecatol_camp_bonus(observed, me, system, planets.iter().any(|p| p.as_str() == crate::MECATOL));
+    let mut value = base + objective + deny + camp;
     // A fight that takes nothing and protects nothing is not worth the ships any more.
     if has_hostile_ships(observed, me, system)
         && planets.is_empty()
@@ -794,15 +822,16 @@ fn system_value(
     {
         value = 0.0;
     }
-    value
+    (value, if value > 0.0 { closed } else { 0.0 })
 }
 
-/// Every system the seat could activate (no token of its own), valued by [`system_value`].
-fn values<'s>(
+/// Every system the seat could activate (no token of its own), valued by [`system_value_closing`], with the points each activation
+/// closes ([`closes`]).
+fn values_closing<'s>(
     seen: &dyn SeatView,
     me: &PlayerId,
     systems: impl IntoIterator<Item = &'s SystemId>,
-) -> Vec<(SystemId, f64)> {
+) -> Vec<(SystemId, f64, f64)> {
     let before = goals(seen, me, &Imagined::NONE);
     let leaders = rivals_about_to_win(seen.observed(), me);
     // Backward planning (backward/, knob bw_enabled): systems on the chosen plans' routes.
@@ -813,10 +842,8 @@ fn values<'s>(
         .into_iter()
         .map(|system| {
             let steer = bonus.get(system).copied().unwrap_or(0.0);
-            (
-                system.clone(),
-                system_value(seen, me, system, &before, &leaders) + steer,
-            )
+            let (value, closed) = system_value_closing(seen, me, system, &before, &leaders);
+            (system.clone(), value + steer, closed)
         })
         .collect()
 }
@@ -829,7 +856,22 @@ fn pick_activation(choice: &Choice, seen: &dyn SeatView, me: &PlayerId) -> Optio
         .filter(|o| o.kind == "activate")
         .map(|o| SystemId::new(&o.id))
         .collect();
-    let valued = values(seen, me, &ids);
+    let valued = values_closing(seen, me, &ids);
+    // Bot version 10 (item 1): an activation that alone meets an objective of a category with nothing met yet goes first.
+    if tuning::close_first()
+        && let Some(index) = choice
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.kind == "activate")
+            .filter_map(|(i, o)| valued.iter().find(|(s, _, _)| s.as_str() == o.id).map(|(_, v, c)| (i, *v, *c)))
+            .filter(|(_, v, c)| *c > 0.0 && *v > 0.0)
+            .max_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)).then(b.0.cmp(&a.0)))
+            .map(|(i, _, _)| i)
+    {
+        return Some(index);
+    }
+    let valued: Vec<(SystemId, f64)> = valued.into_iter().map(|(s, v, _)| (s, v)).collect();
     let scored: Vec<(usize, f64)> = choice
         .options
         .iter()
@@ -873,17 +915,9 @@ fn pick_action(
     {
         return Some(index);
     }
-    if crate::backward::verdict(seen, me).is_some_and(|v| v.plays(StrategyCardKind::Warfare))
-        && let Some(index) = play(StrategyCardKind::Warfare)
-    {
-        return Some(index);
-    }
     let out_of_tokens = observed
         .seat(me)
         .is_some_and(|seat| seat.tactic_tokens <= 0);
-    if out_of_tokens {
-        return None;
-    }
     let tokens = observed.systems_with_token(me);
     let systems: Vec<SystemId> = galaxy
         .system_ids()
@@ -891,11 +925,39 @@ fn pick_action(
         .map(SystemId::new)
         .filter(|system| !tokens.contains(system))
         .collect();
-    let worth = values(seen, me, &systems)
+    // Bot version 10 (item 1, close_first): an objective this round's means meet comes before everything else: the activation that
+    // alone meets one (pick_activation then takes that system), or the Technology primary when a research meets one.
+    let mut valued = None;
+    if tuning::close_first() {
+        if !out_of_tokens {
+            let all = values_closing(seen, me, &systems);
+            if all.iter().any(|(_, v, c)| *c > 0.0 && *v > 0.0) {
+                return Some(tactical);
+            }
+            valued = Some(all);
+        }
+        if research_closes(seen, me)
+            && let Some(index) = play(StrategyCardKind::Technology)
+        {
+            return Some(index);
+        }
+    }
+    if crate::backward::verdict(seen, me).is_some_and(|v| v.plays(StrategyCardKind::Warfare))
+        && let Some(index) = play(StrategyCardKind::Warfare)
+    {
+        return Some(index);
+    }
+    if out_of_tokens {
+        return None;
+    }
+    let worth = valued
+        .unwrap_or_else(|| values_closing(seen, me, &systems))
         .into_iter()
-        .map(|(_, v)| v)
+        .map(|(_, v, _)| v)
         .fold(f64::NEG_INFINITY, f64::max);
-    let hold_imperial = !holds_mecatol(observed, me) && mecatol_in_reach(observed, me);
+    // Bot version 10 (item 3, mecatol_retake): also while a rival's Mecatol Rex can be won this turn.
+    let hold_imperial = !holds_mecatol(observed, me)
+        && (mecatol_in_reach(observed, me) || (tuning::mecatol_retake() && mecatol_takeable(observed, me)));
     let strategic = choice
         .options
         .iter()
@@ -910,7 +972,11 @@ fn pick_action(
         .map(|(i, _)| i);
     let reserve = Reserve::of(seen, me);
     let keep_tokens = reserve.tokens > 0 && pool_tokens(observed, me) - 1 < reserve.tokens;
-    let needed = if keep_tokens {
+    let needed = if keep_tokens && tuning::reserve_round() {
+        // Bot version 10 (item 2): the tokens a bought objective costs stay until the status phase (an activation that meets an
+        // objective went first already with close_first).
+        f64::INFINITY
+    } else if keep_tokens {
         tuning::eager_worth() * 2.0
     } else {
         tuning::activation_threshold()
@@ -922,6 +988,21 @@ fn pick_action(
         Some(index) if worth < tuning::eager_worth() && rng.random_bool(0.25) => Some(index),
         _ => Some(tactical),
     }
+}
+
+/// Bot version 10 (item 1): no public objective is met, and a revealed technology objective is one research short (two while the
+/// seat holds an unplayed Technology card: its primary researches twice).
+fn research_closes(seen: &dyn SeatView, me: &PlayerId) -> bool {
+    let observed = seen.observed();
+    let goals = goals(seen, me, &Imagined::NONE);
+    if ready_points(&goals).0 > 0.0 {
+        return false;
+    }
+    let reach = if ready_card(observed, me, StrategyCardKind::Technology).is_some() { 2.0 } else { 1.0 };
+    let families = card_families(Some(StrategyCardKind::Technology));
+    goals
+        .iter()
+        .any(|g| !g.secret && !g.satisfied && !g.bought && families.contains(&g.family.as_str()) && g.gap() <= reach)
 }
 
 /// Presence objectives whose fixed board shape is known ([`Observed::objectives_implicating_system`]):
@@ -1149,8 +1230,13 @@ fn card_score(seen: &dyn SeatView, me: &PlayerId, card: &str, goals: &[Goal]) ->
             score += 30.0;
         }
         let public_ready = goals.iter().any(|g| !g.secret && g.satisfied);
-        if public_ready {
-            score += 12.0;
+        // Bot version 10 (item 3): the bonus is weaker, and none while a rival on Mecatol Rex still drafts (Imperial is its point).
+        if public_ready && !(tuning::imperial_yield() && crate::mecatol_holder_drafts_later(observed, me)) {
+            score += tuning::imperial_ready_bonus();
+        }
+        // Bot version 10 (item 4, the mecatol_camper head's draft score): Imperial while holding Mecatol Rex.
+        if tuning::mecatol_camp() && holds_mecatol(observed, me) {
+            score += 6.0;
         }
     }
     for family in card_families(kind) {
@@ -1224,6 +1310,25 @@ fn pick_research(choice: &Choice, seen: &dyn SeatView, me: &PlayerId) -> Option<
         }
     }
     let me = me.clone();
+    // Bot version 10 (item 1): a technology that meets an objective of a category with nothing met yet comes first.
+    if tuning::close_first() {
+        let before = goals(seen, &me, &Imagined::NONE);
+        let closing = choice
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| !o.is_decline() && o.kind != "pass")
+            .filter_map(|(i, o)| {
+                let technologies = vec![o.id.clone()];
+                let after = goals(seen, &me, &Imagined { technologies: &technologies, ..Imagined::default() });
+                let c = closes(&before, &after);
+                (c > 0.0).then_some((i, c))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+        if let Some((index, _)) = closing {
+            return Some(index);
+        }
+    }
     // Backward planning, technology preps: the technology a chosen plan's prep needs.
     if let Some(v) = crate::backward::verdict(seen, &me) {
         let wanted = v.techs();
@@ -1652,6 +1757,124 @@ mod tests {
         let mut on = tuning::Tuning::default();
         on.bw_enabled = true;
         assert_eq!(tuning::with(on, || picked(&state, None, &choice)), Some(1));
+    }
+
+    /// v10 item 1 (docs/MCTS_RB_V10.md): `closes` counts a newly met objective only in a category with nothing met yet, never a
+    /// bought one.
+    #[test]
+    fn v10_closes_counts_a_newly_met_objective_only_in_an_empty_category() {
+        let before = vec![goal("corner", 1.0, false, 3.0, 4.0), goal("monument", 1.0, true, 2.0, 8.0)];
+        let after = vec![goal("corner", 1.0, false, 4.0, 4.0), goal("monument", 1.0, true, 8.0, 8.0)];
+        assert!((closes(&before, &after) - 1.0).abs() < f64::EPSILON, "corner is met, the bought monument does not count");
+        let mut full = before.clone();
+        full.push(goal("expand", 1.0, false, 6.0, 6.0));
+        let mut full_after = after.clone();
+        full_after.push(goal("expand", 1.0, false, 6.0, 6.0));
+        assert!(closes(&full, &full_after).abs() < f64::EPSILON, "a public is met already: nothing closes");
+        let mut secret = goal("faa", 1.0, false, 3.0, 4.0);
+        secret.secret = true;
+        let mut secret_after = secret.clone();
+        secret_after.have = 4.0;
+        secret_after.satisfied = true;
+        assert!(
+            (closes(&[full[2].clone(), secret], &[full_after[2].clone(), secret_after]) - 1.0).abs() < f64::EPSILON,
+            "the secret slot is empty"
+        );
+    }
+
+    /// v10 item 1: with `close_first` a research that meets an objective is the pick; with the objective met already the knob changes
+    /// nothing.
+    #[test]
+    fn v10_close_first_researches_the_technology_that_meets_an_objective() {
+        use ti4_model::id::TechnologyId;
+        let mut state = game(&["a", "b"]);
+        round_three(&mut state);
+        state.revealed_objectives.push(ObjectiveId::new("develop"));
+        {
+            let seat = state.player_mut(&me()).expect("seat");
+            seat.technologies.clear();
+            for t in ["dd2", "st", "ps"] {
+                seat.technologies.insert(TechnologyId::new(t));
+            }
+        }
+        let choice = contextual(
+            Choice::new(
+                me(),
+                "research a technology",
+                vec![
+                    ChoiceOption::labelled("amd", "research", "amd").with("cost", 0i64),
+                    ChoiceOption::labelled("pds2", "research", "pds2").with("cost", 0i64),
+                ],
+            ),
+            "research_technology",
+            3,
+        );
+        let on = tuning::Tuning { close_first: true, ..tuning::for_version(9) };
+        assert_eq!(tuning::with(on, || picked(&state, None, &choice)), Some(1), "PDS II is the second unit upgrade");
+        state.player_mut(&me()).expect("seat").technologies.insert(TechnologyId::new("cv2"));
+        let off = tuning::for_version(9);
+        assert_eq!(tuning::with(on, || picked(&state, None, &choice)), tuning::with(off, || picked(&state, None, &choice)));
+    }
+
+    /// v10 item 1: with `close_first` the activation that completes an objective is the system activated.
+    #[test]
+    fn v10_close_first_activates_the_system_that_meets_an_objective() {
+        let cultural = one_planet_systems(|p| p.has_trait("cultural"));
+        let target = cultural[0].clone();
+        let other = one_planet_systems(|p| !p.has_trait("cultural"))[0].clone();
+        let (mut state, hub) = two_targets(&target, &other);
+        state.revealed_objectives.push(ObjectiveId::new("corner"));
+        for system in &cultural[1..4] {
+            let planet = PlanetId::new(planets(system)[0].id());
+            state.system_mut(&SystemId::new(system.clone())).planet_control.insert(planet, me());
+        }
+        let choice = activation(&hub);
+        let on = tuning::Tuning { close_first: true, ..tuning::for_version(9) };
+        assert_eq!(tuning::with(on, || picked(&state, Some(&hub), &choice)), Some(0), "the fourth cultural planet meets Corner the Market");
+    }
+
+    /// v10 item 3: the +12 for a met public objective is the knob `imperial_ready_bonus`, and `imperial_yield` drops it while a rival on
+    /// Mecatol Rex still drafts; item 4: `mecatol_camp` adds 6 while the seat holds Mecatol Rex.
+    #[test]
+    fn v10_imperial_draft_score_yields_to_a_rival_on_mecatol_and_camps() {
+        let mut state = game(&["a", "b"]);
+        round_three(&mut state);
+        state.phase = Phase::Strategy;
+        state.revealed_objectives.push(ObjectiveId::new("monument"));
+        state.player_mut(&me()).expect("seat").trade_goods = 9;
+        let mr = SystemId::new("18");
+        state.system_mut(&mr).planet_control.insert(PlanetId::new("mr"), foe());
+        struct Seeing(tuning::Tuning, f64);
+        impl Decider for Seeing {
+            fn choose(&mut self, choice: &Choice) -> Result<ChoiceOption, IllegalChoice> {
+                Ok(choice.options[0].clone())
+            }
+            fn choose_seeing(&mut self, choice: &Choice, seen: &SeatObservation<'_>) -> Result<ChoiceOption, IllegalChoice> {
+                self.1 = tuning::with(self.0, || {
+                    let goals = goals(seen, &me(), &Imagined::NONE);
+                    card_score(seen, &me(), "pok8imperial", &goals)
+                });
+                Ok(choice.options[0].clone())
+            }
+        }
+        let score = |state: &GameState, t: tuning::Tuning| {
+            let choice = Choice::new(me(), "choose a strategy card", vec![ChoiceOption::labelled("pok8imperial", "strategy_card", "imperial")]);
+            let mut probe = Seeing(t, f64::NAN);
+            ti4_engine::choice::ask_private(&choice, state, ContentStore::embedded(), POK, None, &mut probe).expect("legal");
+            probe.1
+        };
+        let v9 = tuning::for_version(9);
+        assert!((score(&state, v9) - 12.0).abs() < 1e-9, "v9: the met monument");
+        let half = tuning::Tuning { imperial_ready_bonus: 6.0, ..v9 };
+        assert!((score(&state, half) - 6.0).abs() < 1e-9);
+        let yielding = tuning::Tuning { imperial_yield: true, ..half };
+        assert!(score(&state, yielding).abs() < 1e-9, "the rival on Mecatol Rex drafts later");
+        state.player_mut(&foe()).expect("seat").strategy_cards =
+            vec![ti4_model::id::StrategyCardId::new("pok1leadership"), ti4_model::id::StrategyCardId::new("pok2diplomacy")];
+        assert!((score(&state, yielding) - 6.0).abs() < 1e-9, "the rival has drafted all its cards");
+        state.system_mut(&mr).planet_control.insert(PlanetId::new("mr"), me());
+        let camp = tuning::Tuning { mecatol_camp: true, ..yielding };
+        assert!((score(&state, camp) - score(&state, yielding) - 6.0).abs() < 1e-9, "holding Mecatol Rex: +6");
     }
 
     #[test]
