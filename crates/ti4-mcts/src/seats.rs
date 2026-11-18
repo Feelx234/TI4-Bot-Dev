@@ -727,8 +727,9 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
                 }
                 agent.greedy = Some(crate::greedy::Greedy::new(g));
             }
-            // Records only for plain search seats: a greedy seat, or a search whose value carries a goal bonus (`gw`), would teach goal play.
-            if let Some(net) = cx.record.filter(|_| cx.recorded.is_none_or(|r| r.contains(&seat)) && m.greedy.is_none() && bonus.is_none()) {
+            // Records only for plain search seats: a greedy seat, or a search whose value carries a goal bonus (`gw`), would teach goal play;
+            // a fake-opponent (turn-horizon) seat only with `fakeopp_record=1` (its targets are searched against a random opponent model).
+            if let Some(net) = cx.record.filter(|_| cx.recorded.is_none_or(|r| r.contains(&seat)) && m.greedy.is_none() && bonus.is_none() && fakeopp_recordable(m)) {
                 agent.recorder = Some(Recorder::new(seed, seed, net));
             }
             let (shared, handle) = Shared::new(agent);
@@ -752,6 +753,13 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
             out
         }
     }
+}
+
+/// Whether a recording run may record this MCTS seat as far as the fake-opponent search goes: a `fakeopp=1` seat only with
+/// `fakeopp_record=1` (docs/MCTS_TURNHORIZON_GENERATION.md); every other seat yes.
+#[must_use]
+pub fn fakeopp_recordable(m: &MctsSpec) -> bool {
+    m.cfg.fakeopp.is_none_or(|f| f.record)
 }
 
 /// The own-seat split rule of an MCTS seat (docs/MCTS_OWNSEAT.md): the table line's per-seat xp `"own_split"` when given, else the seat
@@ -926,5 +934,27 @@ mod own_split_tests {
         assert!(own_split_on(&off, 1));
         assert!(own_split_on(&SeatSpec::Rule, 2));
         crate::diversity::set_table_xp(Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod turnhorizon_record_tests {
+    use super::{NetCache, SeatSpec, fakeopp_recordable};
+
+    /// docs/MCTS_TURNHORIZON_GENERATION.md: a turn-horizon (fake-opponent) seat is not recorded unless `fakeopp_record=1`.
+    #[test]
+    fn a_fake_opponent_seat_is_recorded_only_with_the_record_key() {
+        let mut nets = NetCache::default();
+        let mut rec = |t: &str| match SeatSpec::parse(t, &mut nets).unwrap() {
+            SeatSpec::Mcts(m) => fakeopp_recordable(&m),
+            _ => panic!("{t}"),
+        };
+        assert!(rec("mcts"));
+        assert!(!rec("mcts:fakeopp=1,fakeopp_horizon=turn,fakeopp_blend=0"));
+        assert!(!rec("mcts:fakeopp=1,fakeopp_horizon=turn,fakeopp_blend=0,fakeopp_record=0"));
+        assert!(rec("mcts:fakeopp=1,fakeopp_horizon=turn,fakeopp_blend=0,fakeopp_record=1"));
+        drop(rec);
+        assert!(SeatSpec::parse("mcts:fakeopp=1,fakeopp_record=yes", &mut nets).is_err());
+        assert!(SeatSpec::parse("mcts:fakeopp_record=1", &mut nets).is_err());
     }
 }

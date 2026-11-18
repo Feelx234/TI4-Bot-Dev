@@ -232,6 +232,11 @@ fn main() {
                                 m.insert("finished".into(), json!(g.outcome.finished));
                                 m.insert("round".into(), json!(g.outcome.round));
                                 m.insert("error".into(), json!(g.error));
+                                // The seats that wrote records, only on a table with a fake-opponent seat (by default never recorded,
+                                // docs/MCTS_TURNHORIZON_GENERATION.md): every other line is unchanged.
+                                if record.is_some() && t.specs.iter().any(|sp| matches!(sp.base(), SeatSpec::Mcts(x) if x.cfg.fakeopp.is_some())) {
+                                    m.insert("recorded_seats".into(), json!(g.recorders.iter().map(|(s, _)| *s).collect::<Vec<_>>()));
+                                }
                                 if let (Some(dir), None) = (record, &g.error) {
                                     let zv = [z[0], z[1], z[2], z[3]];
                                     let mut w = ShardWriter::new();

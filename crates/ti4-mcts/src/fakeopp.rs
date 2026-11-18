@@ -75,6 +75,10 @@ pub struct FakeOppCfg {
     /// end) does not reuse its stored value but plays the leaf's last stretch again from its parent with a fresh random stream (other
     /// fake-opponent draws and dice) and backs up that new sample. Off (default): the stored value is backed up again, at no cost.
     pub resample: bool,
+    /// `fakeopp_record=1` (docs/MCTS_TURNHORIZON_GENERATION.md): a recording run (`mcts_tables --record`) writes this seat's training
+    /// records as for any plain search seat. Off (default): the seat is never recorded, because its action-phase policy targets come from
+    /// lines played against the random fake-opponent model, not against the real table.
+    pub record: bool,
 }
 
 /// Sequential halving across the searching seat's own turns (docs/MCTS_TURN_HALVING.md): stage 0 = the turn-horizon search's
@@ -107,7 +111,7 @@ pub const VP_WIN_SLOPE: f32 = 0.05;
 
 impl Default for FakeOppCfg {
     fn default() -> Self {
-        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0, real_opp: false, halving: None, resample: false }
+        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0, real_opp: false, halving: None, resample: false, record: false }
     }
 }
 
@@ -203,6 +207,13 @@ impl FakeOppCfg {
                 };
             }
             "fakeopp_resample" => self.resample = v == "1",
+            "fakeopp_record" => {
+                self.record = match v {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err(bad(&"want 1 or 0")),
+                }
+            }
             "fakeopp_horizon" => {
                 self.horizon = match v {
                     "round" => Horizon::Round,
