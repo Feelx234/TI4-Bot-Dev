@@ -43,6 +43,10 @@ Held-out (all 2,1xx held v5-family games, 251,641 records; `held_split.py`, `hel
 | long games | 1.126 -> 1.113 | 1.017 -> 1.024 | 0.232 -> 0.228 | -0.003 -> +0.026 |
 | short games | 1.084 -> 1.070 | 0.723 -> 0.694 | 0.453 -> 0.474 | -0.132 -> -0.114 |
 
+Controls, held-out (policy CE / value CE / BSS / overconfidence): C1 at round 7+ 1.261 / 0.727 / 0.441 / +0.005, C2 1.258 / 0.729 / 0.439 / +0.004;
+long games C1 1.113 / 1.015 / 0.234 / -0.002. The policy-CE gain is the fine-tune effect: C1 equals S in rounds 1-6. Only S's value head turns
+overconfident (+0.053 at round 7+ vs +0.005 for C1) and loses BSS late (0.425 vs 0.441).
+
 Bench S, 960 paired S2 seeds vs W5f (split off, matched reference b960-w5f-S2): win -5.74 +- 1.91 pp, won by round 6 -5.21 +- 1.89 pp,
 margin -0.45 +- 0.13, end round +0.13. The C1 / C2 benches and their held-out rows were still running at hand-back (`bench_sg.py C1|C2 --n 960`,
 `held_split.py C1=... C2=...`, then `bench_sg.py --report`).
