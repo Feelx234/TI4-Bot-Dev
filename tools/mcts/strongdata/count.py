@@ -8,7 +8,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import seatmap
 
-SM = "/root/deploytmp/strongdata-target/seatmap.npz"
+SM = os.environ.get("TI4_SEATMAP", "/root/deploytmp/strongdata-target/seatmap.npz")
 
 
 def read(p, name):
