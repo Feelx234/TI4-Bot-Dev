@@ -1,0 +1,229 @@
+<title>Opponent-Free Search Review</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: one reading column; the verdict first, then claim-by-claim sections; every table scrolls inside its own frame. */
+:root {
+  --bg: #f5f6f9; --surface: #ffffff; --fg: #1a2130; --muted: #586377; --rule: #d7dce6;
+  --accent: #1d6c76; --accent-soft: #e3f0f1; --warn: #a2461d; --warn-soft: #f8ebe3; --good: #2a7548; --good-soft: #e5f2ea;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151c; --surface: #19202a; --fg: #e3e7ee; --muted: #98a3b6; --rule: #2b3442;
+    --accent: #62bcc6; --accent-soft: #17303a; --warn: #e39062; --warn-soft: #3a2519; --good: #70c492; --good-soft: #183226;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151c; --surface: #19202a; --fg: #e3e7ee; --muted: #98a3b6; --rule: #2b3442;
+  --accent: #62bcc6; --accent-soft: #17303a; --warn: #e39062; --warn-soft: #3a2519; --good: #70c492; --good-soft: #183226;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 16px; line-height: 1.6; }
+.page { max-width: 880px; margin: 0 auto; padding-block: 36px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 40px; }
+header { display: flex; flex-direction: column; gap: 10px; }
+.eyebrow { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+h1 { font-family: var(--display); font-weight: 600; font-size: clamp(28px, 6vw, 40px); line-height: 1.12; margin: 0; text-wrap: balance; }
+h2 { font-family: var(--display); font-weight: 600; font-size: 23px; line-height: 1.25; margin: 0; text-wrap: balance; }
+h3 { font-family: var(--display); font-weight: 500; font-size: 17px; margin: 0; }
+p { margin: 0; max-width: 68ch; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.lede { font-size: 18px; color: var(--muted); }
+blockquote { margin: 0; padding: 14px 18px; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px;
+  font-size: 15px; color: var(--muted); }
+blockquote b { color: var(--fg); font-weight: 600; }
+.verdict { background: var(--accent-soft); border-radius: 8px; padding: 20px 22px; display: flex; flex-direction: column; gap: 12px; }
+.verdict h2 { color: var(--accent); }
+ol, ul { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; max-width: 70ch; }
+code { font-family: var(--mono); font-size: 0.88em; background: var(--surface); border: 1px solid var(--rule); border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
+td.n, th.n { text-align: right; white-space: nowrap; }
+tr.sum td { font-weight: 600; }
+.premises { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.premise { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.premise .tag { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--warn); font-weight: 600; }
+.premise p { font-size: 14.5px; }
+.kill { color: var(--warn); }
+.pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.pill.first { background: var(--good-soft); color: var(--good); }
+.pill.later { background: var(--warn-soft); color: var(--warn); }
+.pill.done { background: var(--accent-soft); color: var(--accent); }
+.note { font-size: 14px; color: var(--muted); }
+footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--rule); padding-top: 16px; display: flex; flex-direction: column; gap: 6px; }
+</style>
+
+<div class="page">
+<header>
+  <div class="eyebrow">TI4 search bot · adversarial design review · 2026-11-18</div>
+  <h1>A tree search without opponent turns</h1>
+  <p class="lede">Felix proposes a search that plans several own turns ahead while the enemies only take fake turns. This page restates the plan, argues for it with our numbers, attacks it, and says what to measure before any engine work.</p>
+</header>
+
+<blockquote><b>The proposal.</b> A tree search where opponent turns are not simulated. At each opponent a three-way split: strategy card 1, strategy card 2, other. The enemy does a fake turn: "other" does nothing, a card does nothing except open its secondary for the searching seat. The own turns are planned in detail, perhaps 3 deep and 3 wide. The enemies never change the board. The value head gets tokens for the enemies' choices; a student net (root board + enemy tokens) is trained against a teacher net that sees the real state.</blockquote>
+
+<section class="verdict">
+  <h2>Verdict</h2>
+  <ol>
+    <li><b>The diagnosis is right.</b> Two thirds of the tree's depth go to other seats' questions, so 6.2 % of the simulations see the own next turn. A tree of own decisions is the structural answer, and keeping the secondaries exact is well chosen.</li>
+    <li><b>The plan as written is not the right next step.</b> It rests on three premises nobody has measured, and the light analysis here speaks against one of them.</li>
+    <li><b>The real insight is "search over own turns with a cheap interlude".</b> "Enemies never change the board" is one way to make the interlude cheap. The tokens and the teacher-student training are the expensive and least supported part.</li>
+    <li><b>Most of the value needs no engine-core work.</b> The dummy seats of the solo line already are fake opponents inside the search's forks.</li>
+    <li><b>Order:</b> three cheap tests first (about 20 core-hours, 3-4 days of code), each with a kill rule.</li>
+  </ol>
+</section>
+
+<section>
+  <h2>Three premises the plan needs</h2>
+  <div class="premises">
+    <div class="premise"><div class="tag">Unmeasured</div><h3>Seeing the next own turn is worth points</h3><p>The round-deep search tied. The plan table, the max backup and the persistence head were negative. Nothing yet shows that horizon, rather than width, wins games.</p></div>
+    <div class="premise"><div class="tag">Unmeasured</div><h3>A plan ranked in a frozen world keeps its rank</h3><p>Between two own turns a system of the own zone changes in 58 % of the cases, a planet changes hands in 43 %, an own planet is lost in 8.9 %.</p></div>
+    <div class="premise"><div class="tag">Evidence against</div><h3>Three tokens carry what matters</h3><p>In a linear probe the tokens explain 2-4 % of the value's move between own turns. Twelve coarse summaries of what really changed explain 11-12 %.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>The plan, made precise</h2>
+  <div class="scroll"><table>
+    <tr><th>Piece</th><th>Reading</th><th>What the text leaves open</th></tr>
+    <tr><td>Own node</td><td>An own tree question as today; the real engine applies the answer on a fork.</td><td>Nothing.</td></tr>
+    <tr><td>Enemy node</td><td>At each enemy turn: card 1, card 2 or other, with probabilities from a new head.</td><td>Only a chance node makes sense, since no branch changes the board.</td></tr>
+    <tr><td>Fake "other"</td><td>The turn ends with no effect.</td><td>The game has no such action. Without a fake pass the action phase never ends.</td></tr>
+    <tr><td>Fake card</td><td>Card marked played, no primary, secondary offered to the searching seat only.</td><td>Primaries that hit me are lost: Diplomacy locks a system, Imperial scores, Politics moves the speaker.</td></tr>
+    <tr><td>Round end</td><td>Not stated.</td><td>Passing, enemy scoring, agenda and the next draft must all be faked. About half of the 3-turn lines cross a round's end.</td></tr>
+    <tr><td>Leaf</td><td>Student value on the fork's board (own moves applied, enemies frozen) plus one token per enemy turn.</td><td>Read literally, "the board at the beginning of the search" leaves the own moves out.</td></tr>
+    <tr><td>Training</td><td>Teacher sees the real later state; the student matches it from the frozen state and the tokens.</td><td>The frozen state exists in no record. It has to be manufactured by replaying own answers in the fake engine.</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <h2>The case for it</h2>
+  <p>The search knows the set of good moves and cannot see "now or later". 93 % of the next turn's actions are already on offer now and the search ranks them first or second in 84-97 %. Yet 6.2 % of the simulations at 64/16 reach the own next turn (13.6 % at 256/64). Carried priors, carried Q values, a max backup and a persistence head all failed to supply the missing knowledge from outside the tree.</p>
+  <h3>Where the depth goes: tree questions per own-turn cycle</h3>
+  <div class="scroll"><table>
+    <tr><th>Part of the cycle</th><th class="n">Tree questions</th></tr>
+    <tr><td>Own, inside the own turn (menu, activation, moves, closing, targets)</td><td class="n">3.9</td></tr>
+    <tr><td>Other seats', until the next own turn</td><td class="n">11.3</td></tr>
+    <tr><td>Own, during the others' turns (secondaries, reactions)</td><td class="n">1.5</td></tr>
+    <tr class="sum"><td>A full cycle today (68 % foreign)</td><td class="n">16.7</td></tr>
+    <tr><td>The proposal: own turn + three enemy nodes + own secondaries</td><td class="n">about 7.6</td></tr>
+    <tr><td>The same with one sampled outcome per interlude</td><td class="n">about 5.6</td></tr>
+  </table></div>
+  <p>A line of the same length spans 2.2 to 3 times as many own turns. That is the gain. The price per simulation changes less than hoped: of 736 µs per simulation the engine segment is 319 (43 %), the evaluator 291 (40 %). With a free segment the bound is 1.76 times the simulations; the own turn's resolution stays, so I expect 1.2 to 1.35 times, worth +1.5 to +2.5 win points on the measured budget curve.</p>
+  <ul>
+    <li>In 42 % of the interludes no system of the own zone changes; own units are lost in 11 %.</li>
+    <li>An own strategy token is spent in 22 % of the interludes: the secondary is the most frequent direct effect of an enemy turn on the own budget, and the plan keeps it exact.</li>
+    <li>Multi-round closing plans from the objectives study need a tree that holds several own turns.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>The attack</h2>
+  <h3>The board does change between own turns</h3>
+  <p>Census of 150 recorded games, 5,084 interludes inside a round, 2.72 enemy actions each. State compared at the end of an own turn and at the next own action menu.</p>
+  <div class="scroll"><table>
+    <tr><th>Change during one interlude</th><th class="n">Mean</th><th class="n">Share of interludes</th></tr>
+    <tr><td>Systems with a unit or control change</td><td class="n">3.12</td><td class="n">82 %</td></tr>
+    <tr><td>… in the own zone (own systems and neighbours)</td><td class="n">1.26</td><td class="n">58 %</td></tr>
+    <tr><td>… in a system with own units or planets</td><td class="n">0.45</td><td class="n">31.5 %</td></tr>
+    <tr><td>Planets changing controller</td><td class="n">0.76</td><td class="n">43 %</td></tr>
+    <tr><td>An own planet lost</td><td class="n">0.12</td><td class="n">8.9 %</td></tr>
+    <tr><td>Own units removed</td><td class="n">0.25</td><td class="n">11.4 %</td></tr>
+    <tr><td>Other seats' units added</td><td class="n">2.41</td><td class="n">50 %</td></tr>
+    <tr><td>Victory points of other seats</td><td class="n">0.11</td><td class="n">9.7 %</td></tr>
+  </table></div>
+  <p>Over three own turns, assuming independence, the own zone stays untouched in 7 % of the lines. Over a round's end other seats score in 85 % of the cases, 2.4 points on average. That moment would exist only as tokens.</p>
+
+  <h3>"Other" is where the spatial game happens</h3>
+  <div class="scroll"><table>
+    <tr><th>Enemy action</th><th class="n">Share</th></tr>
+    <tr><td>Tactical action</td><td class="n">45.7 %</td></tr>
+    <tr><td>Strategic action (card 1 or card 2)</td><td class="n">34.8 %</td></tr>
+    <tr><td>Component action</td><td class="n">8.7 %</td></tr>
+    <tr><td>Pass</td><td class="n">10.8 %</td></tr>
+    <tr class="sum"><td>"Other" (tactical + component)</td><td class="n">54.4 %</td></tr>
+  </table></div>
+  <p>The same token string covers very different worlds. For "other, other, card" (1,378 interludes): a planet changed hands in 61 %, own units were lost in 16 %, the number of changed own-zone systems has mean 1.6 and standard deviation 1.6.</p>
+
+  <h3>Value probe: tokens against what really changed</h3>
+  <div class="scroll"><table>
+    <tr><th>Inputs of a linear fit to the value's move between own menus</th><th class="n">64/16, 1,241 turns</th><th class="n">256/64, 369 turns</th></tr>
+    <tr><td>Position only</td><td class="n">0.001</td><td class="n">0.005</td></tr>
+    <tr><td>+ abstract tokens (cards, other, pass)</td><td class="n">0.017</td><td class="n">0.037</td></tr>
+    <tr><td>+ twelve summaries of what really changed</td><td class="n">0.118</td><td class="n">0.105</td></tr>
+    <tr><td>+ both</td><td class="n">0.143</td><td class="n">0.130</td></tr>
+  </table></div>
+  <p class="note">Adjusted R². The move has a standard deviation of 5.2 and 4.3 points; the search's median gap between candidates is 0.6 points. A linear probe on 52 games bounds nothing from above; the token feasibility test below is its proper form.</p>
+
+  <h3>What breaks, in order of weight</h3>
+  <ol>
+    <li><b>The abstraction keeps what cancels and deletes what ranks.</b> Enemy actions that are independent of my plan shift every plan's value alike. Plans differ through interaction: the planet taken first, the fleet attacked, the slice entered. Only the secondary survives.</li>
+    <li><b>Planning against a static world.</b> The search will find lines that are best when nobody reacts: an empty home system, Mecatol held by one infantry for two turns. Rule bots rarely punish, so the bench will under-report it.</li>
+    <li><b>The student's training input exists in no record.</b> Own answers must be replayed in the fake engine, and the replay fails whenever the own move reacted to an enemy change.</li>
+    <li><b>Survivorship in the labels.</b> Records hold plans that reality allowed. The student learns the value of plans given that they were possible.</li>
+    <li><b>More weight on the weakest part.</b> The value net barely ranks uncertain positions (AUC 0.56). The plan asks it to price three turns of unseen enemy action and bounds the student by that teacher.</li>
+    <li><b>Budget.</b> "3 deep, 3 wide" is 27 own-turn sequences of 7.6 nodes each: about 200 expansions before any branching inside a turn. A 64/16 search has 24 simulations on average.</li>
+    <li><b>Round structure.</b> Pass, status phase, agenda and draft all need a fake version, and the draft has real consequences for the next round.</li>
+    <li><b>Opponent dependence.</b> "Other" means what rule bots do in the data. Against nets or people the same token means something else.</li>
+  </ol>
+  <p class="note">A side finding: the search's Q after the own pick lies 1.9 to 2.9 points below the net's value at the menu, and the next menu reads 3 to 4 points above that Q. Today's tree is pessimistic about the interlude. The first test below shows whether the enemy nodes cause it.</p>
+</section>
+
+<section>
+  <h2>Engine work: less than it looks</h2>
+  <p>As new options in <code>ti4-engine-core</code> the plan touches the menu options, dispatch, turn flow, the secondary window, the status phase and the draft, with risk for the dual runs against the string engine, the answer-log format (answers are option indexes) and the rules version.</p>
+  <p>None of that is needed for a first version. <code>crates/ti4-engine-search/src/dummy.rs</code> from the solo line already answers for a seat inside forks: it plays its strategy cards, declines the optional parts of the primary, takes empty tactical actions and passes, and its questions never become tree nodes. A search-controlled variant is a change in the search crates only: no core change, no rules version, no change to replays or answer logs.</p>
+</section>
+
+<section>
+  <h2>Alternatives for the same problem</h2>
+  <div class="scroll"><table>
+    <tr><th>Approach</th><th>What it is</th><th>Cost</th><th>Main risk</th></tr>
+    <tr><td><b>Real-policy interlude</b></td><td>Other seats' questions leave the tree; the rule bot plays them; the next node is the own next question.</td><td>1 day; about 4-5x CPU per simulation, the cost of 256 simulations everywhere</td><td>One sampled interlude per edge; exact only against rule bots</td></tr>
+    <tr><td><b>Macro-turn tree</b></td><td>An edge is a whole own turn, completed by the net's prior.</td><td>3-5 days</td><td>The round-deep search tied; greedy policy lines lost 23 points</td></tr>
+    <tr><td><b>The proposal</b></td><td>Frozen enemies, three-way tokens, student value.</td><td>2-4 weeks, 100+ core-hours</td><td>Everything in the attack above</td></tr>
+    <tr><td><b>Frozen world, plain value</b></td><td>Own-turn tree with puppet dummies and the present value net. No tokens.</td><td>1-2 days, 5 core-hours to bench</td><td>The net reads states it never saw; static-world blunders</td></tr>
+    <tr><td><b>Frozen search + real check</b></td><td>Search in the frozen world, then re-value the best 2-3 plans against real-policy interludes.</td><td>About one extra 64-simulation search</td><td>The check sees one turn ahead</td></tr>
+    <tr><td><b>Learned latent dynamics</b></td><td>The net predicts the next own-turn state itself.</td><td>Months</td><td>Every training-side test this month was a null</td></tr>
+    <tr><td><b>Multi-turn value targets</b></td><td>A head trained on the value at the next own turn.</td><td>3 core-hours</td><td>Changes the leaf, not the horizon</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <h2>What to measure first</h2>
+  <div class="scroll"><table>
+    <tr><th>Experiment</th><th>Question</th><th class="n">Core-hours</th><th>Kill rule</th></tr>
+    <tr><td><span class="pill done">done</span> Board-change census</td><td>How much of the change between own turns is "other"?</td><td class="n">0.1</td><td>Reported above.</td></tr>
+    <tr><td><span class="pill first">first</span> Real-policy interlude bench</td><td>Is a faithful view of the next own turn worth points? 960 paired seeds at 64/16, time compared with 256 simulations everywhere.</td><td class="n">12</td><td class="kill">Under +4 points at equal simulations: stop the whole line. No lossy copy of the interlude can do better.</td></tr>
+    <tr><td><span class="pill first">first</span> Frozen-world plan-ranking probe</td><td>Does freezing the enemies change which plan is best? 400 recorded roots, best two candidates, real against frozen interlude, value at the next own menu.</td><td class="n">1.5</td><td class="kill">Sign agreement under 75 % on pairs that differ by 2 points: no frozen-world search.</td></tr>
+    <tr><td><span class="pill first">first</span> Token feasibility test</td><td>Can a head predict the later value from the earlier board plus enemy tokens? Supervised on 500 recorded games; no tokens, three-way tokens, refined tokens, real-change summaries.</td><td class="n">4</td><td class="kill">Three-way tokens add under 2 points of explained variance while real summaries add 3x as much: no token input.</td></tr>
+    <tr><td><span class="pill later">if the probe passes</span> Frozen-world interlude bench</td><td>Does the frozen own-turn tree beat the reference at equal time? Plus head-to-head against W5f and two goal bots.</td><td class="n">6</td><td class="kill">Under the reference at equal time.</td></tr>
+    <tr><td><span class="pill later">after that</span> Real check of frozen plans</td><td>Does a root check remove the static-world blunders?</td><td class="n">6</td><td class="kill">No gain over the frozen search alone.</td></tr>
+  </table></div>
+  <p>The three first tests are independent and can run side by side. Tokens, a student net and engine options come after them, if at all.</p>
+</section>
+
+<section>
+  <h2>My odds</h2>
+  <div class="scroll"><table>
+    <tr><th>Outcome</th><th class="n">Judgment</th></tr>
+    <tr><td>Real-policy interlude gains at least 4 points at equal simulations</td><td class="n">45 %</td></tr>
+    <tr><td>Frozen-world search with the present net reaches the reference at equal time</td><td class="n">35 %</td></tr>
+    <tr><td>The full plan with tokens and student beats 256 simulations everywhere at equal time within three weeks of work</td><td class="n">15 %</td></tr>
+  </table></div>
+  <p class="note">Nothing here was benched. Every gain and every cost of an unbuilt arm is an estimate. All opponents in the data are rule bots; a stronger opponent interferes more, and that case matters most for a frozen world.</p>
+</section>
+
+<footer>
+  <div>Source of truth: <code>docs/STUDY_TURN_ABSTRACTION_SEARCH.md</code> on branch <code>study-turn-abstraction-search-1</code>.</div>
+  <div>Census tool: <code>crates/ti4-mcts/src/bin/turn_gap.rs</code>; reports: <code>tools/mcts/study/turn_gap_report.py</code>; data: <code>/root/deploytmp/turnabs/</code>.</div>
+</footer>
+</div>

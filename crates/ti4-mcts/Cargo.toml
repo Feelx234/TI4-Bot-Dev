@@ -89,3 +89,7 @@ path = "src/bin/leader_usage.rs"
 [[bin]]
 name = "vp_pace"
 path = "src/bin/vp_pace.rs"
+
+[[bin]]
+name = "turn_gap"
+path = "src/bin/turn_gap.rs"
