@@ -1501,7 +1501,11 @@ struct Halved {
 /// One line of a root candidate in turn halving: the seat's value at its last own-turn boundary (or at its end), the position there
 /// (`None`: the line ended at the round's or the game's end and keeps its value), and the boundaries it has passed.
 struct HLine {
+    /// The line's value: at its last boundary, or (`fakeopp_halving_backup=mean`) the mean over its boundaries.
     v: f32,
+    /// The sum of the values at its boundaries and their number (the mean backup).
+    sum: f32,
+    cnt: u32,
     end: Option<Position>,
     depth: u8,
 }
@@ -1564,7 +1568,8 @@ impl Searcher<'_> {
         hs[0] = 1;
         let mut stage0_best = None;
         let mut last_stage = 0u8;
-        let line_key = |a: usize, j: usize, s: usize| child_key(child_key(root_key, a, 11), j, 16 + s as u64);
+        // Common random numbers (`crn`): the j-th line of every candidate extends with the same streams.
+        let line_key = |a: usize, j: usize, s: usize| child_key(child_key(root_key, if h.crn { 0 } else { a }, 11), j, 16 + s as u64);
         for (stage, &size) in sizes.iter().enumerate() {
             let s = u8::try_from(stage).unwrap_or(u8::MAX);
             if stage > 0 {
@@ -1713,7 +1718,7 @@ impl Searcher<'_> {
     fn stage0_line(&mut self, a: usize, actor: usize) -> Result<Option<HLine>, ()> {
         self.capture = None;
         match self.simulate(Some(a)) {
-            Sim::Backed => Ok(self.capture.take().map(|(v, end)| HLine { v: v[actor], end, depth: 0 })),
+            Sim::Backed => Ok(self.capture.take().map(|(v, end)| HLine { v: v[actor], sum: v[actor], cnt: 1, end, depth: 0 })),
             Sim::Dropped => Ok(None),
             Sim::Full => Err(()),
         }
@@ -1727,7 +1732,9 @@ impl Searcher<'_> {
         match self.policy_leaf(&pos, key) {
             Ok((v, _)) => {
                 let (v, end) = self.capture.take().unwrap_or((v, None));
-                l.v = v[actor];
+                l.sum += v[actor];
+                l.cnt += 1;
+                l.v = if self.cfg.fakeopp.and_then(|f| f.halving).is_some_and(|h| h.mean_backup) { l.sum / l.cnt as f32 } else { v[actor] };
                 l.end = end;
                 l.depth += 1;
                 true

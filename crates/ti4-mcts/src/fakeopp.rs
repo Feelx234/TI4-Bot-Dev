@@ -18,7 +18,8 @@
 //! default 2.41), `fakeopp_follow=P` (a fake seat follows the searching seat's Leadership, default 0.88), `fakeopp_followtac=X`
 //! (tactic tokens of a follower, default 1.33), `fakeopp_followinfl=X` (influence per follower tactic token), `fakeopp_policy=uniform|table|PATH`
 //! (the opponent model), `fakeopp_horizon=round|turn`, `fakeopp_w=t:s1:s2:o:p` (option weights of the opponent policy, default uniform),
-//! `fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin|net`, `fakeopp_halving=D[:KEEP[:MARGIN]]`, `fakeopp_halving_pick=score|value`.
+//! `fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin|net`, `fakeopp_halving=D[:KEEP[:MARGIN]]`, `fakeopp_halving_pick=score|value`,
+//! `fakeopp_halving_backup=last|mean`, `fakeopp_halving_crn=1`.
 
 use ti4_engine_core::choice::{Ask, Choice, turn};
 use ti4_engine_search::Position;
@@ -88,6 +89,11 @@ pub struct Halving {
     /// The final pick: the Gumbel score `g + logit + sigma(completed q)` of the final stage (false, default) or the best mean value
     /// at the final stage, ties by the prior (`fakeopp_halving_pick=value`).
     pub pick_value: bool,
+    /// `fakeopp_halving_backup=mean`: a line's value is the mean of its values at every boundary it reached (default `last`: the
+    /// value at its last boundary).
+    pub mean_backup: bool,
+    /// `fakeopp_halving_crn=1`: common random numbers, the j-th line of every candidate is extended with the same random streams.
+    pub crn: bool,
 }
 
 /// Win probability per VP of lead, rounds 2-5 (the 960 reference games of the 480-seed bench, W5f 64/16 and 256/64 against rule bots
@@ -166,11 +172,23 @@ impl FakeOppCfg {
                 if depth == 0 || !(keep > 0.0 && keep <= 1.0) || margin.is_nan() || margin < 0.0 {
                     return Err(bad(&"want DEPTH>=1[:KEEP in (0,1][:MARGIN>=0]]"));
                 }
-                let pick_value = self.halving.is_some_and(|h| h.pick_value);
-                self.halving = Some(Halving { depth, keep, margin, pick_value });
+                let old = self.halving.unwrap_or(Halving { depth, keep, margin, pick_value: false, mean_backup: false, crn: false });
+                self.halving = Some(Halving { depth, keep, margin, ..old });
                 // Halving reads the value net at the own-turn boundaries.
                 self.horizon = Horizon::Turn;
                 self.value = LeafValue::Net;
+            }
+            "fakeopp_halving_backup" => {
+                let h = self.halving.as_mut().ok_or_else(|| bad(&"needs fakeopp_halving first"))?;
+                h.mean_backup = match v {
+                    "last" => false,
+                    "mean" => true,
+                    _ => return Err(bad(&"want last or mean")),
+                };
+            }
+            "fakeopp_halving_crn" => {
+                let h = self.halving.as_mut().ok_or_else(|| bad(&"needs fakeopp_halving first"))?;
+                h.crn = v == "1";
             }
             "fakeopp_halving_pick" => {
                 let h = self.halving.as_mut().ok_or_else(|| bad(&"needs fakeopp_halving first"))?;
@@ -335,7 +353,7 @@ mod halving_tests {
     fn the_halving_key_parses_and_turns_on_the_turn_horizon_value_leaf() {
         let mut c = FakeOppCfg::default();
         assert!(c.set("fakeopp_halving", "3:0.5:0.04").unwrap());
-        assert_eq!(c.halving, Some(Halving { depth: 3, keep: 0.5, margin: 0.04, pick_value: false }));
+        assert_eq!(c.halving, Some(Halving { depth: 3, keep: 0.5, margin: 0.04, pick_value: false, mean_backup: false, crn: false }));
         assert_eq!((c.horizon, c.value), (Horizon::Turn, LeafValue::Net));
         assert!(c.set("fakeopp_halving_pick", "value").unwrap());
         assert!(c.halving.is_some_and(|h| h.pick_value));
