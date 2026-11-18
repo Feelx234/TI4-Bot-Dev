@@ -1401,6 +1401,9 @@ impl<'a> Searcher<'a> {
             f.wall_ns += u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             f.evals += self.stats.evals + self.stats.minor_evals;
             f.nodes += self.tree.len() as u64;
+            f.eval_ns += self.stats.eval_ns;
+            f.engine_ns += self.stats.engine_ns;
+            f.delegated += self.stats.delegated;
         }
         Ok(SearchResult {
             second: d.fused.as_ref().and_then(|f| f.second(chosen)),

@@ -49,6 +49,9 @@ pub struct FakeBook {
     pub root_round: u32,
     /// The search's horizon is the searching seat's next action menu (`fakeopp_horizon=turn`), not only the round's end.
     pub turn_horizon: bool,
+    /// The other seats play their REAL turns (the delegate, the rule bot, answers all their questions; no fake menu): the same round
+    /// search against real opponents (`fakeopp_opp=real`, the cost comparison).
+    pub real_opp: bool,
     /// `other` choices per seat in the fake world (this round).
     pub other: [u8; MAXSEATS],
     /// Influence left per seat for bought Leadership tokens (the root's spendable influence and trade goods).

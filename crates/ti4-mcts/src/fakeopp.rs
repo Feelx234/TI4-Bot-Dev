@@ -66,6 +66,8 @@ pub struct FakeOppCfg {
     /// The blended leaf (`fakeopp_blend=LAMBDA`, with `value = Net`): the net's value at the horizon plus
     /// `LAMBDA * VP_WIN_SLOPE * (VP gained over the simulated stretch)` per seat. 0: the plain net value.
     pub blend: f32,
+    /// `fakeopp_opp=real`: the other seats play their real turns by the rule bot (no fake menu).
+    pub real_opp: bool,
 }
 
 /// Win probability per VP of lead, rounds 2-5 (the 960 reference games of the 480-seed bench, W5f 64/16 and 256/64 against rule bots
@@ -75,7 +77,7 @@ pub const VP_WIN_SLOPE: f32 = 0.05;
 
 impl Default for FakeOppCfg {
     fn default() -> Self {
-        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0 }
+        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0, real_opp: false }
     }
 }
 
@@ -125,6 +127,13 @@ impl FakeOppCfg {
                     _ => return Err(bad(&"want gain, margin or net")),
                 }
             }
+            "fakeopp_opp" => {
+                self.real_opp = match v {
+                    "fake" => false,
+                    "real" => true,
+                    _ => return Err(bad(&"want fake or real")),
+                }
+            }
             "fakeopp_blend" => {
                 self.blend = v.parse().map_err(|e| bad(&e))?;
                 self.value = LeafValue::Net;
@@ -159,6 +168,9 @@ pub fn fake_tree(pos: &Position, choice: &Choice) -> bool {
     }
     if past_horizon(pos, b.root_round) {
         return true;
+    }
+    if b.real_opp && choice.actor.0 != b.own {
+        return false;
     }
     if choice.actor.0 == b.own {
         return (b.turn_horizon && choice.ask == Ask::Turn(turn::Ask::ActionMenu)) || default_tree(pos, choice);
@@ -202,6 +214,10 @@ pub struct FakeStats {
     pub wall_ns: u64,
     pub evals: u64,
     pub nodes: u64,
+    /// Time in the evaluator and in the engine (fork, answers, delegate), and the delegate's answers (mostly the other seats').
+    pub eval_ns: u64,
+    pub engine_ns: u64,
+    pub delegated: u64,
 }
 
 impl FakeStats {
@@ -225,6 +241,9 @@ impl FakeStats {
         self.wall_ns += o.wall_ns;
         self.evals += o.evals;
         self.nodes += o.nodes;
+        self.eval_ns += o.eval_ns;
+        self.engine_ns += o.engine_ns;
+        self.delegated += o.delegated;
     }
 
     #[must_use]
@@ -241,6 +260,8 @@ impl FakeStats {
             "differs_from_halving": per(self.differs_from_halving as f64, self.searches),
             "sims_per_search": per(self.sims as f64, self.searches), "ms_per_search": per(self.wall_ns as f64 / 1e6, self.searches),
             "sims_per_s": if self.wall_ns == 0 { 0.0 } else { self.sims as f64 / (self.wall_ns as f64 / 1e9) },
+            "eval_share": per(self.eval_ns as f64, self.wall_ns), "engine_share": per(self.engine_ns as f64, self.wall_ns),
+            "delegated_per_leaf": per(self.delegated as f64, self.leaves),
             "evals_per_search": per(self.evals as f64, self.searches), "nodes_per_search": per(self.nodes as f64, self.searches),
         })
     }

@@ -226,6 +226,7 @@ impl MctsAgent {
         if fake {
             root_pos.fake_begin(actor);
             root_pos.fake_book_mut().turn_horizon = cfg.fakeopp.is_some_and(|f| f.horizon == crate::fakeopp::Horizon::Turn);
+            root_pos.fake_book_mut().real_opp = cfg.fakeopp.is_some_and(|f| f.real_opp);
         } else {
             cfg.fakeopp = None;
         }
