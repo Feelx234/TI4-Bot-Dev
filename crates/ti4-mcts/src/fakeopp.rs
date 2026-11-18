@@ -14,9 +14,10 @@
 //! VP minus the best rival's (`fakeopp_value=margin`). No value net. Backup: the mean. The decision: the root candidate with the best
 //! mean value over its simulations (ties: the higher prior); unvisited candidates are not chosen.
 //!
-//! Seat keys: `fakeopp=1`, `fakeopp_kother=N` (K_other, default 2), `fakeopp_leadbuy=X` (tokens bought at a fake Leadership primary,
-//! default 1.25), `fakeopp_follow=P` (a fake seat follows the searching seat's Leadership, default 0.85), `fakeopp_followbuy=X`
-//! (tokens a follower buys, default 2.8), `fakeopp_w=t:s1:s2:o:p` (option weights of the opponent policy, default uniform),
+//! Seat keys: `fakeopp=1`, `fakeopp_kother=N` (K_other, default 2), `fakeopp_leadtac=X` (tactic tokens of a fake Leadership primary,
+//! default 2.41), `fakeopp_follow=P` (a fake seat follows the searching seat's Leadership, default 0.88), `fakeopp_followtac=X`
+//! (tactic tokens of a follower, default 1.33), `fakeopp_followinfl=X` (influence per follower tactic token), `fakeopp_policy=uniform|table|PATH`
+//! (the opponent model), `fakeopp_horizon=round|turn`, `fakeopp_w=t:s1:s2:o:p` (option weights of the opponent policy, default uniform),
 //! `fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin`.
 
 use ti4_engine_core::choice::{Ask, Choice, turn};

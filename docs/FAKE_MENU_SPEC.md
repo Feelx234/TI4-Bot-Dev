@@ -39,11 +39,11 @@ Leadership primary does nothing on its own, so without these rules the fake seat
 
 | event | what the fake seat gains | parameter (seat key of the search), default | calibration of the default |
 |---|---|---|---|
-| a fake seat plays Leadership (`strategy1/2` on Leadership) | 3 free tokens + the EXPECTED bought tokens, all into the TACTIC pool | `fakeopp_leadbuy` = 1.25 bought tokens | rule bots v9/v10, S2 flags: primary windows bought 0/1/2+ tokens in 44/25/31 %, 822 tokens in 693 windows (1.19; 1.28 in the multi-buy bench); `docs/STUDY_VP_PACE.md`, `docs/MCTS_RB_TOKENS.md` |
-| the SEARCHING seat plays Leadership (its real strategic action) | each fake seat follows with probability `p_follow` and gains the EXPECTED bought tokens, into the tactic pool; it is never asked the real follow question (answered "skip"), so it spends no strategy token | `fakeopp_follow` = 0.85, `fakeopp_followbuy` = 2.8 | secondary purchase windows 2.6-2.95 tokens each; secondary purchases per seat-round about 1.8 with Leadership played about once a round: 3 followers x p x 2.8 = 1.8 x 4 / 3 gives p about 0.85 |
+| a fake seat plays Leadership (`strategy1/2` on Leadership) | the EXPECTED tactic-pool gain of a real primary (free and bought tokens together; no influence cap: the 3 free tokens cover it) | `fakeopp_leadtac` = 2.41 | student lane, 4,703 rule-bot v10 games (`docs/enemymenu/rb10/calibration.md` of core-mcts-enemy-menu-student-1): pools +4.18 tokens per primary, +2.41 of them tactic, exactly 3 in 43 % (first build: 3 free + 1.25 bought, all tactic) |
+| the SEARCHING seat plays Leadership (its real strategic action) | each fake seat follows with probability `p_follow` and gains the EXPECTED tactic-pool gain of a follower, capped by its influence (`fakeopp_followinfl` = 5.6 influence per tactic token: 3 per bought token, 1.86 tokens bought per tactic token); it is never asked the real follow question (answered "skip") | `fakeopp_follow` = 0.88, `fakeopp_followtac` = 1.33 | same source: rule bots follow Leadership 88 %, a follower gains +2.48 net (+3.48 with the token it spends), +1.33 tactic (first build: 0.85 x 2.8 tokens, all tactic) |
 | a fake seat plays Leadership: the SEARCHING seat's secondary | the real engine ask (follow = the real purchase with the seat's own influence; a normal own decision) | | |
 
-* Bought tokens are an expectation turned into a whole number by stochastic rounding (`floor(E)` plus one with probability
+* Gains are expectations turned into whole numbers by stochastic rounding (`floor(E)` plus one with probability
   `frac(E)`, drawn from the search's stream), capped by the seat's INFLUENCE at the root: spendable planet influence plus trade goods
   at the root, 3 per token, spent down within the fake world.
 * Other token effects: Warfare's redistribution (the fake primary does nothing; the census measures about 0.00-0.05 tokens per
@@ -51,14 +51,14 @@ Leadership primary does nothing on its own, so without these rules the fake seat
 * A `tactical` choice spends one tactic token. Strategy tokens are not tracked for fake seats (they decide nothing in the menu).
 * Turn ORDER: fake and real seats act in initiative order (the lowest strategy-card number first), exactly as the real engine
   orders the turns: the fake turn replaces the seat's turn, the engine passes the turn on as after any action.
-* Parameters are seat keys of the search seat (`fakeopp_kother`, `fakeopp_leadbuy`, `fakeopp_follow`, `fakeopp_followbuy`,
+* Parameters are seat keys of the search seat (`fakeopp_kother`, `fakeopp_leadtac`, `fakeopp_follow`, `fakeopp_followtac`, `fakeopp_followinfl`, `fakeopp_policy`,
   `fakeopp_w`); the student lane's calibration tables replace the defaults when they exist.
 
 ## The opponent model hook (version two)
 
 The opponent's choice is ONE function: `ti4_engine_search::fake::fake_menu_policy(pos, seat, cfg) -> [f32; 5]` (a distribution over
 the five options, zero on the illegal ones). Version one: the weights `fakeopp_w=t:s1:s2:o:p` over the legal options (uniform by
-default). Version two plugs in behind the same function: empirical frequencies conditional on the seat's state (tactic tokens left,
+default). Built: `fakeopp_policy=table` = the student lane's conditional frequencies of rule-bot v10 turns (round 1..6+ x cards played x tactic pool 0..3+, `tools/mcts/fakeopp/opp_table_rb10.json`, masked by the legal options). Further forms plug in behind the same function: empirical frequencies conditional on the seat's state (tactic tokens left,
 cards left, `other` used, round, place in the turn order), then a learned policy (the same inputs plus objectives / progress) trained
 on real choices converted by this mapping (the student lane's data script).
 

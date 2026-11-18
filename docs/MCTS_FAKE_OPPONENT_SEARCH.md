@@ -50,8 +50,8 @@ shipped path, replays and answer logs of real games untouched.
 * decision: the visited root candidate with the best mean value, ties by the prior (not the Gumbel halving's score; the halving still
   schedules the simulations); no tree reuse.
 
-Seat keys: `fakeopp=1`, `fakeopp_kother`, `fakeopp_leadbuy`, `fakeopp_follow`, `fakeopp_followbuy`, `fakeopp_w=t:s1:s2:o:p`,
-`fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin` (defaults and calibration in `docs/FAKE_MENU_SPEC.md`).
+Seat keys: `fakeopp=1`, `fakeopp_kother`, `fakeopp_leadtac`, `fakeopp_follow`, `fakeopp_followtac`, `fakeopp_followinfl`, `fakeopp_w=t:s1:s2:o:p`, `fakeopp_policy=uniform|table|PATH`, `fakeopp_horizon=round|turn`,
+`fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin|net` (defaults and calibration in `docs/FAKE_MENU_SPEC.md`).
 
 ## 2. Key off = identical games
 
