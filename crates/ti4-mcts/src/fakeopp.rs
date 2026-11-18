@@ -24,6 +24,9 @@ use ti4_engine_search::Position;
 use ti4_engine_search::advance::default_tree;
 use ti4_engine_search::fake::FakeCfg;
 
+/// The rule-bot v10 opponent table (`fakeopp_policy=table`).
+pub const OPP_TABLE_RB10: &str = include_str!("../../../tools/mcts/fakeopp/opp_table_rb10.json");
+
 /// How the searching seat's questions below the tree are answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Roll {
@@ -76,9 +79,21 @@ impl FakeOppCfg {
         let bad = |e: &dyn std::fmt::Display| format!("{k}={v}: {e}");
         match k {
             "fakeopp_kother" => self.menu.k_other = v.parse().map_err(|e| bad(&e))?,
-            "fakeopp_leadbuy" => self.menu.lead_primary_buy = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_leadtac" => self.menu.lead_primary_tactic = v.parse().map_err(|e| bad(&e))?,
             "fakeopp_follow" => self.menu.lead_follow_p = v.parse().map_err(|e| bad(&e))?,
-            "fakeopp_followbuy" => self.menu.lead_follow_buy = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_followtac" => self.menu.lead_follow_tactic = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_followinfl" => self.menu.follow_infl_per_tactic = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_policy" => {
+                self.menu.table = match v {
+                    "uniform" => None,
+                    path => {
+                        // `table` = the committed rule-bot v10 table (tools/mcts/fakeopp/opp_table_rb10.json, built in); else a path.
+                        // Leaked: one process-long table per parsed spec.
+                        let text = if path == "table" { OPP_TABLE_RB10.to_owned() } else { std::fs::read_to_string(path).map_err(|e| bad(&e))? };
+                        Some(&*Box::leak(Box::new(ti4_engine_search::fake::OppTable::from_json(&text).map_err(|e| bad(&e))?)))
+                    }
+                }
+            }
             "fakeopp_w" => {
                 let w: Vec<f32> = v.split(':').map(|x| x.parse::<f32>().map_err(|e| bad(&e))).collect::<Result<_, _>>()?;
                 if w.len() != 5 {

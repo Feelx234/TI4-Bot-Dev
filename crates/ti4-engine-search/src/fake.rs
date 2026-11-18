@@ -57,8 +57,58 @@ pub struct FakeBook {
     pub taken: [u32; 5],
     /// The searching seat's action-menu answers in the fake world (its own turns, passes included).
     pub own_turns: u32,
-    /// Tokens the fake world gave: [Leadership primary free, primary bought, secondary bought].
+    /// Tactic tokens the fake world gave through Leadership: [fake primaries, (unused), fake followers of the searching seat's card].
     pub lead_tokens: [u32; 3],
+}
+
+/// The empirical opponent model (version two, first form): option frequencies of real rule-bot turns conditional on the round (1..5,
+/// 6+), the cards played (none, the first, the second, both) and the tactic pool (0, 1, 2, 3+): 96 cells. Masked by the legal options
+/// and renormalised; a missing or all-illegal cell falls back to uniform over the legal options. Source: the enemy-menu student lane's
+/// `docs/enemymenu/rb10/opp_model_eval.json` (4,703 rule-bot v10 games), copied to `tools/mcts/fakeopp/opp_table_rb10.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OppTable {
+    cells: Vec<Option<[f32; 5]>>,
+}
+
+impl OppTable {
+    fn index(round: u32, played: usize, tactic: i32) -> usize {
+        let r = (round.clamp(1, 6) - 1) as usize;
+        r * 16 + played.min(3) * 4 + tactic.clamp(0, 3) as usize
+    }
+
+    /// # Errors
+    /// Text that is not the table JSON (`{"cells": {"r<R> played=<none|card1|card2|both> tactic=<0|1|2|3+>": [t, s1, s2, o, p, n]}}`).
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let cells = v.get("cells").and_then(serde_json::Value::as_object).ok_or("no cells")?;
+        let mut out = vec![None; 96];
+        for (k, x) in cells {
+            let parts: Vec<&str> = k.split(' ').collect();
+            let [r, pl, tc] = parts.as_slice() else { return Err(format!("cell key {k}")) };
+            let round: u32 = r.trim_start_matches('r').parse().map_err(|_| format!("cell key {k}"))?;
+            let played = match pl.trim_start_matches("played=") {
+                "none" => 0,
+                "card1" => 1,
+                "card2" => 2,
+                "both" => 3,
+                _ => return Err(format!("cell key {k}")),
+            };
+            let tactic: i32 = tc.trim_start_matches("tactic=").trim_end_matches('+').parse().map_err(|_| format!("cell key {k}"))?;
+            let a = x.as_array().ok_or_else(|| format!("cell {k}"))?;
+            let mut p = [0.0f32; 5];
+            for (i, slot) in p.iter_mut().enumerate() {
+                *slot = a.get(i).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            }
+            out[Self::index(round, played, tactic)] = Some(p);
+        }
+        Ok(Self { cells: out })
+    }
+
+    /// The cell of a seat's state.
+    #[must_use]
+    pub fn cell(&self, round: u32, played: usize, tactic: i32) -> Option<[f32; 5]> {
+        self.cells.get(Self::index(round, played, tactic)).copied().flatten()
+    }
 }
 
 /// The fake menu's parameters (seat keys of the search; `docs/FAKE_MENU_SPEC.md` for the calibration).
@@ -66,22 +116,27 @@ pub struct FakeBook {
 pub struct FakeCfg {
     /// `other` at most this many times per seat and round.
     pub k_other: u8,
-    /// Expected tokens a seat buys at its own Leadership primary (past the free 3).
-    pub lead_primary_buy: f32,
+    /// Expected TACTIC tokens a fake seat gains from its own Leadership primary (free and bought together).
+    pub lead_primary_tactic: f32,
     /// Probability that a fake seat follows the searching seat's Leadership.
     pub lead_follow_p: f32,
-    /// Expected tokens a follower buys.
-    pub lead_follow_buy: f32,
+    /// Expected TACTIC tokens a follower gains.
+    pub lead_follow_tactic: f32,
+    /// Influence a follower spends per tactic token gained (3 per bought token, and about 1.86 tokens bought per tactic token gained).
+    pub follow_infl_per_tactic: f32,
     /// Option weights of the opponent policy (tactical, s1, s2, other, pass); all equal: uniform over the legal options.
     pub weights: [f32; 5],
+    /// The empirical opponent model (`fakeopp_policy=table`); `None`: the weights.
+    pub table: Option<&'static OppTable>,
 }
 
 impl Default for FakeCfg {
     fn default() -> Self {
-        // docs/STUDY_VP_PACE.md / docs/MCTS_RB_TOKENS.md (rule bots v9/v10, S2 flags): primary windows bought 822 tokens in 693 (1.19;
-        // 1.28 in the multi-buy bench), secondary windows with a purchase 2.6-2.95 tokens; secondary purchases per seat-round 1.8 with
-        // Leadership played about once a round: 3 followers x p x 2.8 = 1.8 x 4 / 3 gives p about 0.85.
-        Self { k_other: 2, lead_primary_buy: 1.25, lead_follow_p: 0.85, lead_follow_buy: 2.8, weights: [1.0; 5] }
+        // The enemy-menu student lane's calibration on 4,703 rule-bot v10 games (docs/enemymenu/rb10/calibration.md of
+        // core-mcts-enemy-menu-student-1): K_other = 2 covers 95 % of seat-rounds; a Leadership primary changes the pools by +4.18
+        // tokens of which +2.41 tactic; a follower gains +2.48 net (+3.48 with the token it spends) of which +1.33 tactic, and rule bots
+        // follow Leadership 88 % of the time.
+        Self { k_other: 2, lead_primary_tactic: 2.41, lead_follow_p: 0.88, lead_follow_tactic: 1.33, follow_infl_per_tactic: 3.0 * 2.48 / 1.33, weights: [1.0; 5], table: None }
     }
 }
 
@@ -117,10 +172,16 @@ pub fn legal(pos: &Position, seat: u8, cfg: &FakeCfg) -> [bool; 5] {
 #[must_use]
 pub fn fake_menu_policy(pos: &Position, seat: u8, cfg: &FakeCfg) -> [f32; 5] {
     let l = legal(pos, seat, cfg);
+    let w = cfg.table.and_then(|t| {
+        let (held, ex) = pos.held_cards(seat);
+        let played = usize::from(ex.first().copied().unwrap_or(held.is_empty())) + 2 * usize::from(ex.get(1).copied().unwrap_or(held.len() < 2));
+        t.cell(pos.round(), played, pos.tactic_tokens(seat))
+    });
+    let w = w.unwrap_or(cfg.weights);
     let mut p = [0.0f32; 5];
     for i in 0..5 {
         if l[i] {
-            p[i] = cfg.weights[i].max(0.0);
+            p[i] = w[i].max(0.0);
         }
     }
     let total: f32 = p.iter().sum();
@@ -158,12 +219,13 @@ fn round_stochastic(e: f32, u: f64) -> i32 {
     f as i32 + i32::from((u as f32) < e.max(0.0) - f)
 }
 
-/// Bought tokens: the expectation rounded by `u`, capped by the influence left (3 per token), the influence spent.
-fn buy(pos: &mut Position, seat: u8, expected: f32, u: f64) -> i32 {
+/// A follower's tactic tokens: the expectation rounded by `u`, capped by the influence left (`per` influence per tactic token), the
+/// influence spent.
+fn buy(pos: &mut Position, seat: u8, expected: f32, per: f32, u: f64) -> i32 {
     let s = usize::from(seat).min(MAXSEATS - 1);
-    let left = pos.fake_book().infl[s];
-    let n = round_stochastic(expected, u).min(left / 3).max(0);
-    pos.fake_book_mut().infl[s] -= 3 * n;
+    let left = pos.fake_book().infl[s] as f32;
+    let n = round_stochastic(expected, u).min((left / per.max(0.1)).floor() as i32).max(0);
+    pos.fake_book_mut().infl[s] -= (per * n as f32).round() as i32;
     n
 }
 
@@ -181,11 +243,10 @@ pub fn play_fake_turn(pos: &mut Position, cfg: &FakeCfg, u_pick: f64, u_buy: f64
         if let Some(card) = held.get(opt.index() - 1)
             && card.data().kind == StrategyCardKind::Leadership
         {
-            let n = buy(pos, seat, cfg.lead_primary_buy, u_buy);
-            pos.gain_tactic(seat, 3 + n);
-            let b = pos.fake_book_mut();
-            b.lead_tokens[0] += 3;
-            b.lead_tokens[1] += n as u32;
+            // The free tokens pay for the primary's tactic gain on average (2.41 < 3): no influence cap.
+            let n = round_stochastic(cfg.lead_primary_tactic, u_buy);
+            pos.gain_tactic(seat, n);
+            pos.fake_book_mut().lead_tokens[0] += n.max(0) as u32;
         }
     }
     if opt == FakeOpt::Other {
@@ -206,7 +267,7 @@ pub fn answer_fake_seat(pos: &mut Position, choice: &Choice, cfg: &FakeCfg, u_fo
     match choice.ask {
         Ask::Strategy(strategy::Ask::Follow { card, .. }) => {
             if card.data().kind == StrategyCardKind::Leadership && (u_follow as f32) < cfg.lead_follow_p {
-                let n = buy(pos, seat, cfg.lead_follow_buy, u_buy);
+                let n = buy(pos, seat, cfg.lead_follow_tactic, cfg.follow_infl_per_tactic, u_buy);
                 pos.gain_tactic(seat, n);
                 pos.fake_book_mut().lead_tokens[2] += n as u32;
             }

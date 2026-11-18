@@ -83,3 +83,33 @@ search, and its picks gain slightly more VP over the round when the real opponen
 the rest of the round (about 16 own questions with a forward pass each, the opponents' rule-bot answers in combat, the status phase), so
 it costs about 16 times a normal simulation; the normal search's 64/16 budget makes the fake search about 250 ms per action-phase
 search on average.
+
+## 4. Real-game bench, 480 paired seeds (gate b)
+
+`/root/deploytmp/fakeopp/bench/` (`bench.jsonl`; `tools/mcts/fakeopp/bench_report.py bench.jsonl normal fakeopp`): net seat W5f
+64/16 `lead=product,hgate=1,reach=1`, S2 flags, own split on, against 3 rule bots v10, seeds 1,000,000-479, place (i / 24) % 4; arm
+"normal" = the default search, arm "fakeopp" = the same seat with `fakeopp=1` (first build: uniform fake menu, the token defaults
+before the student lane's calibration: primary +3 free +1.25 bought, follow 0.85 x 2.8), the same binary, interleaved. 0 errors.
+
+| metric | normal search | fake-opponent search | fake - normal (+- SE) |
+|---|---:|---:|---:|
+| **win %** | 77.3 | 58.3 | **-19.0 +- 2.9** |
+| win by round 5 / 6 / 7 | 7.1 / 36.9 / 66.9 | 8.5 / 32.9 / 54.4 | +1.5 +- 1.7 / -4.0 +- 2.7 / -12.5 +- 3.0 |
+| win in games the reference ended by round 6 (203) / later (277) | 87.2 / 70.0 | 63.5 / 54.5 | -23.6 +- 4.0 / -15.5 +- 4.1 |
+| final VP | 9.28 | 8.74 | -0.54 +- 0.11 |
+| VP after round 2 / 3 / 4 / 5 | 1.14 / 2.64 / 4.19 / 6.34 | 1.85 / 3.32 / 4.88 / 6.63 | **+0.71 / +0.68 / +0.69** / +0.29 (+- 0.07-0.12) |
+| VP gained per round, rounds 1-5 | 1.249 | 1.317 | +0.068 +- 0.023 |
+| end round | 6.68 | 6.54 | -0.15 +- 0.05 |
+| s/game | 3.6 | 37.0 | x10.4 |
+
+Fake-search counters: 174 action-phase searches per game, 23.0 simulations and 208 ms per search (111 simulations/s against about
+1,500 for the normal search), 5.3 own turns per simulation, 90.4 % of the simulations reach the round's end (the rest the game's
+end), its mean-value pick differs from its own halving pick in 3.6 %.
+
+**What the proof of concept shows.** Planning the own turns to the round's end against random fake opponents does what it optimises:
+the seat is +0.7 VP ahead after rounds 2-4 and gains +0.07 VP per round over rounds 1-5 (the offline probe's +0.05 per differing
+root). But it loses the games: -19 win points (6.6 SE), -24 in short games. The lead melts after round 4 and the final VP are lower.
+The leaf value "VP gained this round" is myopic: it buys this round's points with what wins later rounds (the value net's long-term
+view is gone: no value forward pass anywhere), and the frozen opponents never punish it. At equal simulations it costs 10x the time
+per game, so the equal-time comparison (the normal search at 256/64, queued) can only widen the gap. The 960-seed extension is not
+needed for this verdict (the 480-seed difference is 6.6 SE) and is not run unless asked.
