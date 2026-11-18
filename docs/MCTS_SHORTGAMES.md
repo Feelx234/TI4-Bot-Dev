@@ -47,11 +47,38 @@ Controls, held-out (policy CE / value CE / BSS / overconfidence): C1 at round 7+
 long games C1 1.113 / 1.015 / 0.234 / -0.002. The policy-CE gain is the fine-tune effect: C1 equals S in rounds 1-6. Only S's value head turns
 overconfident (+0.053 at round 7+ vs +0.005 for C1) and loses BSS late (0.425 vs 0.441).
 
-Bench S, 960 paired S2 seeds vs W5f (split off, matched reference b960-w5f-S2): win -5.74 +- 1.91 pp, won by round 6 -5.21 +- 1.89 pp,
-margin -0.45 +- 0.13, end round +0.13. The C1 / C2 benches and their held-out rows were still running at hand-back (`bench_sg.py C1|C2 --n 960`,
-`held_split.py C1=... C2=...`, then `bench_sg.py --report`).
+Bench (`bench_sg.py`): 960 S2 seeds, one net seat at 64/16 vs three v9 rule bots, fixed binary with the split off (= the b960-w5f-S2
+reference's binary). All arms finished all 960 games; 959 seeds are paired across the four (one reference seed missing).
 
-Reading so far: the expectation holds. There is no tempo gain: wins by round 6 go DOWN by 5.2 pp, and the arm is clearly worse at plain play.
-The value head turns overconfident on long games and late positions (overconfidence +0.05 at round 7+, BSS down 0.012), and its better numbers
-on short games are hindsight selection. Policy CE improves in every bucket, but the C1 control is still needed to separate that from the
-plain fine-tune effect.
+| metric | S | C1 | C2 | W5f |
+|---|---|---|---|---|
+| win % | 70.5 | 71.5 | 73.4 | 76.1 |
+| won by round 5 / 6 / 7 % | 3.3 / 26.5 / 55.7 | 3.4 / 26.9 / 57.6 | 5.0 / 28.6 / 58.5 | 5.4 / 31.7 / 61.8 |
+| games ended by round 5 / 6 / 7 % | 4.3 / 32.3 / 74.0 | 4.1 / 33.9 / 75.8 | 5.5 / 36.2 / 76.5 | 6.6 / 37.8 / 78.1 |
+| win within games ended <= 6 / > 6 % | 81.9 / 65.0 | 79.4 / 67.5 | 79.0 / 70.3 | 84.0 / 71.4 |
+| mean end round | 6.95 | 6.91 | 6.87 | 6.82 |
+| net VP after round 2 / 3 / 4 / 5 | 0.80 / 2.18 / 3.69 / 5.79 | 0.85 / 2.23 / 3.78 / 5.88 | 0.90 / 2.27 / 3.81 / 5.88 | 1.08 / 2.52 / 4.12 / 6.17 |
+| VP / margin | 9.14 / +1.22 | 9.14 / +1.30 | 9.15 / +1.43 | 9.27 / +1.67 |
+
+| paired | win (pp) | won by 6 (pp) | ended by 6 (pp) | VP after r4 | margin |
+|---|---|---|---|---|---|
+| S - C1 | -1.04 +- 2.02 | -0.42 +- 1.91 | -1.56 +- 2.03 | -0.09 +- 0.06 | -0.08 +- 0.14 |
+| S - W5f | -5.63 +- 1.90 | -5.21 +- 1.89 | -5.42 +- 2.00 | -0.43 +- 0.07 | -0.45 +- 0.13 |
+| C1 - W5f | -4.59 +- 1.94 | -4.80 +- 1.89 | -3.86 +- 2.03 | -0.34 +- 0.07 | -0.37 +- 0.14 |
+| C2 - W5f | -2.71 +- 1.89 | -3.13 +- 1.94 | -1.56 +- 2.04 | -0.31 +- 0.07 | -0.24 +- 0.13 |
+| S - C2 | -2.92 +- 1.92 | -2.09 +- 1.91 | -3.86 +- 1.97 | -0.13 +- 0.07 | -0.21 +- 0.13 |
+
+Seconds per game (5.5-6.7) are not comparable: the arms ran at different box loads. The 2,000-seed stage was not run: the user gave the
+box to a new lane and asked for the wind-down. All arms are worse than W5f, and S is not better than its control.
+
+## Verdict
+
+The expectation holds, with one correction. There is no tempo gain: S wins fewer games by round 6 than W5f (-5.2 +- 1.9 pp) and than its
+same-size random control (-0.4 +- 1.9), scores slower in rounds 2-5, and its games last longer. Most of S's loss against W5f (-5.6 pp) is
+shared by C1 (-4.6 pp) and partly by C2 (-2.7 pp). That shared part is the v5-only recipe without the v3 pool, not the short-game filter;
+S - C1 itself is -1.0 +- 2.0 (not significant). The filter's own visible effect is in the value head: only S becomes
+overconfident late (+0.053 at round 7+ vs +0.005 for C1) and loses BSS there. Its better short-game value numbers are hindsight selection.
+The policy-CE gain is shared with C1, so it comes from fine-tuning. Do not adopt; the v5-only recipe itself also looks worse than W5f.
+
+Cleanup: `/root/deploytmp/shortgames-target/data` and `src-*` deleted. Nets (`nets/S|C1|C2`), bench files and `held_split.json` are kept
+(a few MB).
