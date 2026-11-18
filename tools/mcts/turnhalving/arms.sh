@@ -1,10 +1,10 @@
 #!/bin/bash
 # Paired summary of turn-halving and baseline arms vs normal 64/16 on seeds 0..N-1. usage: arms.sh N ARM [ARM ..]
-# Inputs: /root/deploytmp/fakeopp/bench/bench.jsonl (normal, normal256, blend arms) + /root/deploytmp/halving/bench/{baseline,halving}.jsonl
+# Inputs: /root/deploytmp/fakeopp/bench/bench.jsonl (normal, normal256, blend arms) + /root/deploytmp/halving/bench/{baseline,halving,extend,extend_n256}.jsonl
 N=$1; shift
 T=$(dirname "$0")/..
 TMP=$(mktemp)
-cat /root/deploytmp/fakeopp/bench/bench.jsonl /root/deploytmp/halving/bench/baseline.jsonl /root/deploytmp/halving/bench/halving.jsonl 2>/dev/null \
+cat /root/deploytmp/fakeopp/bench/bench.jsonl /root/deploytmp/halving/bench/baseline.jsonl /root/deploytmp/halving/bench/halving.jsonl /root/deploytmp/halving/bench/extend.jsonl /root/deploytmp/halving/bench/extend_n256.jsonl 2>/dev/null \
   | python3 -c "
 import json, sys
 for l in sys.stdin:

@@ -79,7 +79,7 @@ blends) ran earlier at a similar load: 64/16 re-timed on 48 seeds gives 3.3 s, a
 | normal-search-budget-128-32 | 6.4 | 9,400 (1,606) | +0.0 ± 2.4 | -0.6 / +1.7 / +1.3 | +0.07 / +0.13 / +0.17 / +0.14 | -0.05 |
 | normal search 256/64 | 11.8 | 18,100 (1,673) | +5.4 ± 2.5 | +1.9 / +9.0 / +7.7 | +0.16 / +0.26 / +0.41 / +0.45 | -0.13 |
 | normal-search-budget-512-128 | 23.8 | 37,100 (1,614) | +7.5 ± 2.4 | +2.9 / +10.2 / +9.6 | +0.32 / +0.31 / +0.53 / +0.57 | -0.17 |
-| normal-search-budget-1024-256 | NORMAL1024_480 |
+| normal-search-budget-1024-256 | 44.3 | 74,300 (1,715) | +6.5 ± 2.4 | +3.1 / +6.0 / +6.9 | +0.34 / +0.32 / +0.40 / +0.38 | -0.09 |
 | fake-opponent turn horizon, plain W5f leaf 64/16 (`blend-lambda-0-turn-horizon`) | 5.1 | | +1.9 ± 2.6 | +3.5 / +7.3 / +5.2 | +0.28 / +0.34 / +0.52 / +0.51 | -0.20 |
 | **fake-opponent turn horizon, plain, 128/32** (`turn-horizon-plain-budget-128-32`, this lane) | **6.2** | 45 sims/search | **+5.4 ± 2.6** | +3.3 / +10.4 / +9.2 | +0.32 / +0.35 / +0.56 / +0.64 | -0.19 |
 | halving-depth2-keep-half-margin-0.04-crn-mean-backup (best halving arm) | 7.9 | | -0.8 ± 2.7 | +2.7 / +5.2 / +1.7 | +0.31 / +0.29 / +0.42 / +0.39 | -0.15 |
@@ -105,9 +105,24 @@ blends) ran earlier at a similar load: 64/16 re-timed on 48 seeds gives 3.3 s, a
 * **At equal seconds:**
   * about 5 s: the plain turn horizon 64/16 (+1.9) vs normal 96/24 (-2.1), plain +4.0 ahead (not significant);
   * about 6.3 s: the plain turn horizon 128/32 (+5.4 ± 2.6) vs normal 128/32 (0.0); paired directly the plain turn horizon is
-    **+5.4 ± 2.5** ahead, and it equals normal 256/64 (0.0 ± 2.4 paired) at about half the time;
+    +5.4 ± 2.5 ahead on 480 seeds, and it equals normal 256/64 (0.0 ± 2.4 paired) at about half the time. On 960 seeds (2b):
+    **+3.2 ± 1.7** and +0.4 ± 1.7;
   * about 8-10 s: every halving arm (-0.8 to -9.2) is below normal 256/64 (+5.4; 11.8 s);
   * about 54 s: the round-horizon blends (-3.8 to -5.0) are about 13 points below normal 1024/256 (+8.8; 45 s).
+**2b. 960 seeds** (seeds 480-959 added with the halving build `bin2_mcts_tables`, whose key-off games are identical to the bench
+binary's, for normal 64/16, normal 128/32, normal 256/64 and the plain turn horizon 128/32; `bench/extend*.jsonl`):
+
+| arm | s/game | win vs normal 64/16 | win by 5 / 6 / 7 | VP after r2 / r3 / r4 / r5 | end round |
+|---|---:|---:|---:|---:|---:|
+| normal-search-budget-128-32 | 6.3 | +1.0 ± 1.8 | +2.0 / +4.8 / +0.9 | +0.08 / +0.19 / +0.20 / +0.20 | -0.09 |
+| normal search 256/64 | 11.9 | +3.9 ± 1.8 | +3.0 / +7.0 / +5.2 | +0.15 / +0.29 / +0.33 / +0.32 | -0.12 |
+| fake-opponent turn horizon plain 128/32 | 6.3 | **+4.3 ± 1.8** | +4.5 / +9.9 / +6.6 | +0.35 / +0.43 / +0.53 / +0.57 | -0.21 |
+
+Paired directly (960 seeds): the plain turn horizon 128/32 minus normal 128/32 (same seconds) is **+3.2 ± 1.7**. In games where
+normal 128/32 needed 7+ rounds it is +7.4 ± 2.6; in games normal 128/32 ended by round 6 it is -1.3 ± 2.2. The plain turn horizon
+128/32 minus normal 256/64 is **+0.4 ± 1.7**, at 6.3 vs 11.9 s/game. The 480-seed figures above (+5.4 ± 2.5) shrank with the second
+half, which is regression to the mean.
+
 * **Why the plain turn horizon got 2x the simulations for 1.2x the time:** most of its simulations re-hit a horizon leaf that is
   already stored (the own turn has few searched decisions), and that costs nothing (45 simulations per search at 32 ms, against 23 at
   27 ms). At 256/64 (90 per search, 40 ms) it does not gain further (+3.3 ± 3.8 on 240 seeds).
@@ -191,13 +206,14 @@ Errors: 0 in every arm.
    Dropping lines by a value margin helps only by stopping the search early.
 2. **The "early termination" knob** (MARGIN, calibrated at about 2 sd of a candidate difference = 0.04) works as designed (1.1 of
    about 4 candidates dropped per search) but cannot rescue depth.
-3. **The plain turn-horizon plan search is the line worth keeping.** At 128/32 it is +5.4 ± 2.6 over normal 64/16 and +5.4 ± 2.5
-   over the normal search at the same 6.3 s/game, equal to normal 256/64 at half the time. It is the first fake-opponent arm that
-   beats the normal search at equal seconds. Its extra budget is cheap because repeated simulations re-hit stored horizon leaves.
-   256/64 adds nothing. Next steps (not run here):
-   * 960 seeds for `turn-horizon-plain-budget-128-32` against normal 128/32 and normal 256/64 (seeds 480-959 need the reference
-     arms);
-   * a time-matched pair at about 6 s on a quiet box.
+3. **The plain turn-horizon plan search is the line worth keeping** (section 2b, 960 seeds). At 128/32
+   (`fakeopp=1,fakeopp_horizon=turn,fakeopp_blend=0`) it is:
+   * +4.3 ± 1.8 over normal 64/16;
+   * +3.2 ± 1.7 over the normal search at the same 6.3 s/game (128/32);
+   * +0.4 ± 1.7 against normal 256/64 at 53 % of its time (6.3 vs 11.9 s).
+   It is the only fake-opponent arm that is ahead of the normal search at equal seconds (1.9 SE, not yet conclusive). Its extra
+   budget is cheap because repeated simulations re-hit stored horizon leaves, and 256/64 adds nothing (240 seeds). A time-matched
+   pair on a quiet box would firm up the seconds.
 4. **Defaults:** off (no key). Key off = identical games (section 1).
 
 ## 6. Reproduction
@@ -205,7 +221,7 @@ Errors: 0 in every arm.
 * Build: `cargo build --release -p ti4-mcts --bin mcts_tables --bin fakeopp_probe --bin fakeopp_stab`. The binaries used are in
   `/root/deploytmp/halving/` (`bin1_*`: no crn and backup knobs; `bin2_*`: this branch).
 * Bench: `/root/deploytmp/halving/bench/run_arm.sh NAME KEYS SIMS N0 N1 OUT`. Results are in `bench/baseline.jsonl` (normal
-  budgets) and `bench/halving.jsonl` (fake arms). The drivers are `baselines.sh`, `screen1.sh` … `screen6.sh`.
+  budgets), `bench/halving.jsonl` (fake arms) and `bench/extend.jsonl` + `extend_n256.jsonl` (seeds 480-959). The drivers are `baselines.sh`, `screen1.sh` … `screen6.sh` and `extend960.sh`.
 * Reports:
   * `tools/mcts/turnhalving/arms.sh N ARM..` gives the paired summary against normal 64/16 on seeds 0..N-1, merging the fake-opponent
     bench file;
