@@ -518,6 +518,9 @@ pub struct Searcher<'a> {
     own: u8,
     /// The VP of every seat at the root (the fake-opponent search's leaf value is the gain over these).
     root_vp: Vec<i16>,
+    /// Turn halving (`fakeopp_halving`, [`Self::run_halving`]): the last line's leaf value and its end position when the line can be
+    /// extended by another own turn (`None`: it ended at the round's or the game's end). Only filled while halving is on.
+    capture: Option<(Value, Option<Position>)>,
 }
 
 /// The root of a fresh tree at `pos` (a search copy), with its candidates (2+), evaluated.
@@ -625,7 +628,7 @@ impl<'a> Searcher<'a> {
         let root_round = tree.nodes.get(tree.root as usize).and_then(|n| n.pos.as_ref()).map_or(0, Position::round);
         let root_vp = tree.nodes.get(tree.root as usize).and_then(|n| n.pos.as_ref()).map_or_else(Vec::new, Position::vp);
         let own = tree.nodes.get(tree.root as usize).and_then(Node::dec).map_or(u8::MAX, |d| d.actor);
-        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None, root_round, own, root_vp }
+        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None, root_round, own, root_vp, capture: None }
     }
 
     /// Fork `parent`, answer the edge, play on to the next halt (a tree question with 2+ candidates, a hit-node request, the end; round
@@ -844,6 +847,24 @@ impl<'a> Searcher<'a> {
         v
     }
 
+    /// Whether turn halving is on (`fakeopp_halving`).
+    fn halving_on(&self) -> bool {
+        self.cfg.fakeopp.is_some_and(|f| f.halving.is_some())
+    }
+
+    /// Turn halving: note a line's leaf (its value; its position if the seat's next action menu of this round, else it cannot be
+    /// extended).
+    fn note_line(&mut self, v: Value, pos: Option<&Position>) {
+        if !self.halving_on() {
+            return;
+        }
+        let open = pos.filter(|p| {
+            !crate::fakeopp::past_horizon(p, self.root_round)
+                && p.choice().is_some_and(|c| c.actor.0 == self.own && c.ask == ti4_engine_core::choice::Ask::Turn(ti4_engine_core::choice::turn::Ask::ActionMenu))
+        });
+        self.capture = Some((v, open.map(Position::fork_search)));
+    }
+
     /// A `leaf=policy` value: play a fork of `pos` greedily (major questions by the policy's top candidate too) to the horizon or the
     /// end; the evaluator's value there (the outcome at the end). Its own streams are keyed by `key`.
     fn policy_leaf(&mut self, pos: &Position, key: u64) -> Result<(Value, LeafLine), String> {
@@ -877,14 +898,18 @@ impl<'a> Searcher<'a> {
                             return Ok((v, line));
                         }
                         let t = self.eval.terminal_value(&p).unwrap_or_else(|| outcome_value(&p.outcome()));
-                        return Ok((crate::fakeopp::blended(&t, &v, self.cfg.fakeopp.map_or(0.0, |f| f.blend)), line));
+                        let v = crate::fakeopp::blended(&t, &v, self.cfg.fakeopp.map_or(0.0, |f| f.blend));
+                        self.note_line(v, None);
+                        return Ok((v, line));
                     }
                     return Ok((self.eval.terminal_value(&p).unwrap_or_else(|| outcome_value(&p.outcome())), line));
                 }
                 Halted::Horizon { cands } => {
                     line.horizon = true;
                     line.steps = u64::from(steps);
-                    return Ok((self.horizon_value(&p, &cands, key)?, line));
+                    let v = self.horizon_value(&p, &cands, key)?;
+                    self.note_line(v, Some(&p));
+                    return Ok((v, line));
                 }
                 Halted::Chance(req) => {
                     let faces = rng.sample(&req);
@@ -925,11 +950,15 @@ impl<'a> Searcher<'a> {
                     _ => self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome())),
                 };
                 self.stats.terminals += 1;
+                self.note_line(v, None);
                 Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
             }
             Halted::Horizon { cands } => {
                 let v = self.horizon_value(&pos, &cands, key)?;
-                Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: true, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { horizon: true, ..LeafLine::default() }))
+                self.note_line(v, Some(&pos));
+                // Turn halving keeps the horizon's position: a later visit of this leaf is another line to extend from it.
+                let pos = self.halving_on().then_some(pos);
+                Ok((Node { n: 0, w: [0.0; SEATS], pos, key, decisions, steps, horizon: true, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { horizon: true, ..LeafLine::default() }))
             }
             Halted::Chance(req) => {
                 self.stats.chance_nodes += 1;
@@ -1158,7 +1187,14 @@ impl<'a> Searcher<'a> {
         let mut leaf = LeafLine::default();
         let value = 'descent: loop {
             let edge = match &self.tree.node(cur).body {
-                Body::Terminal(v) => break *v,
+                Body::Terminal(v) => {
+                    let v = *v;
+                    if self.halving_on() {
+                        let pos = self.tree.node(cur).pos.as_ref().map(Position::fork_search);
+                        self.note_line(v, pos.as_ref());
+                    }
+                    break v;
+                }
                 Body::Decision(d) => {
                     let a = match forced.take() {
                         Some(a) if !d.dead[a] => Some(a),
@@ -1289,7 +1325,21 @@ impl<'a> Searcher<'a> {
         let root_actor = self.tree.node(root).dec().map_or(0, |d| d.actor);
         crate::eval::set_own_seat((self.cfg.fb > 0).then_some(root_actor));
         let over = |s: &Self, used: usize| used >= budget || s.cfg.max_time.is_some_and(|t| started.elapsed() >= t);
+        // Turn halving (`fakeopp_halving`): its own schedule over own-turn stages, its own pick.
+        let halving = self.cfg.fakeopp.and_then(|f| f.halving);
+        let mut halved: Option<Halved> = None;
+        if let Some(h) = halving {
+            let r = self.run_halving(h, budget, &g, std::mem::take(&mut remaining), started);
+            used = r.used;
+            sims = r.sims;
+            stop = r.full;
+            remaining = r.survivors.clone();
+            halved = Some(r);
+        }
         'phases: for (phase, &(_, per)) in plan.iter().enumerate() {
+            if halving.is_some() {
+                break;
+            }
             for &a in &remaining.clone() {
                 for _ in 0..per {
                     if over(self, used) {
@@ -1323,7 +1373,7 @@ impl<'a> Searcher<'a> {
         }
         // The plan's leftover, round-robin over the last phase's actions.
         let mut i = 0usize;
-        while !stop && !over(self, used) && !remaining.is_empty() {
+        while halving.is_none() && !stop && !over(self, used) && !remaining.is_empty() {
             let a = remaining[i % remaining.len()];
             i += 1;
             used += 1;
@@ -1359,9 +1409,17 @@ impl<'a> Searcher<'a> {
             }
         }
         let actor = usize::from(d.actor) % SEATS;
-        let (n, q) = self.child_stats(&d, actor);
+        let (mut n, mut q) = self.child_stats(&d, actor);
         let prior = softmax(&d.logits);
-        if self.cfg.fakeopp.is_some() {
+        if let Some(h) = halved {
+            // The halving's pick; visits = its lines per candidate, q = each candidate's mean at the last stage it took part in.
+            if let Some(c) = h.chosen.filter(|c| !d.dead[*c]) {
+                chosen = c;
+            }
+            n = h.lines;
+            q = h.q;
+            self.stats.fake.searches += 1;
+        } else if self.cfg.fakeopp.is_some() {
             // The fake-opponent search decides by the best mean value over the visited candidates (ties: the higher prior).
             let best = (0..k).filter(|a| n[*a] > 0 && !d.dead[*a]).max_by(|a, b| q[*a].total_cmp(&q[*b]).then(prior[*a].total_cmp(&prior[*b])).then(b.cmp(a)));
             if let Some(best) = best {
@@ -1425,6 +1483,262 @@ impl<'a> Searcher<'a> {
             full,
             stats: self.stats,
         })
+    }
+}
+
+/// The outcome of a turn-halving search ([`Searcher::run_halving`]).
+#[derive(Debug, Clone)]
+struct Halved {
+    chosen: Option<usize>,
+    survivors: Vec<usize>,
+    lines: Vec<u32>,
+    q: Vec<f32>,
+    used: usize,
+    sims: usize,
+    full: bool,
+}
+
+/// One line of a root candidate in turn halving: the seat's value at its last own-turn boundary (or at its end), the position there
+/// (`None`: the line ended at the round's or the game's end and keeps its value), and the boundaries it has passed.
+struct HLine {
+    v: f32,
+    end: Option<Position>,
+    depth: u8,
+}
+
+impl HLine {
+    /// Whether the line counts at stage `s`: it reached boundary `s`, or it ended before.
+    fn at(&self, s: u8) -> bool {
+        self.depth == s || (self.end.is_none() && self.depth <= s)
+    }
+}
+
+/// A candidate's mean value over its lines that count at stage `s` (and their number).
+fn stage_mean(ls: &[HLine], s: u8) -> Option<(f32, u32)> {
+    let (mut sum, mut n) = (0.0f32, 0u32);
+    for l in ls.iter().filter(|l| l.at(s)) {
+        sum += l.v;
+        n += 1;
+    }
+    (n > 0).then(|| (sum / n as f32, n))
+}
+
+/// The candidates kept per stage: `n_s = min(n_{s-1}, max(2, ceil(keep * n_{s-1})))`; a single candidate is not halved.
+#[must_use]
+pub fn halving_sizes(m: usize, depth: u8, keep: f32) -> Vec<usize> {
+    let mut out = vec![m];
+    for _ in 1..depth.max(1) {
+        let prev = *out.last().unwrap_or(&m);
+        if prev <= 1 {
+            break;
+        }
+        let next = ((keep * prev as f32).ceil() as usize).clamp(2, prev);
+        out.push(next);
+    }
+    out
+}
+
+impl Searcher<'_> {
+    /// Sequential halving across own turns (`fakeopp_halving`, docs/MCTS_TURN_HALVING.md). Stage 0: `budget / stages` simulations
+    /// spread evenly over the root candidates `surv` (Gumbel top-m, the normal search's order), each a turn-horizon simulation (the
+    /// tree below the candidate covers the rest of the own turn; the line ends at the seat's next action menu, W5f value there). After
+    /// every stage the candidates are ranked by `g + logit + sigma(completed q)` with q = the stage's mean value; those more than
+    /// `margin` below the best mean are dropped, then the best `keep` share (at least 2) goes on. Stage s: every line of a survivor that
+    /// reached boundary s-1 is extended by one own turn (the policy's argmax, fake opponents between), its value read again; the stage's
+    /// leftover budget starts new lines (a stage-0 simulation and s extensions). Lines that ended (the round's or the game's end) keep
+    /// their value. The pick: the best final-stage score (or mean value with `pick_value`), ties by the prior.
+    fn run_halving(&mut self, h: crate::fakeopp::Halving, budget: usize, g: &[f32], mut surv: Vec<usize>, started: Instant) -> Halved {
+        let root = self.tree.root;
+        let (k, logits, actor, root_key, v_hat) = match self.tree.node(root).dec() {
+            Some(d) => (d.cands.len(), d.logits.clone(), usize::from(d.actor) % SEATS, self.tree.node(root).key, d.v_hat[usize::from(d.actor) % SEATS]),
+            None => return Halved { chosen: None, survivors: surv, lines: Vec::new(), q: Vec::new(), used: 0, sims: 0, full: false },
+        };
+        let prior = softmax(&logits);
+        let sizes = halving_sizes(surv.len(), h.depth, h.keep);
+        let stages = sizes.len();
+        let mut lines: Vec<Vec<HLine>> = (0..k).map(|_| Vec::new()).collect();
+        let mut q_last = vec![f32::NAN; k];
+        let (mut used, mut sims, mut full) = (0usize, 0usize, false);
+        let timed_out = |s: &Self| s.cfg.max_time.is_some_and(|t| started.elapsed() >= t);
+        let mut hs = [0u64; 9];
+        hs[0] = 1;
+        let mut stage0_best = None;
+        let mut last_stage = 0u8;
+        let line_key = |a: usize, j: usize, s: usize| child_key(child_key(root_key, a, 11), j, 16 + s as u64);
+        for (stage, &size) in sizes.iter().enumerate() {
+            let s = u8::try_from(stage).unwrap_or(u8::MAX);
+            if stage > 0 {
+                // Rank the survivors by the previous stage, drop by the margin, keep `size`.
+                let scores = self.halving_scores(&surv, &lines, s - 1, g, &logits, &prior, v_hat);
+                let best_mean = surv.iter().filter_map(|a| stage_mean(&lines[*a], s - 1)).map(|x| x.0).fold(f32::MIN, f32::max);
+                surv.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]).then(a.cmp(b)));
+                if stage == 1 {
+                    stage0_best = surv.first().copied();
+                }
+                if h.margin.is_finite() && !surv.is_empty() {
+                    let before = surv.len();
+                    let top = surv[0];
+                    surv.retain(|a| *a == top || stage_mean(&lines[*a], s - 1).is_some_and(|m| m.0 >= best_mean - h.margin));
+                    hs[5] += (before - surv.len()) as u64;
+                }
+                surv.truncate(size);
+                if surv.len() <= 1 {
+                    break;
+                }
+            }
+            last_stage = s;
+            hs[7] += 1;
+            let stage_budget = budget / stages + if stage == 0 { budget % stages } else { 0 };
+            let mut spent = 0usize;
+            if stage == 0 {
+                let per = (stage_budget / surv.len().max(1)).max(1);
+                'st0: for &a in &surv.clone() {
+                    for _ in 0..per {
+                        if used >= budget || timed_out(self) {
+                            break 'st0;
+                        }
+                        used += 1;
+                        match self.stage0_line(a, actor) {
+                            Ok(Some(l)) => {
+                                sims += 1;
+                                hs[1] += 1;
+                                lines[a].push(l);
+                            }
+                            Ok(None) => {}
+                            Err(()) => {
+                                full = true;
+                                break 'st0;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Extend every line that reached the previous boundary.
+                'ext: for &a in &surv.clone() {
+                    for j in 0..lines[a].len() {
+                        if lines[a][j].depth != s - 1 || lines[a][j].end.is_none() {
+                            hs[4] += u64::from(lines[a][j].end.is_none() && lines[a][j].depth == s - 1);
+                            continue;
+                        }
+                        if spent >= stage_budget || used >= budget || timed_out(self) {
+                            break 'ext;
+                        }
+                        used += 1;
+                        spent += 1;
+                        hs[2] += 1;
+                        if !self.extend(&mut lines[a][j], actor, line_key(a, j, stage)) {
+                            hs[8] += 1;
+                        }
+                    }
+                }
+                // The stage's leftover: new lines, round-robin over the survivors (a stage-0 simulation, then s extensions).
+                let mut i = 0usize;
+                let mut fails = 0usize;
+                while spent < stage_budget && used < budget && !timed_out(self) && !full && fails < 2 * surv.len() {
+                    let a = surv[i % surv.len()];
+                    i += 1;
+                    used += 1;
+                    spent += 1;
+                    let mut l = match self.stage0_line(a, actor) {
+                        Ok(Some(l)) => l,
+                        Ok(None) => {
+                            fails += 1;
+                            continue;
+                        }
+                        Err(()) => {
+                            full = true;
+                            break;
+                        }
+                    };
+                    sims += 1;
+                    hs[3] += 1;
+                    let j = lines[a].len();
+                    for t in 1..=stage {
+                        if l.end.is_none() {
+                            break;
+                        }
+                        used += 1;
+                        spent += 1;
+                        hs[2] += 1;
+                        if !self.extend(&mut l, actor, line_key(a, j, t)) {
+                            hs[8] += 1;
+                        }
+                    }
+                    lines[a].push(l);
+                }
+            }
+            for &a in &surv {
+                if let Some(m) = stage_mean(&lines[a], s) {
+                    q_last[a] = m.0;
+                }
+            }
+            if full {
+                break;
+            }
+        }
+        // The pick among the last stage's survivors.
+        let scores = self.halving_scores(&surv, &lines, last_stage, g, &logits, &prior, v_hat);
+        let chosen = if h.pick_value {
+            surv.iter().copied().filter(|a| !q_last[*a].is_nan()).max_by(|a, b| q_last[*a].total_cmp(&q_last[*b]).then(prior[*a].total_cmp(&prior[*b])).then(b.cmp(a)))
+        } else {
+            surv.iter().copied().max_by(|a, b| scores[*a].total_cmp(&scores[*b]).then(b.cmp(a)))
+        };
+        let chosen = chosen.or_else(|| surv.first().copied());
+        hs[6] += u64::from(stage0_best.is_some() && chosen != stage0_best);
+        for (i, x) in hs.iter().enumerate() {
+            self.stats.fake.halv[i] += x;
+        }
+        let n_lines = lines.iter().map(|l| u32::try_from(l.len()).unwrap_or(u32::MAX)).collect();
+        Halved { chosen, survivors: surv, lines: n_lines, q: q_last.iter().map(|x| if x.is_nan() { 0.0 } else { *x }).collect(), used, sims, full }
+    }
+
+    /// The halving score of the candidates in `surv` at stage `s`: `g + logit + sigma(completed q)` (the others: -inf).
+    #[allow(clippy::too_many_arguments)]
+    fn halving_scores(&self, surv: &[usize], lines: &[Vec<HLine>], s: u8, g: &[f32], logits: &[f32], prior: &[f32], v_hat: f32) -> Vec<f32> {
+        let k = logits.len();
+        let mut n = vec![0u32; k];
+        let mut q = vec![0.0f32; k];
+        for &a in surv {
+            if let Some((m, c)) = stage_mean(&lines[a], s) {
+                n[a] = c;
+                q[a] = m;
+            }
+        }
+        let cq = completed_q(prior, &n, &q, v_hat, self.cfg.rescale_q);
+        let max_n = n.iter().copied().max().unwrap_or(0);
+        (0..k).map(|a| if surv.contains(&a) { g[a] + logits[a] + crate::gumbel::sigma(cq[a], max_n, self.cfg.c_visit, self.cfg.c_scale) } else { f32::NEG_INFINITY }).collect()
+    }
+
+    /// A stage-0 line of root candidate `a`: one turn-horizon simulation. `Ok(None)`: dropped; `Err`: the node bound is reached.
+    fn stage0_line(&mut self, a: usize, actor: usize) -> Result<Option<HLine>, ()> {
+        self.capture = None;
+        match self.simulate(Some(a)) {
+            Sim::Backed => Ok(self.capture.take().map(|(v, end)| HLine { v: v[actor], end, depth: 0 })),
+            Sim::Dropped => Ok(None),
+            Sim::Full => Err(()),
+        }
+    }
+
+    /// Extend a line by one own turn from its boundary: the policy's argmax for the seat's questions, fake opponents, to the seat's
+    /// next action menu (or the round's / game's end); its value there. False on an error (the line then ends with its old value).
+    fn extend(&mut self, l: &mut HLine, actor: usize, key: u64) -> bool {
+        let Some(pos) = l.end.take() else { return true };
+        self.capture = None;
+        match self.policy_leaf(&pos, key) {
+            Ok((v, _)) => {
+                let (v, end) = self.capture.take().unwrap_or((v, None));
+                l.v = v[actor];
+                l.end = end;
+                l.depth += 1;
+                true
+            }
+            Err(e) => {
+                if self.first_error.is_none() {
+                    self.first_error = Some(format!("halving extension: {e}"));
+                }
+                false
+            }
+        }
     }
 }
 

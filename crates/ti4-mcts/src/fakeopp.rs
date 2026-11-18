@@ -18,7 +18,7 @@
 //! default 2.41), `fakeopp_follow=P` (a fake seat follows the searching seat's Leadership, default 0.88), `fakeopp_followtac=X`
 //! (tactic tokens of a follower, default 1.33), `fakeopp_followinfl=X` (influence per follower tactic token), `fakeopp_policy=uniform|table|PATH`
 //! (the opponent model), `fakeopp_horizon=round|turn`, `fakeopp_w=t:s1:s2:o:p` (option weights of the opponent policy, default uniform),
-//! `fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin`.
+//! `fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin|net`, `fakeopp_halving=D[:KEEP[:MARGIN]]`, `fakeopp_halving_pick=score|value`.
 
 use ti4_engine_core::choice::{Ask, Choice, turn};
 use ti4_engine_search::Position;
@@ -68,6 +68,26 @@ pub struct FakeOppCfg {
     pub blend: f32,
     /// `fakeopp_opp=real`: the other seats play their real turns by the rule bot (no fake menu).
     pub real_opp: bool,
+    /// Sequential halving across own turns (`fakeopp_halving=D[:KEEP[:MARGIN]]`, docs/MCTS_TURN_HALVING.md); `None`: off.
+    pub halving: Option<Halving>,
+}
+
+/// Sequential halving across the searching seat's own turns (docs/MCTS_TURN_HALVING.md): stage 0 = the turn-horizon search's
+/// simulations per root candidate (its lines end at the seat's next action menu, the W5f value read there); each later stage keeps the
+/// best `keep` share of the candidates (at least 2) and extends every line of a survivor by one more own turn (the policy's argmax,
+/// fake opponents in between), reading the value again; up to `depth` own-turn boundaries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Halving {
+    /// Stages = own-turn boundaries a surviving line reaches (2 or more; 1 = the plain turn-horizon search with this pick rule).
+    pub depth: u8,
+    /// The share of the candidates kept after a stage (at least 2 are kept while 2 or more are left).
+    pub keep: f32,
+    /// Early termination: a candidate whose stage mean value (the seat's win probability) is more than this below the best
+    /// candidate's is dropped as well (infinite: off).
+    pub margin: f32,
+    /// The final pick: the Gumbel score `g + logit + sigma(completed q)` of the final stage (false, default) or the best mean value
+    /// at the final stage, ties by the prior (`fakeopp_halving_pick=value`).
+    pub pick_value: bool,
 }
 
 /// Win probability per VP of lead, rounds 2-5 (the 960 reference games of the 480-seed bench, W5f 64/16 and 256/64 against rule bots
@@ -77,7 +97,7 @@ pub const VP_WIN_SLOPE: f32 = 0.05;
 
 impl Default for FakeOppCfg {
     fn default() -> Self {
-        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0, real_opp: false }
+        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0, real_opp: false, halving: None }
     }
 }
 
@@ -137,6 +157,28 @@ impl FakeOppCfg {
             "fakeopp_blend" => {
                 self.blend = v.parse().map_err(|e| bad(&e))?;
                 self.value = LeafValue::Net;
+            }
+            "fakeopp_halving" => {
+                let mut it = v.split(':');
+                let depth: u8 = it.next().unwrap_or_default().parse().map_err(|e| bad(&e))?;
+                let keep: f32 = it.next().map_or(Ok(0.5), str::parse).map_err(|e| bad(&e))?;
+                let margin: f32 = it.next().map_or(Ok(f32::INFINITY), str::parse).map_err(|e| bad(&e))?;
+                if depth == 0 || !(keep > 0.0 && keep <= 1.0) || margin.is_nan() || margin < 0.0 {
+                    return Err(bad(&"want DEPTH>=1[:KEEP in (0,1][:MARGIN>=0]]"));
+                }
+                let pick_value = self.halving.is_some_and(|h| h.pick_value);
+                self.halving = Some(Halving { depth, keep, margin, pick_value });
+                // Halving reads the value net at the own-turn boundaries.
+                self.horizon = Horizon::Turn;
+                self.value = LeafValue::Net;
+            }
+            "fakeopp_halving_pick" => {
+                let h = self.halving.as_mut().ok_or_else(|| bad(&"needs fakeopp_halving first"))?;
+                h.pick_value = match v {
+                    "score" => false,
+                    "value" => true,
+                    _ => return Err(bad(&"want score or value")),
+                };
             }
             "fakeopp_horizon" => {
                 self.horizon = match v {
@@ -209,6 +251,10 @@ pub struct FakeStats {
     pub lead: [u64; 3],
     /// Searches whose mean-value pick differs from the Gumbel halving's pick.
     pub differs_from_halving: u64,
+    /// Turn halving (`fakeopp_halving`): searches, stage-0 simulations, line extensions (one own turn each), new lines started in later
+    /// stages, extensions skipped because the line had ended (the round's or the game's end), candidates dropped by the margin, searches
+    /// whose pick differs from the stage-0 ranking's best, stages run (summed), extension errors.
+    pub halv: [u64; 9],
     /// Simulations backed up, wall time, evaluator calls (prior + rollout) and tree nodes of the fake-opponent searches.
     pub sims: u64,
     pub wall_ns: u64,
@@ -237,6 +283,9 @@ impl FakeStats {
             self.lead[i] += o.lead[i];
         }
         self.differs_from_halving += o.differs_from_halving;
+        for i in 0..self.halv.len() {
+            self.halv[i] += o.halv[i];
+        }
         self.sims += o.sims;
         self.wall_ns += o.wall_ns;
         self.evals += o.evals;
@@ -262,6 +311,7 @@ impl FakeStats {
             "sims_per_s": if self.wall_ns == 0 { 0.0 } else { self.sims as f64 / (self.wall_ns as f64 / 1e9) },
             "eval_share": per(self.eval_ns as f64, self.wall_ns), "engine_share": per(self.engine_ns as f64, self.wall_ns),
             "delegated_per_leaf": per(self.delegated as f64, self.leaves),
+            "halving": self.halv,
             "evals_per_search": per(self.evals as f64, self.searches), "nodes_per_search": per(self.nodes as f64, self.searches),
         })
     }
@@ -275,4 +325,38 @@ pub fn blended(net: &crate::value::Value, gain: &crate::value::Value, lambda: f3
         *o += lambda * VP_WIN_SLOPE * g;
     }
     out
+}
+
+#[cfg(test)]
+mod halving_tests {
+    use super::*;
+
+    #[test]
+    fn the_halving_key_parses_and_turns_on_the_turn_horizon_value_leaf() {
+        let mut c = FakeOppCfg::default();
+        assert!(c.set("fakeopp_halving", "3:0.5:0.04").unwrap());
+        assert_eq!(c.halving, Some(Halving { depth: 3, keep: 0.5, margin: 0.04, pick_value: false }));
+        assert_eq!((c.horizon, c.value), (Horizon::Turn, LeafValue::Net));
+        assert!(c.set("fakeopp_halving_pick", "value").unwrap());
+        assert!(c.halving.is_some_and(|h| h.pick_value));
+        let mut d = FakeOppCfg::default();
+        assert!(d.set("fakeopp_halving", "2").unwrap());
+        assert!(d.halving.is_some_and(|h| h.keep == 0.5 && h.margin.is_infinite()));
+        assert!(d.set("fakeopp_halving", "0").is_err());
+        assert!(d.set("fakeopp_halving", "2:1.5").is_err());
+        assert!(FakeOppCfg::default().set("fakeopp_halving_pick", "value").is_err());
+        assert_eq!(FakeOppCfg::default().halving, None);
+    }
+
+    #[test]
+    fn the_stage_sizes_halve_but_keep_two() {
+        use crate::search::halving_sizes;
+        assert_eq!(halving_sizes(8, 3, 0.5), vec![8, 4, 2]);
+        assert_eq!(halving_sizes(8, 2, 0.5), vec![8, 4]);
+        assert_eq!(halving_sizes(2, 3, 0.5), vec![2, 2, 2]);
+        assert_eq!(halving_sizes(3, 2, 0.5), vec![3, 2]);
+        assert_eq!(halving_sizes(1, 3, 0.5), vec![1]);
+        assert_eq!(halving_sizes(8, 4, 0.25), vec![8, 2, 2, 2]);
+        assert_eq!(halving_sizes(5, 1, 0.5), vec![5]);
+    }
 }
