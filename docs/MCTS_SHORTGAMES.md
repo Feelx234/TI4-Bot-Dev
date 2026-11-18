@@ -14,4 +14,40 @@ Scripts: `tools/mcts/shortgames/` (`stats.py`, `prep.py`, `train_sg.py`, `held_s
 `TI4_KEEP_SEEDS` in `ti4mcts/selfplay_train.py` (`keep_rows`: whole games kept by seed; unset = unchanged). Data / nets / bench:
 `/root/deploytmp/shortgames-target/`.
 
-RESULTS_PLACEHOLDER
+## Design
+
+v5-family data only (v5, v5b, v5c, v5d incl. the dvu- u256 games, the recorded eval-rot sets). The v3 pool has no end round, so it is
+dropped in every arm. 42,176 training games: 28.7 % ended by round 6. That is the share of the training mix; the 38-44 % is the bench share.
+Arms (seed lists, `prep.py census`):
+
+| arm | games | records | rec/game | record share r1-3 / r4-5 / r6 / r7-9 |
+|---|---|---|---|---|
+| S (end round <= 6) | 12,099 | 1,060,655 | 87.7 | 49.3 / 38.3 / 12.5 / 0 % |
+| C1 (random, same records) | 9,126 | 1,060,672 | 116.2 | 40.1 / 31.5 / 14.2 / 14.3 % |
+| C2 (all) | 42,176 | 4,888,873 | 115.9 | 40.1 / 31.4 / 14.2 / 14.4 % |
+
+Training (`train_sg.py`): warm start W5f expanded to 22 kinds (`TI4_TARGET_KINDS=22` as loop5d), 15,625 steps for every arm, lr 3e-4,
+imitation 0.10 / 0.05, adaptive-half masking, seed 0. Each step is one batch. The filtered arms make more partial batches, so at equal steps S and C1
+saw 2.73 M self-play samples each (2.6 passes) and C2 saw 3.22 M (0.66 pass). S and C1 are matched; C2 is not, exactly.
+
+## Results
+
+Held-out (all 2,1xx held v5-family games, 251,641 records; `held_split.py`, `held_split.json`), W5f -> S:
+
+| bucket | policy CE | value CE | BSS | overconfidence |
+|---|---|---|---|---|
+| rounds 1-3 | 0.955 -> 0.938 | 1.170 -> 1.162 | 0.124 -> 0.130 | -0.052 -> -0.037 |
+| rounds 4-5 | 1.195 -> 1.181 | 0.871 -> 0.869 | 0.337 -> 0.338 | -0.033 -> -0.005 |
+| round 6 | 1.246 -> 1.239 | 0.702 -> 0.700 | 0.463 -> 0.464 | -0.019 -> +0.020 |
+| rounds 7+ | 1.271 -> 1.266 | 0.733 -> 0.751 | 0.437 -> 0.425 | +0.008 -> +0.053 |
+| long games | 1.126 -> 1.113 | 1.017 -> 1.024 | 0.232 -> 0.228 | -0.003 -> +0.026 |
+| short games | 1.084 -> 1.070 | 0.723 -> 0.694 | 0.453 -> 0.474 | -0.132 -> -0.114 |
+
+Bench S, 960 paired S2 seeds vs W5f (split off, matched reference b960-w5f-S2): win -5.74 +- 1.91 pp, won by round 6 -5.21 +- 1.89 pp,
+margin -0.45 +- 0.13, end round +0.13. The C1 / C2 benches and their held-out rows were still running at hand-back (`bench_sg.py C1|C2 --n 960`,
+`held_split.py C1=... C2=...`, then `bench_sg.py --report`).
+
+Reading so far: the expectation holds. There is no tempo gain: wins by round 6 go DOWN by 5.2 pp, and the arm is clearly worse at plain play.
+The value head turns overconfident on long games and late positions (overconfidence +0.05 at round 7+, BSS down 0.012), and its better numbers
+on short games are hindsight selection. Policy CE improves in every bucket, but the C1 control is still needed to separate that from the
+plain fine-tune effect.
