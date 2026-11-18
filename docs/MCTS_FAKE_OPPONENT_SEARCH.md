@@ -164,3 +164,29 @@ of the time. On these 20 games the probe's advantage is within noise either way 
 per differing root; fake menu on the same roots -0.008 +- 0.055); the planned-minus-realized bias of the round-VP leaf drops from
 +0.18 (fake menu) to +0.13 VP (real opponents): removing the frozen world removes about a third of the optimism (the rest: the
 search's selection bias on a max over noisy means).
+
+## 7. The blended leaf (user 2026-11-18: "blend the VP gain with the value net")
+
+`fakeopp_blend=LAMBDA`: leaf = W5f value at the horizon (one forward pass; the game's end: the outcome) + LAMBDA x 0.05 x VP gained
+in the simulation, per seat. Scale: 0.05 win probability per VP = the least-squares slope of the final win on the VP margin to the
+best rival at the end of rounds 2-5 in the 960 reference games of the bench (0.037 / 0.054 / 0.060 / 0.075), so LAMBDA = 1 counts a
+VP gained in the simulation once more at its empirical win value on top of the net (which already sees the VP). Root pick: mean U,
+prior as the tie-break. Key off: 24/24 identical again on the newest build (`/root/deploytmp/fakeopp/ident5/`).
+
+**Turn horizon (the own next action menu): real games, 480 paired seeds vs the normal search 64/16 (same seeds and binary class).**
+
+| arm | win | win by 5 / 6 / 7 | VP after r2 / r3 / r4 / r5 | final VP | s/game |
+|---|---:|---:|---:|---:|---:|
+| normal search 64/16 (reference) | 77.3 | 7.1 / 36.9 / 66.9 | 1.14 / 2.64 / 4.19 / 6.34 | 9.28 | 3.6 |
+| blend-lambda-0-turn-horizon (plain W5f leaf) | **+1.9 +- 2.6** | +3.5 / **+7.3 +- 2.9** / +5.2 +- 2.8 | +0.28 / +0.34 / +0.52 / +0.51 | +0.15 | 5.1 |
+| blend-lambda-0.5-turn-horizon | +1.3 +- 2.6 | +1.9 / +7.5 +- 2.9 / +3.8 | +0.35 / +0.44 / +0.62 / +0.50 | +0.12 | 4.9 |
+| blend-lambda-1-turn-horizon | -1.5 +- 2.7 | +0.0 / +2.7 / +0.8 | +0.42 / +0.42 / +0.53 / +0.39 | +0.02 | 5.2 |
+| normal search 256/64 (equal-or-more time reference) | +5.4 +- 2.5 | +1.9 / +9.0 / +7.7 | +0.16 / +0.26 / +0.41 / +0.45 | +0.24 | 11.8 |
+
+* At the turn horizon the VP gained inside a simulation is small (0.13 VP per leaf: the status phase is mostly past the horizon), so
+  the blend changes little (98 % / 97 % the same root picks as LAMBDA 0 in the probe) and what it changes goes the wrong way.
+* The plain plan search (W5f prior over own decisions to the own next turn, fake opponents in between, W5f value there) is the first
+  variant of the line that is not worse: wins come earlier (by round 6 +7.3 +- 2.9), VP run ahead by about 0.5 from round 4, the win
+  is +1.9 +- 2.6 (not significant) at 1.4x the time of 64/16. The normal search at 256/64 is still better per game (+5.4) at 2.3x
+  the plan search's time.
+* Round-horizon blends (LAMBDA 0, 0.5, 1; 240 paired seeds each, about 40 s/game) are running (`/root/deploytmp/fakeopp/blend_round.sh`).
