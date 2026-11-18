@@ -63,11 +63,19 @@ pub struct FakeOppCfg {
     pub roll: Roll,
     pub value: LeafValue,
     pub horizon: Horizon,
+    /// The blended leaf (`fakeopp_blend=LAMBDA`, with `value = Net`): the net's value at the horizon plus
+    /// `LAMBDA * VP_WIN_SLOPE * (VP gained over the simulated stretch)` per seat. 0: the plain net value.
+    pub blend: f32,
 }
+
+/// Win probability per VP of lead, rounds 2-5 (the 960 reference games of the 480-seed bench, W5f 64/16 and 256/64 against rule bots
+/// v10: least-squares slope of the final win on the VP margin to the best rival at the end of round 2 / 3 / 4 / 5 = 0.037 / 0.054 /
+/// 0.060 / 0.075). With `fakeopp_blend=1` one VP gained in the simulation counts as about this much win probability on top of the net.
+pub const VP_WIN_SLOPE: f32 = 0.05;
 
 impl Default for FakeOppCfg {
     fn default() -> Self {
-        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round }
+        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0 }
     }
 }
 
@@ -116,6 +124,10 @@ impl FakeOppCfg {
                     "net" => LeafValue::Net,
                     _ => return Err(bad(&"want gain, margin or net")),
                 }
+            }
+            "fakeopp_blend" => {
+                self.blend = v.parse().map_err(|e| bad(&e))?;
+                self.value = LeafValue::Net;
             }
             "fakeopp_horizon" => {
                 self.horizon = match v {
@@ -232,4 +244,14 @@ impl FakeStats {
             "evals_per_search": per(self.evals as f64, self.searches), "nodes_per_search": per(self.nodes as f64, self.searches),
         })
     }
+}
+
+/// The blended leaf: `net + lambda * VP_WIN_SLOPE * gain`, per seat (`gain`: the VP gained since the root, from `fake_value`).
+#[must_use]
+pub fn blended(net: &crate::value::Value, gain: &crate::value::Value, lambda: f32) -> crate::value::Value {
+    let mut out = *net;
+    for (o, g) in out.iter_mut().zip(gain) {
+        *o += lambda * VP_WIN_SLOPE * g;
+    }
+    out
 }

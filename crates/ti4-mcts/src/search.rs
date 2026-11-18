@@ -792,12 +792,23 @@ impl<'a> Searcher<'a> {
 
     /// The evaluator's value (absolute) at a horizon position (a tree question).
     fn horizon_value(&mut self, pos: &Position, cands: &[usize], key: u64) -> Result<Value, String> {
+        let mut gain = None;
         if let Some(f) = self.cfg.fakeopp {
             let v = self.fake_value(pos, false);
             if f.value != crate::fakeopp::LeafValue::Net {
                 return Ok(v);
             }
+            gain = (f.blend != 0.0).then_some((v, f.blend));
         }
+        if let Some((g, lambda)) = gain {
+            let v = self.horizon_value_net(pos, cands, key)?;
+            return Ok(crate::fakeopp::blended(&v, &g, lambda));
+        }
+        self.horizon_value_net(pos, cands, key)
+    }
+
+    /// The evaluator's value (absolute) at a horizon position.
+    fn horizon_value_net(&mut self, pos: &Position, cands: &[usize], key: u64) -> Result<Value, String> {
         let choice = pos.choice().ok_or("the horizon asks no question")?.clone();
         let t = Instant::now();
         let e = self.eval.evaluate(pos, &choice, cands, key);
@@ -865,6 +876,8 @@ impl<'a> Searcher<'a> {
                         if self.cfg.fakeopp.is_some_and(|f| f.value != crate::fakeopp::LeafValue::Net) {
                             return Ok((v, line));
                         }
+                        let t = self.eval.terminal_value(&p).unwrap_or_else(|| outcome_value(&p.outcome()));
+                        return Ok((crate::fakeopp::blended(&t, &v, self.cfg.fakeopp.map_or(0.0, |f| f.blend)), line));
                     }
                     return Ok((self.eval.terminal_value(&p).unwrap_or_else(|| outcome_value(&p.outcome())), line));
                 }
@@ -906,7 +919,11 @@ impl<'a> Searcher<'a> {
         match halted {
             Halted::End => {
                 let fv = self.cfg.fakeopp.map(|_| self.fake_value(&pos, true));
-                let v = if let Some(v) = fv.filter(|_| self.cfg.fakeopp.is_some_and(|f| f.value != crate::fakeopp::LeafValue::Net)) { v } else { self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome())) };
+                let v = match (fv, self.cfg.fakeopp) {
+                    (Some(v), Some(f)) if f.value != crate::fakeopp::LeafValue::Net => v,
+                    (Some(g), Some(f)) => crate::fakeopp::blended(&self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome())), &g, f.blend),
+                    _ => self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome())),
+                };
                 self.stats.terminals += 1;
                 Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
             }
