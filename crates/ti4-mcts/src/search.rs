@@ -1178,6 +1178,21 @@ impl<'a> Searcher<'a> {
         self.stats.depth.ended_terminal += u64::from(terminal);
     }
 
+    /// `fakeopp_resample`: a fresh sample of a stored leaf's value: its parent's edge played on again with a new random stream
+    /// (keyed by the leaf's visit count). `None` (the stored value is used): the parent has no position, or the replay failed or
+    /// stopped at a chance node.
+    fn resample_leaf(&mut self, parent: NodeId, edge: Edge, id: NodeId) -> Option<Value> {
+        if self.tree.node(parent).pos.is_none() {
+            return None;
+        }
+        let node = self.tree.node(id);
+        let key = child_key(node.key, node.n as usize, 3);
+        let (pos, halted, steps) = self.derive(parent, edge, key).ok()?;
+        let (_, v, _) = self.make_node(pos, halted, key, steps).ok()?;
+        self.stats.fake.resampled += u64::from(v.is_some());
+        v
+    }
+
     /// One simulation, its first action at the root fixed (`None`: selected).
     fn simulate(&mut self, root_action: Option<usize>) -> Sim {
         let mut path = vec![self.tree.root];
@@ -1188,7 +1203,17 @@ impl<'a> Searcher<'a> {
         let value = 'descent: loop {
             let edge = match &self.tree.node(cur).body {
                 Body::Terminal(v) => {
-                    let v = *v;
+                    let mut v = *v;
+                    if let Some(f) = self.cfg.fakeopp {
+                        // A stored leaf reached again (docs/MCTS_TURN_HORIZON_FIRMING.md).
+                        self.stats.fake.rehits += 1;
+                        if f.resample && f.halving.is_none() && path.len() >= 2 {
+                            let edge = edges[edges.len() - 1];
+                            if let Some(nv) = self.resample_leaf(path[path.len() - 2], edge, cur) {
+                                v = nv;
+                            }
+                        }
+                    }
                     if self.halving_on() {
                         let pos = self.tree.node(cur).pos.as_ref().map(Position::fork_search);
                         self.note_line(v, pos.as_ref());

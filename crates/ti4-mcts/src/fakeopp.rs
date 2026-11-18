@@ -71,6 +71,10 @@ pub struct FakeOppCfg {
     pub real_opp: bool,
     /// Sequential halving across own turns (`fakeopp_halving=D[:KEEP[:MARGIN]]`, docs/MCTS_TURN_HALVING.md); `None`: off.
     pub halving: Option<Halving>,
+    /// `fakeopp_resample=1` (docs/MCTS_TURN_HORIZON_FIRMING.md): a simulation that reaches a stored leaf (the horizon or the game's
+    /// end) does not reuse its stored value but plays the leaf's last stretch again from its parent with a fresh random stream (other
+    /// fake-opponent draws and dice) and backs up that new sample. Off (default): the stored value is backed up again, at no cost.
+    pub resample: bool,
 }
 
 /// Sequential halving across the searching seat's own turns (docs/MCTS_TURN_HALVING.md): stage 0 = the turn-horizon search's
@@ -103,7 +107,7 @@ pub const VP_WIN_SLOPE: f32 = 0.05;
 
 impl Default for FakeOppCfg {
     fn default() -> Self {
-        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0, real_opp: false, halving: None }
+        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round, blend: 0.0, real_opp: false, halving: None, resample: false }
     }
 }
 
@@ -198,6 +202,7 @@ impl FakeOppCfg {
                     _ => return Err(bad(&"want score or value")),
                 };
             }
+            "fakeopp_resample" => self.resample = v == "1",
             "fakeopp_horizon" => {
                 self.horizon = match v {
                     "round" => Horizon::Round,
@@ -282,6 +287,9 @@ pub struct FakeStats {
     pub eval_ns: u64,
     pub engine_ns: u64,
     pub delegated: u64,
+    /// Simulations that ended at an already stored leaf (horizon or game end), and of them the ones resampled (`fakeopp_resample`).
+    pub rehits: u64,
+    pub resampled: u64,
 }
 
 impl FakeStats {
@@ -311,6 +319,8 @@ impl FakeStats {
         self.eval_ns += o.eval_ns;
         self.engine_ns += o.engine_ns;
         self.delegated += o.delegated;
+        self.rehits += o.rehits;
+        self.resampled += o.resampled;
     }
 
     #[must_use]
@@ -331,6 +341,8 @@ impl FakeStats {
             "delegated_per_leaf": per(self.delegated as f64, self.leaves),
             "halving": self.halv,
             "evals_per_search": per(self.evals as f64, self.searches), "nodes_per_search": per(self.nodes as f64, self.searches),
+            "leaves_per_search": per(self.leaves as f64, self.searches), "rehits_per_search": per(self.rehits as f64, self.searches),
+            "rehit_share": per(self.rehits as f64, self.sims), "resampled_per_search": per(self.resampled as f64, self.searches),
         })
     }
 }
@@ -364,6 +376,10 @@ mod halving_tests {
         assert!(d.set("fakeopp_halving", "2:1.5").is_err());
         assert!(FakeOppCfg::default().set("fakeopp_halving_pick", "value").is_err());
         assert_eq!(FakeOppCfg::default().halving, None);
+        let mut r = FakeOppCfg::default();
+        assert!(!r.resample);
+        assert!(r.set("fakeopp_resample", "1").unwrap());
+        assert!(r.resample);
     }
 
     #[test]

@@ -91,6 +91,10 @@ name = "vp_pace"
 path = "src/bin/vp_pace.rs"
 
 [[bin]]
+name = "fakeopp_diag"
+path = "src/bin/fakeopp_diag.rs"
+
+[[bin]]
 name = "fakeopp_stab"
 path = "src/bin/fakeopp_stab.rs"
 
