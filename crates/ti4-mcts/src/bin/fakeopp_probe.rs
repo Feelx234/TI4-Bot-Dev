@@ -41,6 +41,8 @@ fn root_kind(k: TreeKind) -> bool {
 
 impl SeatAgent for Wrap {
     fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+        // Rendered as the replay renders every question (the code table: as forkeval).
+        let _ = pos.rendered();
         let root = self.seat == self.net && pos.phase_ix() == 1 && tree_kind_of(choice).is_some_and(root_kind) && pos.legal().len() >= 2;
         let d = self.inner.decide(pos, choice)?;
         self.tape.borrow_mut().push((self.seat, d.clone(), root));
