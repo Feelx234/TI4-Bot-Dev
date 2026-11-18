@@ -126,6 +126,8 @@ pub struct Position {
     placed: Rc<Vec<(ti4_engine_core::Seat, Agenda)>>,
     /// The solo line's counters (`crate::dummy`): own turns and actions per round, the clock, the win stamp.
     clock: crate::dummy::Clock,
+    /// The fake opponent menu's bookkeeping (`crate::fake`; off in every real game).
+    fake: crate::fake::FakeBook,
 }
 
 fn glued(arm: Arm) -> bool {
@@ -189,6 +191,7 @@ impl Position {
             rolled: Vec::new(),
             placed: Rc::new(Vec::new()),
             clock: crate::dummy::Clock::default(),
+            fake: crate::fake::FakeBook::default(),
         };
         pos.guarded(|p| {
             let flow = p.begin_step()?;
@@ -449,6 +452,7 @@ impl Position {
             rolled: Vec::new(),
             placed: Rc::clone(&self.placed),
             clock: self.clock,
+            fake: self.fake,
         }
     }
 
@@ -877,6 +881,9 @@ impl Position {
                     crate::dummy::trace(serde_json::json!({"k":"menu","r":self.round(),"s":seat,"t":self.clock.turns[s] + 1,"a":a_s,"p":self.clock.passed.count_ones(),"tk":tk}));
                 }
                 self.clock.turns[s] = self.clock.turns[s].saturating_add(1);
+                if self.fake.on && seat == self.fake.own {
+                    self.fake.own_turns += 1;
+                }
                 if is_pass {
                     self.clock.passed |= 1 << s;
                 } else {
@@ -1086,5 +1093,127 @@ impl Position {
         let glue = finished && (glued(arm) || arm == Arm::Aftermath || handed_off || (after_glue(core) && arm == Arm::Tactical && self.cursor.arm_asked == 0));
         set_after_glue(core, glue);
         self.steps += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The fake opponent menu (`crate::fake`, docs/FAKE_MENU_SPEC.md): search forks only
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+impl Position {
+    /// The fake world's bookkeeping.
+    #[must_use]
+    pub const fn fake_book(&self) -> &crate::fake::FakeBook {
+        &self.fake
+    }
+
+    pub fn fake_book_mut(&mut self) -> &mut crate::fake::FakeBook {
+        &mut self.fake
+    }
+
+    /// Turn the fake opponent menu on for this (search) position: `own` keeps its real menus, every other seat takes fake turns at its
+    /// action menu; the influence budgets for bought Leadership tokens are read now (spendable influence plus trade goods).
+    pub fn fake_begin(&mut self, own: u8) {
+        use ti4_engine_core::query::{economy, reach};
+        let scope = reach::scope_of(self.table.kernel);
+        let blanked = reach::blanked(&self.core);
+        let mut book = crate::fake::FakeBook { on: true, own, root_round: self.round(), ..crate::fake::FakeBook::default() };
+        for s in 0..self.table.seats.len().min(crate::dummy::MAXSEATS) {
+            let seat = ti4_engine_core::Seat(s as u8);
+            let tg = self.core.players().by_seat(seat).map_or(0, |p| i32::from(p.econ.trade_goods));
+            book.infl[s] = i32::try_from(economy::spendable_total(&self.core, scope, blanked, seat, economy::Spend::Influence)).unwrap_or(0) + tg;
+        }
+        self.fake = book;
+    }
+
+    /// The strategy cards `seat` holds (initiative order) and whether each is exhausted (its strategic action used).
+    #[must_use]
+    pub fn held_cards(&self, seat: u8) -> (Vec<ti4_engine_core::generated::StrategyCard>, Vec<bool>) {
+        self.core.players().by_seat(ti4_engine_core::Seat(seat)).map_or_else(
+            || (Vec::new(), Vec::new()),
+            |p| {
+                let held: Vec<_> = p.strat.as_slice().to_vec();
+                let ex = held.iter().map(|c| p.strat_exhausted.contains(*c)).collect();
+                (held, ex)
+            },
+        )
+    }
+
+    /// The tactic tokens in `seat`'s pool.
+    #[must_use]
+    pub fn tactic_tokens(&self, seat: u8) -> i32 {
+        self.core.players().by_seat(ti4_engine_core::Seat(seat)).map_or(0, |p| i32::from(p.econ.tactic_tokens))
+    }
+
+    /// `n` tokens into `seat`'s tactic pool (the fake world's Leadership).
+    pub fn gain_tactic(&mut self, seat: u8, n: i32) {
+        if n > 0 {
+            ti4_engine_core::kernel::fx::gain_token(&mut self.core, ti4_engine_core::Seat(seat), strategy::Pool::Tactic, n);
+        }
+    }
+
+    /// A fake turn of the seat at the action menu (a search position with the fake menu on, a seat other than the searching one):
+    /// `Tactical` takes a tactic token and ends the turn, `Other` ends the turn, `Strategy1/2` exhausts that card through its follower
+    /// window opened for the searching seat alone (no primary), `Pass` answers the real pass. Then the game runs on to its next stop.
+    ///
+    /// # Errors
+    /// [`SearchError::NotAsking`] off a clean action menu (or the fake menu off, or the searching seat's own menu),
+    /// [`SearchError::Illegal`] for a card already played or a pass the menu does not offer, [`SearchError::Failed`].
+    pub fn fake_turn(&mut self, opt: crate::fake::FakeOpt) -> Result<(), SearchError> {
+        use crate::fake::FakeOpt;
+        use ti4_engine_core::state::{TurnJob, Window as OpenWindow};
+        let Stop::Decide(a) = &self.stop else { return Err(SearchError::NotAsking) };
+        let a = Rc::clone(a);
+        let seat = a.choice.actor.0;
+        if !self.fake.on || seat == self.fake.own || self.mode != Mode::Search || a.choice.ask != Ask::Turn(cturn::Ask::ActionMenu) || a.at.is_some() || a.nested.is_some() {
+            return Err(SearchError::NotAsking);
+        }
+        if opt == FakeOpt::Pass {
+            let i = a.choice.opts.as_slice().iter().position(|o| matches!(o, ti4_engine_core::choice::Opt::Turn(cturn::Opt::Pass))).ok_or(SearchError::Illegal)?;
+            return self.answer_index(i);
+        }
+        let card = match opt {
+            FakeOpt::Strategy1 | FakeOpt::Strategy2 => {
+                let (held, ex) = self.held_cards(seat);
+                let k = opt.index() - 1;
+                if k >= held.len() || ex[k] {
+                    return Err(SearchError::Illegal);
+                }
+                Some(held[k])
+            }
+            _ => None,
+        };
+        // The clock as the real answer would count it.
+        let s = usize::from(seat).min(crate::dummy::MAXSEATS - 1);
+        self.clock.turns[s] = self.clock.turns[s].saturating_add(1);
+        self.clock.acts[s] = self.clock.acts[s].saturating_add(1);
+        self.clock.total[s] = self.clock.total[s].saturating_add(1);
+        let who = ti4_engine_core::Seat(seat);
+        match card {
+            Some(card) => {
+                let own = ti4_engine_core::Seat(self.fake.own);
+                let followers: Vec<_> = if self.core.players().by_seat(own).is_some() { vec![own] } else { Vec::new() };
+                let w = ti4_engine_core::driver::windows::strategic::secondary_of(who, card, &followers, true);
+                self.core.pending_mut().open(OpenWindow::StrategySecondary(w));
+            }
+            None => {
+                if opt == FakeOpt::Tactical
+                    && let Some(p) = self.core.players_mut().by_seat_mut(who)
+                {
+                    p.econ.tactic_tokens = p.econ.tactic_tokens.saturating_sub(1).max(0);
+                }
+                turn::open_job(&mut self.core, TurnJob::End);
+            }
+        }
+        set_after_glue(&mut self.core, false);
+        self.decisions += 1;
+        self.guarded(|p| {
+            let flow = p.begin_step()?;
+            p.run_on(flow)
+        });
+        match &self.stop {
+            Stop::Failed(why) => Err(SearchError::Failed(why.to_string())),
+            _ => Ok(()),
+        }
     }
 }

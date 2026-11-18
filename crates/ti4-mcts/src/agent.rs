@@ -215,14 +215,21 @@ impl MctsAgent {
         }
         let shadows = crate::speed::shadow_budgets();
         self.speed.seen += 1;
-        let shadow_pos = (!shadows.is_empty() && self.cfg.round.is_none() && (self.speed.seen - 1) % crate::speed::shadow_every() == 0).then(|| root_pos.fork_search());
+        let shadow_pos = (!shadows.is_empty() && self.cfg.round.is_none() && self.cfg.fakeopp.is_none() && (self.speed.seen - 1) % crate::speed::shadow_every() == 0).then(|| root_pos.fork_search());
         let mut stats = Stats::default();
         // Round mode: a major question gets the round-deep search (a fresh tree; round trees are not kept); a minor one (a `Move`) the
         // default search as before.
         let round = self.cfg.round.filter(|_| crate::round::is_major(kind));
-        let cfg = if self.cfg.round.is_some() && round.is_none() { Config { round: None, ..self.cfg.clone() } } else { self.cfg.clone() };
-        let keep = cfg.reuse && round.is_none();
-        let reused = if round.is_none() { self.reusable(pos, choice, &cands, lm) } else {
+        let mut cfg = if self.cfg.round.is_some() && round.is_none() { Config { round: None, ..self.cfg.clone() } } else { self.cfg.clone() };
+        // The fake-opponent round search (`crate::fakeopp`): action-phase roots only, a fresh tree (never kept: its lines are a fake world).
+        let fake = cfg.fakeopp.is_some() && pos.phase_ix() == 1;
+        if fake {
+            root_pos.fake_begin(actor);
+        } else {
+            cfg.fakeopp = None;
+        }
+        let keep = cfg.reuse && round.is_none() && !fake;
+        let reused = if round.is_none() && !fake { self.reusable(pos, choice, &cands, lm) } else {
             self.clear_tree();
             None
         };

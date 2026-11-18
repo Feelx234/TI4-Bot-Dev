@@ -259,6 +259,11 @@ fn main() {
                                 // Per MCTS seat: delegated (rule bot), forced, searched, undetermined and the failed expansions' count.
                                 let counts: Vec<_> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| json!({"delegated": r.counts.delegated, "forced": r.counts.forced, "searched": r.counts.searched, "undetermined": r.counts.undetermined, "errors": r.error_samples.len(), "fused": [r.counts.fused_chosen, r.counts.fused_second, r.counts.fused_missed, r.stats.fused_nodes, r.stats.fused_pairs], "fused_follow": ti4_mcts::fuse::FOLLOW_CLASSES.iter().enumerate().filter(|(i, _)| r.stats.fused_follow[*i] + r.counts.fused_second_by[*i] > 0).map(|(i, c)| ((*c).to_owned(), json!([r.stats.fused_follow[i], r.counts.fused_second_by[i]]))).collect::<serde_json::Map<_, _>>(), "by_kind": ti4_mcts_features::kind::TreeKind::ALL.iter().filter(|k| r.counts.by_kind[k.index()] > 0).map(|k| (k.name().to_owned(), json!(r.counts.by_kind[k.index()]))).collect::<serde_json::Map<_, _>>()})).collect();
                                 m.insert("counts".into(), json!(counts));
+                                // The fake-opponent search's counters (`fakeopp=1` seats only: a line without such a seat is unchanged).
+                                let fake: Vec<Value> = g.seats.iter().zip(&t.specs).filter(|(r, sp)| sp.is_mcts() && r.stats.fake.searches > 0).map(|(r, _)| r.stats.fake.json()).collect();
+                                if !fake.is_empty() {
+                                    m.insert("fakeopp".into(), json!(fake));
+                                }
                                 if ti4_mcts::speed::on() {
                                     let sp: Vec<Value> = g.seats.iter().zip(&t.specs).filter(|(_, sp)| sp.is_mcts()).map(|(r, _)| r.speed.as_ref().map_or(Value::Null, ti4_mcts::speed::SpeedDiag::json)).collect();
                                     m.insert("speed".into(), json!(sp));

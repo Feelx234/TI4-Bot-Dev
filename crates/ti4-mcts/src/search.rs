@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use ti4_engine_core::choice::Pick;
 use ti4_engine_search::advance::{Halt, Rules, Walked, advance_to_tree_decision};
-use ti4_engine_search::agent::RuleBotAgent;
+use ti4_engine_search::agent::{RuleBotAgent, SeatAgent};
 use ti4_engine_search::chance::{SearchRng, hit_outcomes, hits};
 use ti4_engine_search::{Position, SearchError};
 use ti4_mcts_features::kind::{TreeKind, tree_kind_of};
@@ -100,6 +100,9 @@ pub struct Config {
     /// Off: seat key `split=off` or the table line's per-seat xp `"own_split": false` (the references before the adoption, e.g.
     /// b960-w5f-S2, are split off).
     pub own_split: bool,
+    /// The fake-opponent round search ([`crate::fakeopp`], seat key `fakeopp=1`; `None`: off, the search above unchanged). Set only on the
+    /// searches of action-phase roots (the agent does that).
+    pub fakeopp: Option<crate::fakeopp::FakeOppCfg>,
 }
 
 /// The default budget of a new kind (docs/MCTS_NEWKINDS.md) that no `kb=` rule names: `None` is the seat's plain budget.
@@ -153,6 +156,7 @@ impl Default for Config {
             ptopn: 0,
             kinds: ti4_mcts_features::kind::BASE_KINDS,
             own_split: true,
+            fakeopp: None,
         }
     }
 }
@@ -290,6 +294,8 @@ pub struct Stats {
     pub fused_pairs: u64,
     /// Fused first options per follow-up class (`crate::fuse::FOLLOW_CLASSES`, docs/MCTS_SABOTAGE2.md).
     pub fused_follow: [u64; crate::fuse::FOLLOW_CLASSES.len()],
+    /// The fake-opponent searches' counters.
+    pub fake: crate::fakeopp::FakeStats,
 }
 
 /// How deep the simulations went, counted per backed-up simulation from the root to where its value came from: the major decisions
@@ -383,6 +389,7 @@ impl Stats {
         for (a, b) in self.fused_follow.iter_mut().zip(o.fused_follow) {
             *a += b;
         }
+        self.fake.add(&o.fake);
     }
 
     /// The depth and speed summary as JSON (reports).
@@ -411,6 +418,7 @@ impl Stats {
             "eval_share": if self.wall_ns == 0 { 0.0 } else { self.eval_ns as f64 / self.wall_ns as f64 },
             "engine_share": if self.wall_ns == 0 { 0.0 } else { self.engine_ns as f64 / self.wall_ns as f64 },
             "by_root": by,
+            "fakeopp": self.fake.json(),
         })
     }
 
@@ -508,6 +516,8 @@ pub struct Searcher<'a> {
     root_round: u32,
     /// The root's actor: the seat whose options the waste pruning and penalty touch.
     own: u8,
+    /// The VP of every seat at the root (the fake-opponent search's leaf value is the gain over these).
+    root_vp: Vec<i16>,
 }
 
 /// The root of a fresh tree at `pos` (a search copy), with its candidates (2+), evaluated.
@@ -607,10 +617,15 @@ fn chance_body(req: ti4_chance::Request, min_p: f64) -> Result<Body, String> {
 impl<'a> Searcher<'a> {
     #[must_use]
     pub fn new(cfg: &'a Config, eval: &'a mut dyn Evaluator, tree: Tree) -> Self {
-        let rules = Rules { max_answers: cfg.max_segment, ..Rules::default() };
+        let mut rules = Rules { max_answers: cfg.max_segment, ..Rules::default() };
+        if cfg.fakeopp.is_some() {
+            rules.tree = crate::fakeopp::fake_tree;
+            rules.chance_node = crate::fakeopp::no_chance_node;
+        }
         let root_round = tree.nodes.get(tree.root as usize).and_then(|n| n.pos.as_ref()).map_or(0, Position::round);
+        let root_vp = tree.nodes.get(tree.root as usize).and_then(|n| n.pos.as_ref()).map_or_else(Vec::new, Position::vp);
         let own = tree.nodes.get(tree.root as usize).and_then(Node::dec).map_or(u8::MAX, |d| d.actor);
-        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None, root_round, own }
+        Self { cfg, eval, tree, rules, stats: Stats::default(), first_error: None, root_round, own, root_vp }
     }
 
     /// Fork `parent`, answer the edge, play on to the next halt (a tree question with 2+ candidates, a hit-node request, the end; round
@@ -677,6 +692,27 @@ impl<'a> Searcher<'a> {
                     break Halted::Chance(req);
                 }
                 Halt::Tree => {
+                    if let Some(fo) = self.cfg.fakeopp {
+                        if crate::fakeopp::past_horizon(p, self.root_round) {
+                            break Halted::Horizon { cands: Vec::new() };
+                        }
+                        let choice = p.choice().ok_or(SearchError::NotAsking)?.clone();
+                        if choice.actor.0 != self.own {
+                            let (u1, u2) = (crate::gumbel::uniform(rng), crate::gumbel::uniform(rng));
+                            if choice.ask == ti4_engine_core::choice::Ask::Turn(ti4_engine_core::choice::turn::Ask::ActionMenu) {
+                                let opt = ti4_engine_search::fake::play_fake_turn(p, &fo.menu, u1, u2)?;
+                                self.stats.fake.opts[opt.index()] += 1;
+                            } else if let Some(i) = ti4_engine_search::fake::answer_fake_seat(p, &choice, &fo.menu, u1, u2) {
+                                p.answer_index(i)?;
+                            } else {
+                                let d = delegate.decide(p, &choice).map_err(SearchError::Failed)?;
+                                p.apply(d)?;
+                                walked.delegated += 1;
+                            }
+                            *steps += 1;
+                            continue;
+                        }
+                    }
                     let choice = p.choice().ok_or(SearchError::NotAsking)?;
                     let lm = last_move.filter(|(seat, _)| crate::canon::is_move(choice) && *seat == choice.actor.0);
                     let cands = crate::waste::candidates(p, choice, candidates(p, choice, lm), &self.cfg.waste, self.own, false);
@@ -747,12 +783,42 @@ impl<'a> Searcher<'a> {
 
     /// The evaluator's value (absolute) at a horizon position (a tree question).
     fn horizon_value(&mut self, pos: &Position, cands: &[usize], key: u64) -> Result<Value, String> {
+        if self.cfg.fakeopp.is_some() {
+            return Ok(self.fake_value(pos, false));
+        }
         let choice = pos.choice().ok_or("the horizon asks no question")?.clone();
         let t = Instant::now();
         let e = self.eval.evaluate(pos, &choice, cands, key);
         self.stats.eval_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.stats.evals += 1;
         Ok(to_absolute(&e?.value, usize::from(choice.actor.0) % SEATS))
+    }
+
+    /// The fake-opponent search's exact leaf value (absolute): per seat its VP gained since the root (`fakeopp_value=gain`) or its VP
+    /// minus the best other seat's (`margin`). Counted in [`crate::fakeopp::FakeStats`].
+    fn fake_value(&mut self, pos: &Position, end: bool) -> Value {
+        let vp = pos.vp();
+        let at = |s: usize| f32::from(vp.get(s).copied().unwrap_or(0));
+        let root = |s: usize| f32::from(self.root_vp.get(s).copied().unwrap_or(0));
+        let best_other = |s: usize| (0..SEATS).filter(|t| *t != s).map(at).fold(f32::MIN, f32::max);
+        let own = usize::from(self.own) % SEATS;
+        let f = &mut self.stats.fake;
+        f.leaves += 1;
+        f.end += u64::from(end);
+        f.horizon += u64::from(!end);
+        f.gain_sum += (at(own) - root(own)) as i64;
+        f.margin_sum += (at(own) - best_other(own)) as i64;
+        let b = pos.fake_book();
+        f.own_turns += u64::from(b.own_turns);
+        for i in 0..3 {
+            f.lead[i] += u64::from(b.lead_tokens[i]);
+        }
+        let margin = self.cfg.fakeopp.is_some_and(|c| c.value == crate::fakeopp::LeafValue::Margin);
+        let mut v = [0.0f32; SEATS];
+        for (s, x) in v.iter_mut().enumerate() {
+            *x = if margin { at(s) - best_other(s) } else { at(s) - root(s) };
+        }
+        v
     }
 
     /// A `leaf=policy` value: play a fork of `pos` greedily (major questions by the policy's top candidate too) to the horizon or the
@@ -782,6 +848,9 @@ impl<'a> Searcher<'a> {
                 Halted::End => {
                     line.terminal = true;
                     line.steps = u64::from(steps);
+                    if self.cfg.fakeopp.is_some() {
+                        return Ok((self.fake_value(&p, true), line));
+                    }
                     return Ok((self.eval.terminal_value(&p).unwrap_or_else(|| outcome_value(&p.outcome())), line));
                 }
                 Halted::Horizon { cands } => {
@@ -796,8 +865,14 @@ impl<'a> Searcher<'a> {
                 }
                 Halted::Decision { cands, .. } => {
                     let choice = p.choice().ok_or("no question")?.clone();
-                    let logits = self.policy_logits(&p, &choice, &cands, child_key(key, steps as usize, 6)).map_err(|e| e.to_string())?;
-                    let at = cands[crate::round::argmax(&logits)];
+                    let at = if self.cfg.fakeopp.is_some_and(|f| f.roll == crate::fakeopp::Roll::Rule) {
+                        let bot = RuleBotAgent { view: true, seed: Some(child_key(key, steps as usize, 7)), index: None };
+                        bot.pick(&p)?.0
+                    } else {
+                        let logits = self.policy_logits(&p, &choice, &cands, child_key(key, steps as usize, 6)).map_err(|e| e.to_string())?;
+                        cands[crate::round::argmax(&logits)]
+                    };
+                    self.stats.fake.own_roll += u64::from(self.cfg.fakeopp.is_some());
                     last_move = after_pick(&choice, choice.opts.as_slice().get(at));
                     p.answer(choice.pick(at).ok_or("no pick")?).map_err(|e| e.to_string())?;
                     self.stats.rollout_major += 1;
@@ -815,7 +890,7 @@ impl<'a> Searcher<'a> {
         let decisions = pos.decisions();
         match halted {
             Halted::End => {
-                let v = self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome()));
+                let v = if self.cfg.fakeopp.is_some() { self.fake_value(&pos, true) } else { self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome())) };
                 self.stats.terminals += 1;
                 Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
             }
@@ -834,7 +909,15 @@ impl<'a> Searcher<'a> {
                     Body::Decision(d) => d.v_hat,
                     _ => unreachable!(),
                 };
-                let (v, line) = if self.cfg.round.is_some_and(|r| r.leaf == crate::round::Leaf::Policy) { self.policy_leaf(&pos, key)? } else { (v, LeafLine::default()) };
+                let (v, line) = if self.cfg.round.is_some_and(|r| r.leaf == crate::round::Leaf::Policy) || self.cfg.fakeopp.is_some() { self.policy_leaf(&pos, key)? } else { (v, LeafLine::default()) };
+                // The fake-opponent search: the node's own estimate is its first line's exact value (the scale of every Q below it),
+                // not the value net's.
+                let mut body = body;
+                if self.cfg.fakeopp.is_some()
+                    && let Body::Decision(d) = &mut body
+                {
+                    d.v_hat = v;
+                }
                 Ok((Node { n: 0, w: [0.0; SEATS], pos: Some(pos), key, decisions, steps, horizon: false, body, waste: crate::waste::NodeWaste::default() }, Some(v), line))
             }
         }
@@ -1245,6 +1328,15 @@ impl<'a> Searcher<'a> {
         let actor = usize::from(d.actor) % SEATS;
         let (n, q) = self.child_stats(&d, actor);
         let prior = softmax(&d.logits);
+        if self.cfg.fakeopp.is_some() {
+            // The fake-opponent search decides by the best mean value over the visited candidates (ties: the higher prior).
+            let best = (0..k).filter(|a| n[*a] > 0 && !d.dead[*a]).max_by(|a, b| q[*a].total_cmp(&q[*b]).then(prior[*a].total_cmp(&prior[*b])).then(b.cmp(a)));
+            if let Some(best) = best {
+                self.stats.fake.differs_from_halving += u64::from(best != chosen);
+                chosen = best;
+            }
+            self.stats.fake.searches += 1;
+        }
         let cq = completed_q(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q);
         let max_n = n.iter().copied().max().unwrap_or(0);
         let policy = improved_policy(&d.logits, &cq, max_n, self.cfg.c_visit, self.cfg.c_scale);
@@ -1270,6 +1362,13 @@ impl<'a> Searcher<'a> {
         self.stats.searches += 1;
         self.stats.sims += sims as u64;
         self.stats.wall_ns += u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        if self.cfg.fakeopp.is_some() {
+            let f = &mut self.stats.fake;
+            f.sims += sims as u64;
+            f.wall_ns += u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            f.evals += self.stats.evals + self.stats.minor_evals;
+            f.nodes += self.tree.len() as u64;
+        }
         Ok(SearchResult {
             second: d.fused.as_ref().and_then(|f| f.second(chosen)),
             fused: d.fused.clone(),

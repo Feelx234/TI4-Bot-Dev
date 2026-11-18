@@ -29,6 +29,7 @@ pub mod canon;
 pub mod choose;
 pub mod diversity;
 pub mod eval;
+pub mod fakeopp;
 pub mod fuse;
 pub mod greedy;
 pub mod greedy_data;

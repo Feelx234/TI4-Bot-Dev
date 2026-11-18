@@ -36,10 +36,13 @@ pub mod chance;
 pub mod determinize;
 pub mod driver;
 pub mod dummy;
+pub mod fake;
 mod position;
 mod table;
 #[cfg(test)]
 mod c8_tests;
+#[cfg(test)]
+mod fake_tests;
 #[cfg(test)]
 mod taken_tests;
 #[cfg(test)]

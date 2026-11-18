@@ -475,6 +475,21 @@ impl SeatSpec {
                 "tokv" => cfg.waste.tokv = v.parse().map_err(|e| bad(&e))?,
                 "wmove" => cfg.waste.wmove = v == "1",
                 "wdip" => cfg.waste.wdip = v == "1",
+                "fakeopp" => cfg.fakeopp = match v {
+                    "1" | "on" => Some(cfg.fakeopp.unwrap_or_default()),
+                    "0" | "off" => None,
+                    _ => return Err(format!("seat {text}: fakeopp={v}: want 1 or 0")),
+                },
+                k if k.starts_with("fakeopp_") => {
+                    let mut f = cfg.fakeopp.unwrap_or_default();
+                    if !f.set(k, v).map_err(|e| format!("seat {text}: {e}"))? {
+                        return Err(format!("seat {text}: unknown key {k}"));
+                    }
+                    if cfg.fakeopp.is_none() {
+                        return Err(format!("seat {text}: {k} needs fakeopp=1 first"));
+                    }
+                    cfg.fakeopp = Some(f);
+                }
                 "mode" => match v {
                     "round" => cfg.round = Some(cfg.round.unwrap_or_default()),
                     "default" => cfg.round = None,

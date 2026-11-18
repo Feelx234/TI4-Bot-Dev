@@ -1,0 +1,199 @@
+//! The fake-opponent round search (user design 2026-11-18, `docs/MCTS_FAKE_OPPONENT_SEARCH.md`, the menu `docs/FAKE_MENU_SPEC.md`).
+//!
+//! At the seat's searched questions in the ACTION PHASE (seat key `fakeopp=1`; default off: the search is unchanged), the tree branches
+//! on the seat's OWN questions only (the prior: the seat's policy net, one forward pass per own node). Every other seat's action-phase
+//! turn is ONE fake-menu choice drawn from [`ti4_engine_search::fake::fake_menu_policy`] (uniform over the legal options), applied by
+//! `Position::fake_turn` (no board change; a strategy card is exhausted through its follower window, offered to the searching seat
+//! alone). The other seats' remaining questions (combat answers, scoring at the status phase) go to the rule bot delegate; their
+//! secondaries are skipped (Leadership: expected tokens). Every combat roll is sampled (no chance nodes).
+//!
+//! Every simulation runs to the END OF THE ROUND: below a new own node the line goes on with the seat's own questions answered by the
+//! policy's argmax (`fakeopp_roll=policy`, a forward pass each) or the rule bot (`fakeopp_roll=rule`), the other seats as above, then
+//! the real status phase (objective and secret scoring). The horizon is the first question of the agenda phase or of the next round, or
+//! the game's end. The leaf value is exact: the seat's VP there minus its VP at the root (`fakeopp_value=gain`, default), or the seat's
+//! VP minus the best rival's (`fakeopp_value=margin`). No value net. Backup: the mean. The decision: the root candidate with the best
+//! mean value over its simulations (ties: the higher prior); unvisited candidates are not chosen.
+//!
+//! Seat keys: `fakeopp=1`, `fakeopp_kother=N` (K_other, default 2), `fakeopp_leadbuy=X` (tokens bought at a fake Leadership primary,
+//! default 1.25), `fakeopp_follow=P` (a fake seat follows the searching seat's Leadership, default 0.85), `fakeopp_followbuy=X`
+//! (tokens a follower buys, default 2.8), `fakeopp_w=t:s1:s2:o:p` (option weights of the opponent policy, default uniform),
+//! `fakeopp_roll=policy|rule`, `fakeopp_value=gain|margin`.
+
+use ti4_engine_core::choice::{Ask, Choice, turn};
+use ti4_engine_search::Position;
+use ti4_engine_search::advance::default_tree;
+use ti4_engine_search::fake::FakeCfg;
+
+/// How the searching seat's questions below the tree are answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Roll {
+    /// The policy net's top candidate (a forward pass each).
+    Policy,
+    /// The rule bot.
+    Rule,
+}
+
+/// What a leaf is worth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeafValue {
+    /// The seat's VP gained from the root to the horizon.
+    Gain,
+    /// The seat's VP minus the best rival's VP at the horizon.
+    Margin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FakeOppCfg {
+    pub menu: FakeCfg,
+    pub roll: Roll,
+    pub value: LeafValue,
+}
+
+impl Default for FakeOppCfg {
+    fn default() -> Self {
+        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain }
+    }
+}
+
+impl FakeOppCfg {
+    /// A `fakeopp_*` seat key; `Ok(false)` for a key that is not one.
+    ///
+    /// # Errors
+    /// A value that does not parse.
+    pub fn set(&mut self, k: &str, v: &str) -> Result<bool, String> {
+        let bad = |e: &dyn std::fmt::Display| format!("{k}={v}: {e}");
+        match k {
+            "fakeopp_kother" => self.menu.k_other = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_leadbuy" => self.menu.lead_primary_buy = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_follow" => self.menu.lead_follow_p = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_followbuy" => self.menu.lead_follow_buy = v.parse().map_err(|e| bad(&e))?,
+            "fakeopp_w" => {
+                let w: Vec<f32> = v.split(':').map(|x| x.parse::<f32>().map_err(|e| bad(&e))).collect::<Result<_, _>>()?;
+                if w.len() != 5 {
+                    return Err(bad(&"want five weights t:s1:s2:o:p"));
+                }
+                self.menu.weights.copy_from_slice(&w);
+            }
+            "fakeopp_roll" => {
+                self.roll = match v {
+                    "policy" => Roll::Policy,
+                    "rule" => Roll::Rule,
+                    _ => return Err(bad(&"want policy or rule")),
+                }
+            }
+            "fakeopp_value" => {
+                self.value = match v {
+                    "gain" => LeafValue::Gain,
+                    "margin" => LeafValue::Margin,
+                    _ => return Err(bad(&"want gain or margin")),
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+/// The horizon of a fake-world line: the agenda phase or a later round than the root's.
+#[must_use]
+pub fn past_horizon(pos: &Position, root_round: u32) -> bool {
+    pos.round() > root_round || pos.phase_ix() == 3
+}
+
+/// The tree rule of a fake-world search: past the horizon every question halts; a fake seat's action menu, closing menu and follow
+/// questions halt (the search answers them by the fake menu); a fake seat's other questions go to the delegate; the searching seat's
+/// questions as [`default_tree`].
+#[must_use]
+pub fn fake_tree(pos: &Position, choice: &Choice) -> bool {
+    let b = pos.fake_book();
+    if !b.on {
+        return default_tree(pos, choice);
+    }
+    if past_horizon(pos, b.root_round) {
+        return true;
+    }
+    if choice.actor.0 == b.own {
+        return default_tree(pos, choice);
+    }
+    matches!(
+        choice.ask,
+        Ask::Turn(turn::Ask::ActionMenu | turn::Ask::Closing { .. })
+            | Ask::Strategy(ti4_engine_core::choice::strategy::Ask::Follow { .. } | ti4_engine_core::choice::strategy::Ask::CrisisPact { .. })
+    )
+}
+
+/// No chance nodes: every roll is sampled from the search's stream.
+#[must_use]
+pub const fn no_chance_node(_: &ti4_chance::Request) -> bool {
+    false
+}
+
+/// Counters of the fake-opponent searches (summed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FakeStats {
+    pub searches: u64,
+    /// Leaves valued: at the horizon, at the game's end.
+    pub leaves: u64,
+    pub horizon: u64,
+    pub end: u64,
+    /// Sum over leaves of the seat's VP gained, and of its margin to the best rival.
+    pub gain_sum: i64,
+    pub margin_sum: i64,
+    /// Fake turns taken per option (tactical, s1, s2, other, pass).
+    pub opts: [u64; 5],
+    /// The searching seat's own action-menu answers per simulation line (own turns; summed over leaves).
+    pub own_turns: u64,
+    /// Own questions answered in the lines below the tree.
+    pub own_roll: u64,
+    /// Fake-world Leadership tokens (primary free, primary bought, followers bought).
+    pub lead: [u64; 3],
+    /// Searches whose mean-value pick differs from the Gumbel halving's pick.
+    pub differs_from_halving: u64,
+    /// Simulations backed up, wall time, evaluator calls (prior + rollout) and tree nodes of the fake-opponent searches.
+    pub sims: u64,
+    pub wall_ns: u64,
+    pub evals: u64,
+    pub nodes: u64,
+}
+
+impl FakeStats {
+    pub fn add(&mut self, o: &Self) {
+        self.searches += o.searches;
+        self.leaves += o.leaves;
+        self.horizon += o.horizon;
+        self.end += o.end;
+        self.gain_sum += o.gain_sum;
+        self.margin_sum += o.margin_sum;
+        for i in 0..5 {
+            self.opts[i] += o.opts[i];
+        }
+        self.own_turns += o.own_turns;
+        self.own_roll += o.own_roll;
+        for i in 0..3 {
+            self.lead[i] += o.lead[i];
+        }
+        self.differs_from_halving += o.differs_from_halving;
+        self.sims += o.sims;
+        self.wall_ns += o.wall_ns;
+        self.evals += o.evals;
+        self.nodes += o.nodes;
+    }
+
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        let per = |x: f64, n: u64| if n == 0 { 0.0 } else { x / n as f64 };
+        serde_json::json!({
+            "searches": self.searches, "leaves": self.leaves,
+            "share_horizon": per(self.horizon as f64, self.leaves), "share_end": per(self.end as f64, self.leaves),
+            "mean_gain": per(self.gain_sum as f64, self.leaves), "mean_margin": per(self.margin_sum as f64, self.leaves),
+            "fake_turns_per_leaf": self.opts.iter().map(|x| per(*x as f64, self.leaves)).collect::<Vec<_>>(),
+            "own_turns_per_leaf": per(self.own_turns as f64, self.leaves),
+            "own_roll_per_leaf": per(self.own_roll as f64, self.leaves),
+            "lead_tokens": self.lead,
+            "differs_from_halving": per(self.differs_from_halving as f64, self.searches),
+            "sims_per_search": per(self.sims as f64, self.searches), "ms_per_search": per(self.wall_ns as f64 / 1e6, self.searches),
+            "sims_per_s": if self.wall_ns == 0 { 0.0 } else { self.sims as f64 / (self.wall_ns as f64 / 1e9) },
+            "evals_per_search": per(self.evals as f64, self.searches), "nodes_per_search": per(self.nodes as f64, self.searches),
+        })
+    }
+}
