@@ -143,3 +143,24 @@ by about 0.11 VP) for both the uniform and the table opponent; the table policy 
   rollout positions rarely repeat.
 * The only real saving is the horizon: stopping at the own next action menu makes the search 8x cheaper (28 ms per search, twice the
   normal search's 14 ms) and needs a value at the horizon (the W5f value: the plain "oracle-horizon" plan search).
+
+## 6. Real opponents instead of the fake menu: the cost (user question 2026-11-18)
+
+Seat key `fakeopp_opp=real`: the same round search (own nodes, W5f prior, own rollout, same horizons and leaves) with the other seats
+playing their REAL turns by the rule bot (the default search's delegate) inside the forks. Probe on the first 20 games (75 roots);
+the fake menu re-measured on the same roots with the same build (`tools/mcts/fakeopp/probe_cost.py`):
+
+| variant | ms / search | sims/s | own turns / sim | own questions below the tree / sim | delegate answers / sim | end at the round's end | time in evaluator / engine |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| normal search 64/16 | 14-17 | about 1,500 | | | | | |
+| fake menu, round VP leaf | 259 | 100 | 6.4 | 16.0 | 26 | 96 % | 44 % / 57 % |
+| real opponents, round VP leaf | 906 | 29 | 6.6 | 16.3 | 92 | 97 % | 19 % / 81 % |
+| real opponents, round VP leaf, rule-bot own rollout | 709 | 37 | 5.2 | 14.1 | 85 | 96 % | 1 % / 99 % |
+| fake menu, next-own-turn horizon, W5f leaf | 29 | 887 | 0.6 | 1.9 | | 100 % (horizon) | |
+| real opponents, next-own-turn horizon, W5f leaf | 109 | 238 | 0.5 | 1.9 | 25 | 100 % (horizon) | 14 % / 86 % |
+
+Real opponents cost 3.5x the fake menu per simulation (about 160 s per game at 64/16 against 37), the opponents' real turns being 80 %
+of the time. On these 20 games the probe's advantage is within noise either way (real opponents, round VP leaf: +0.031 +- 0.045
+per differing root; fake menu on the same roots -0.008 +- 0.055); the planned-minus-realized bias of the round-VP leaf drops from
++0.18 (fake menu) to +0.13 VP (real opponents): removing the frozen world removes about a third of the optimism (the rest: the
+search's selection bias on a max over noisy means).
