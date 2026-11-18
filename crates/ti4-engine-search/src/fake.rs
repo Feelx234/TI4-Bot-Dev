@@ -47,6 +47,8 @@ pub struct FakeBook {
     pub own: u8,
     /// The round the fake world began in (the search's root).
     pub root_round: u32,
+    /// The search's horizon is the searching seat's next action menu (`fakeopp_horizon=turn`), not only the round's end.
+    pub turn_horizon: bool,
     /// `other` choices per seat in the fake world (this round).
     pub other: [u8; MAXSEATS],
     /// Influence left per seat for bought Leadership tokens (the root's spendable influence and trade goods).

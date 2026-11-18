@@ -40,6 +40,17 @@ pub enum LeafValue {
     Gain,
     /// The seat's VP minus the best rival's VP at the horizon.
     Margin,
+    /// The policy net's value at the horizon (a forward pass; the game's end: the outcome): the oracle-horizon leaf.
+    Net,
+}
+
+/// Where a line ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Horizon {
+    /// The end of the round (after the status phase's scoring).
+    Round,
+    /// The searching seat's next action menu (its next turn), or the round's end if that comes first.
+    Turn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,11 +58,12 @@ pub struct FakeOppCfg {
     pub menu: FakeCfg,
     pub roll: Roll,
     pub value: LeafValue,
+    pub horizon: Horizon,
 }
 
 impl Default for FakeOppCfg {
     fn default() -> Self {
-        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain }
+        Self { menu: FakeCfg::default(), roll: Roll::Policy, value: LeafValue::Gain, horizon: Horizon::Round }
     }
 }
 
@@ -85,7 +97,15 @@ impl FakeOppCfg {
                 self.value = match v {
                     "gain" => LeafValue::Gain,
                     "margin" => LeafValue::Margin,
-                    _ => return Err(bad(&"want gain or margin")),
+                    "net" => LeafValue::Net,
+                    _ => return Err(bad(&"want gain, margin or net")),
+                }
+            }
+            "fakeopp_horizon" => {
+                self.horizon = match v {
+                    "round" => Horizon::Round,
+                    "turn" => Horizon::Turn,
+                    _ => return Err(bad(&"want round or turn")),
                 }
             }
             _ => return Ok(false),
@@ -113,7 +133,7 @@ pub fn fake_tree(pos: &Position, choice: &Choice) -> bool {
         return true;
     }
     if choice.actor.0 == b.own {
-        return default_tree(pos, choice);
+        return (b.turn_horizon && choice.ask == Ask::Turn(turn::Ask::ActionMenu)) || default_tree(pos, choice);
     }
     matches!(
         choice.ask,

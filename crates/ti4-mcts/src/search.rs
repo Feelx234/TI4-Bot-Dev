@@ -693,10 +693,19 @@ impl<'a> Searcher<'a> {
                 }
                 Halt::Tree => {
                     if let Some(fo) = self.cfg.fakeopp {
-                        if crate::fakeopp::past_horizon(p, self.root_round) {
-                            break Halted::Horizon { cands: Vec::new() };
-                        }
                         let choice = p.choice().ok_or(SearchError::NotAsking)?.clone();
+                        let own_menu = choice.actor.0 == self.own && choice.ask == ti4_engine_core::choice::Ask::Turn(ti4_engine_core::choice::turn::Ask::ActionMenu);
+                        if crate::fakeopp::past_horizon(p, self.root_round) || (fo.horizon == crate::fakeopp::Horizon::Turn && own_menu) {
+                            if fo.value == crate::fakeopp::LeafValue::Net && tree_kind_of(&choice).is_none() {
+                                // The net reads tree questions only: the delegate answers on to the next one.
+                                let d = delegate.decide(p, &choice).map_err(SearchError::Failed)?;
+                                p.apply(d)?;
+                                walked.delegated += 1;
+                                *steps += 1;
+                                continue;
+                            }
+                            break Halted::Horizon { cands: candidates(p, &choice, None) };
+                        }
                         if choice.actor.0 != self.own {
                             let (u1, u2) = (crate::gumbel::uniform(rng), crate::gumbel::uniform(rng));
                             if choice.ask == ti4_engine_core::choice::Ask::Turn(ti4_engine_core::choice::turn::Ask::ActionMenu) {
@@ -783,8 +792,11 @@ impl<'a> Searcher<'a> {
 
     /// The evaluator's value (absolute) at a horizon position (a tree question).
     fn horizon_value(&mut self, pos: &Position, cands: &[usize], key: u64) -> Result<Value, String> {
-        if self.cfg.fakeopp.is_some() {
-            return Ok(self.fake_value(pos, false));
+        if let Some(f) = self.cfg.fakeopp {
+            let v = self.fake_value(pos, false);
+            if f.value != crate::fakeopp::LeafValue::Net {
+                return Ok(v);
+            }
         }
         let choice = pos.choice().ok_or("the horizon asks no question")?.clone();
         let t = Instant::now();
@@ -849,7 +861,10 @@ impl<'a> Searcher<'a> {
                     line.terminal = true;
                     line.steps = u64::from(steps);
                     if self.cfg.fakeopp.is_some() {
-                        return Ok((self.fake_value(&p, true), line));
+                        let v = self.fake_value(&p, true);
+                        if self.cfg.fakeopp.is_some_and(|f| f.value != crate::fakeopp::LeafValue::Net) {
+                            return Ok((v, line));
+                        }
                     }
                     return Ok((self.eval.terminal_value(&p).unwrap_or_else(|| outcome_value(&p.outcome())), line));
                 }
@@ -890,7 +905,8 @@ impl<'a> Searcher<'a> {
         let decisions = pos.decisions();
         match halted {
             Halted::End => {
-                let v = if self.cfg.fakeopp.is_some() { self.fake_value(&pos, true) } else { self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome())) };
+                let fv = self.cfg.fakeopp.map(|_| self.fake_value(&pos, true));
+                let v = if let Some(v) = fv.filter(|_| self.cfg.fakeopp.is_some_and(|f| f.value != crate::fakeopp::LeafValue::Net)) { v } else { self.eval.terminal_value(&pos).unwrap_or_else(|| outcome_value(&pos.outcome())) };
                 self.stats.terminals += 1;
                 Ok((Node { n: 0, w: [0.0; SEATS], pos: None, key, decisions, steps, horizon: false, body: Body::Terminal(v), waste: crate::waste::NodeWaste::default() }, Some(v), LeafLine { terminal: true, ..LeafLine::default() }))
             }
