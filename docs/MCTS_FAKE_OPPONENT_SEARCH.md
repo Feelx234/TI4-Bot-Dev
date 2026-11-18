@@ -113,3 +113,33 @@ The leaf value "VP gained this round" is myopic: it buys this round's points wit
 view is gone: no value forward pass anywhere), and the frozen opponents never punish it. At equal simulations it costs 10x the time
 per game, so the equal-time comparison (the normal search at 256/64, queued) can only widen the gap. The 960-seed extension is not
 needed for this verdict (the 480-seed difference is 6.6 SE) and is not run unless asked.
+
+## 5. Equal time, calibration, cheap variants (probe on the same 380 roots)
+
+**Equal time.** The normal search at 256/64 on the same 480 seeds and binary (arm "normal256"): win +5.4 +- 2.5 over 64/16 at 11.8
+s/game (64/16: 3.6 s; the fake-opponent search at 64/16: 37.0 s). So at equal or less time than the fake-opponent search the normal
+search gains 5 win points where the fake-opponent search lost 19.
+
+**Offline probe per variant** (`/root/deploytmp/fakeopp/probe-<name>/`; realized VP over the round from paired forks with the real
+opponents, per differing root; a probe on round VP favours myopic picks, so for net-valued leaves it is a sanity check only):
+
+| variant (seat keys) | picks differ | fake - normal realized round VP | margin | ms / search | sims/s |
+|---|---:|---:|---:|---:|---:|
+| first build (uniform, old token defaults) | 55.3 % | +0.051 +- 0.022 | +0.049 +- 0.027 | 253 | 91 |
+| uniform, recalibrated tokens (`fakeopp=1`) | 55.0 % | +0.045 +- 0.021 | +0.042 +- 0.027 | 225 | 102 |
+| empirical table policy (`fakeopp_policy=table`) | 54.2 % | +0.047 +- 0.019 | +0.041 +- 0.026 | 217 | 106 |
+| rule-bot rollout for own later decisions (`fakeopp_roll=rule`) | 55.5 % | +0.040 +- 0.019 | +0.012 +- 0.025 | 215 | 107 |
+| next own turn horizon, W5f value leaf (`fakeopp_horizon=turn,fakeopp_value=net`) | 62.1 % | +0.031 +- 0.020 | -0.023 +- 0.029 | 28 | 819 |
+| the same with the rule-bot rollout | 59.5 % | +0.029 +- 0.021 | -0.021 +- 0.029 | 29 | 793 |
+| round horizon, W5f value leaf (`fakeopp_value=net`) | 71.8 % | +0.030 +- 0.018 | +0.022 +- 0.024 | 298 | 77 |
+
+Planned vs realized (round-VP leaves): the search predicts 1.42-1.44 VP for its pick, the real opponents allow 1.31-1.33 (optimistic
+by about 0.11 VP) for both the uniform and the table opponent; the table policy does not change the advantage or the bias.
+
+* Calibration matters little here: uniform vs the student lane's table, and the old vs recalibrated token gains, move the probe's
+  advantage by less than its SE.
+* The rule-bot rollout is NOT cheaper (215 vs 225 ms per search): the cost is the engine (the opponents' rule-bot answers, the own
+  turns' engine segments, the status phase), not the forward passes. The forward-pass output cache already exists in the evaluator;
+  rollout positions rarely repeat.
+* The only real saving is the horizon: stopping at the own next action menu makes the search 8x cheaper (28 ms per search, twice the
+  normal search's 14 ms) and needs a value at the horizon (the W5f value: the plain "oracle-horizon" plan search).
