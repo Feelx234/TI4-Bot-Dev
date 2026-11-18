@@ -15,7 +15,7 @@ the enemy-menu student data (`core-mcts-enemy-menu-student-1`). Both lanes use e
 
 | index | option | effect | legal when |
 |---:|---|---|---|
-| 0 | `tactical` | the seat spends one tactic command token (pool -1) for one turn. NO board change: no token on the map, no movement, no combat, no production | always (also with 0 tactic tokens: the pool stays at 0; the option is a "turn spent on the board") |
+| 0 | `tactical` | the seat spends one tactic command token (pool -1) for one turn. NO board change: no token on the map, no movement, no combat, no production | the seat has at least one tactic token in its pool (the real rule for a tactical action) |
 | 1 | `strategy1` | the seat plays its FIRST strategy card (lower initiative of the seat's cards in a 4-player game): the card becomes exhausted (played). The PRIMARY does NOTHING. The SECONDARY is offered to the SEARCHING seat exactly as in the real game (follow = spend a strategy token, the real engine ask, a normal own tree decision). The other opponents' secondaries are skipped | the seat's first card is not yet exhausted |
 | 2 | `strategy2` | the same with the seat's SECOND strategy card | the seat's second card is not yet exhausted |
 | 3 | `other` | any other action (component actions, action cards, leaders, abilities, ...): no effect at all | the seat has made fewer than K_other `other` choices this round (K_other: parameter, default 2) |
@@ -23,8 +23,7 @@ the enemy-menu student data (`core-mcts-enemy-menu-student-1`). Both lanes use e
 
 * Each strategy card can be played at most once per round (exhausted after the play).
 * If the SEARCHING seat has passed, an opponent passes whenever `pass` is legal (no choice). Until then it chooses among the legal
-  options. Opponents without legal non-pass options must pass (since `tactical` is always legal, this only arises through the
-  "searching seat passed" rule).
+  options. Some option is always legal: a seat with an unexhausted card can play it; a seat with both cards exhausted can pass.
 * Legality uses the REAL token counts and the REAL exhausted cards of the root position (the state where the abstraction starts),
   then the fake menu's own bookkeeping (cards played and `other` count during the abstracted turns).
 * The `other` counter counts `other` choices made in the abstracted part of the round. Choices made before the root are not
