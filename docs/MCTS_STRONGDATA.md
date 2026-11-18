@@ -71,15 +71,89 @@ inside the v5 family; the v3 pool's seeds overlap v5d's, so classes are only app
   searches at 256/64 (averaged policy; W5f reproduces the reanalyse number, CE 1.1046 / top-1 56.8 %); **strong** = 30,306 strong
   records of 997 held v5d games (single deep search of ck10-k22 / ck13 / W5f teachers: another family than W5f alone); **mixed** = all
   107,434 13-kind records of the same games. Policy CE / top-1, value CE vs the 4-seat outcome and the actor's win BSS.
-* Benches with one frozen binary (`bin/mcts_tables` = copy of the hazard-utility build, tip 8df658160 + tools-only commits; own-seat
+* Benches with one frozen binary (`bin/mcts_tables`, deleted at cleanup; sha1 949b414f = copy of the hazard-utility build, tip 8df658160 + tools-only commits; own-seat
   split ON, rule bots v9, S2 flags of loop5d): prior-only (net seat sims=1/1, 480 seeds), the S2 screen (net seat 64/16, 960 seeds),
   2,000 seeds for the best arm, a 2-vs-2 head-to-head with W5f; W5f re-run as the matched reference on the same binary.
 
-## 4. Status (interim, 2026-11-17 23:40 UTC)
+## 4. Results
 
-* W5f matched reference (frozen binary, own split ON): S2 960 = 77.4 % +- 1.4, VP 9.34, margin +1.81, won by R6 34.5 %, mean last round
-  6.79; prior-only (1/1) 480 = 66.0 % +- 2.2. Held: W5f ref4 1.1046 / 56.8 %, strong 1.0915 / 54.4 %, mixed 1.1002 / 54.2 %
-  (U 1.0893 on strong, C256 1.0916, W5e 1.0933, ck9 1.1025).
-* Trained: A (5,192 s), D (4,350 s). Training: B, C (2 threads each), then scratch F, G (16M samples = 62,500 steps, ~6 h each).
-* Running in the background: `tools/mcts/strongdata/run_all.sh` (two queues) and `eval_queue.sh` (held eval, prior 480, S2 960 per arm);
-  results land in `/root/deploytmp/strongdata-target/{held.json,bench/}`; summarize with `summarize.py s2 960 W5f A D B C F G`.
+Training (2 threads each, two arms in parallel): A 87 min, D 73, B 60, C 58; scratch F, G 16M samples (62,500 steps) in 2.9-3.0 h each
+(estimated 6 h before the start; the box emptied). Arm E (W5f recipe again from ck9, retrain noise) was skipped: the control D and
+u256gen's C (-1.6 +- 1.9 vs W5f) already give the retrain noise scale.
+
+**Held, against deep references** (policy CE / top-1; value CE vs outcome; win BSS). Differences of 0.002 are noise-level here.
+
+| net | ref4 CE / top-1 (8,580) | strong CE / top-1 (30,306) | mixed CE / top-1 (107,434) | value CE / BSS (mixed) |
+|---|---|---|---|---|
+| W5f | 1.1046 / 56.8 % | 1.0915 / 54.4 % | 1.1002 / 54.2 % | 0.924 / 0.325 |
+| **A strong-only** | **1.0880 / 57.2 %** | **1.0702 / 55.1 %** | 1.1011 / 54.1 % | **0.917 / 0.330** |
+| B no-v3 | 1.0968 / 57.2 % | 1.0807 / 54.8 % | **1.0938 / 54.5 %** | 0.919 / 0.331 |
+| C policy-strong | 1.1009 / 56.8 % | 1.0839 / 54.7 % | 1.1087 / 53.7 % | 0.925 / 0.325 |
+| D control | 1.1027 / 56.7 % | 1.0892 / 54.5 % | 1.0988 / 54.3 % | 0.926 / 0.324 |
+| F scratch strong | 1.1484 / 54.6 % | 1.1337 / 52.0 % | 1.1632 / 51.0 % | 0.924 / 0.328 |
+| G scratch mixed | 1.1547 / 53.8 % | 1.1404 / 52.0 % | 1.1516 / 51.5 % | 0.930 / 0.319 |
+| (u256gen U / C, ck9, W5e on strong) | | 1.0893 / 1.0916, 1.1025, 1.0933 | | |
+
+* A moves the deep-reference CE by -0.017 (ref4) and -0.021 (strong): more than a whole net generation (ck9 -> W5f: -0.014 / -0.011)
+  and more than any earlier lever (reanalyse full relabel -0.015, soft targets -0.006, u256gen -0.002). By kind (strong set): activate
+  -0.077 / +2.5 pp top-1, research -0.065, construct -0.031, draft -0.030 / +2.3 pp, menu -0.017; closing / score flat. ref4 (W5f's
+  own family) shows the same signs (activate -0.033, construct -0.045, draft -0.043, menu -0.016).
+* A pays for it only on the mixed set (it stops imitating weak teachers: +0.001); its value head is the best on all three sets.
+* B (all v5, no v3) is second: half of A's deep gain, best on mixed. C (policy masked to strong, v3 kept) gets a third of A's gain:
+  with v3 + all v5 at 0.35 passes it sees few strong policy samples. D = W5f within noise everywhere.
+* Scratch: both far behind the warm starts at 16M samples (deep-reference CE +0.04 to +0.05 over W5f; S5d, scratch on ALL data at
+  32M samples, was +0.045 on the loop's held set). F vs G: F better on both deep references (-0.006 / -0.007) and on value (strong
+  value CE 0.876 vs 0.888), worse on mixed. F saw its 825k records ~11 times: over-fitting risk, but its held CE did not fall below
+  G's on the deep sets, so the strong set helps from scratch too; the size (825k records) is the binding limit.
+
+**Prior-only bench** (net seat sims=1/1, 480 seeds, paired vs W5f): A **+4.79 +- 2.90** (70.8 %), B +3.54 +- 2.85, C +2.92 +- 2.84,
+D -1.88 +- 2.69; F -22.5 +- 3.0, G -16.3 +- 3.1. The prior ranking A > B > C > D follows the deep-reference CE exactly.
+
+**S2 screen** (net seat 64/16, 960 seeds, own split on, same binary, paired vs W5f 77.4 %):
+
+| net | win % | paired win (pp) | VP | margin | won by R6 (% of all games) | win % ended <= R6 / later | mean last round |
+|---|---|---|---|---|---|---|---|
+| W5f | 77.4 | | 9.34 | +1.81 | 34.5 | 85.8 / 71.8 | 6.79 |
+| A | 76.5 | -0.94 +- 1.83 | 9.30 | +1.79 | 34.0 | 84.9 / 70.8 | 6.80 |
+| B | 76.7 | -0.73 +- 1.87 | 9.31 | +1.77 | 30.9 (-3.5 +- 2.0) | 83.2 / 72.8 | 6.83 |
+| C | 77.8 | +0.42 +- 1.78 | 9.38 | +1.94 | 35.5 | 86.3 / 71.9 | 6.75 |
+| D | 75.2 | -2.19 +- 1.84 | 9.28 | +1.73 | 33.3 | 85.8 / 68.5 | 6.80 |
+| F | 67.5 | -9.90 +- 1.87 | 8.91 | +0.88 | 20.3 (-14.2) | 72.5 / 65.6 | 7.03 (+0.24) |
+| G | 70.4 | -6.98 +- 1.93 | 9.08 | +1.19 | 26.8 (-7.7) | 80.3 / 65.5 | 6.96 (+0.17) |
+
+Vs the control D (unpaired arithmetic of the paired columns): A +1.3, B +1.5, C +2.6 pp; none significant. The scratch nets are slower
+(fewer games won by round 6, longer games): the pace deficit is a weak-net effect, not a data effect.
+
+**2,000 seeds for the best warm arm.** A was picked (best deep-reference CE, best value, best prior-only); C had the best 960 point
+estimate. A on 2,000 S2 seeds (the 960 above + 1,040 new, same binary): 75.5 % vs W5f 76.3 %, paired **-0.75 +- 1.28** pp, VP -0.01
++- 0.05, margin -0.03 +- 0.09, won by R6 -0.65 +- 1.41 pp, last round +0.02 +- 0.03. No difference at 64/16.
+
+**Head-to-head** (2 seats A + 2 seats W5f, both 64/16 own split on, seeds 1,100,000+, the 6 seat pairings rotating; stopped at 480 of
+960 games because a 4-net table costs ~4x a bench game): A's seats win **54.6 % +- 2.3** of the games (50 % = equal), +2.0 SE. This
+is the one 64/16 read that favours A: against a net opponent (not v9 rule bots) the better prior shows; a single result at 2 SE.
+
+## 5. Verdict
+
+* **Disregarding old / weak data moves the prior, not (yet) the 64/16 player.** Policy CE against both deep references improves by
+  0.017-0.021 with strong-only data (the largest held move any data lever has made), the value head too, and the prior-only player
+  gains +4.8 +- 2.9 pp (B +3.5, C +2.9, the size-matched mixed control D -1.9). Against the rule-bot bench at 64/16 the search hides
+  it (A -0.75 +- 1.28 on 2,000 seeds; all warm arms within +- 2.2 pp of W5f on 960), but head-to-head against W5f A's seats win
+  54.6 +- 2.3 % (480 games). H3/H11 hold for what the net learns; the rule-bot bench at 64/16 is not the metric that shows it.
+* **The v3 pool is not a useful regulariser**: dropping it (B) is as good or better on every metric; keeping it while masking the weak
+  policy targets (C, the adapt_mask route) dilutes the strong signal (0.35 passes, a third of A's CE gain).
+* **Scratch is not competitive at this data size**: F -9.9 +- 1.9, G -7.0 +- 1.9 at 64/16 (-22.5 / -16.3 prior-only), slower games
+  (won by R6 -14 / -8 pp). Strong data helps from scratch on the deep references (F < G CE) but F plays worse than G: 825k records x 11
+  passes over-fit and lose the coverage of the mixed data. A scratch run needs several M strong records first. Both are 13-kind,
+  ck9-architecture nets (drop-ins for the W5f slot; the 9 new kinds stay with the rule bot).
+* **Recommended recipe for the next production net**: warm start from the current best net; data = the v5-family records only (no v3
+  pool); strong-teacher records (W5-class net at 256/64 incl. the kb kinds) at full weight and visited 2-3x per pass, the rest of the
+  v5 family (B's data) at x1 as coverage; 4M samples, the W recipe otherwise. A (strong only) is the right choice once the strong set
+  passes ~2M records (u256 generation at ~1,000 games/h adds ~50k strong records/h: 2-3 days); until then the A+B mix avoids A's
+  mixed-set drift and 4-pass reuse. Untested combination: one more arm "A-weighted B" plus a full 960-game head-to-head would confirm before production. Generation
+  should keep W5-class seats at 256/64 (dvu tables give 52 % strong records; the older-net 256 seats give none) and drop the old-net
+  seats from the deep budget.
+
+Files: nets `/root/deploytmp/strongdata-target/nets/{A,B,C,D,F,G}`, specs `nets/*.spec.json`, benches `bench/`, held `held.json`,
+counts `counts.json`, seat map `seatmap.npz`, group shards `data/` (json only). Commands: `tools/mcts/strongdata/run_all.sh`
+(ARMS, THREADS, SAMPLES), `eval_queue.sh`, `summarize.py s2 960 W5f A B C D F G`.
+
