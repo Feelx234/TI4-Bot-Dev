@@ -96,8 +96,14 @@ def apply(shard) -> None:
         keep &= tk < kinds
     frac = float(rule.get("frac", 1.0))
     if frac < 1.0:
-        h = (shard.meta("seed").astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15) + shard.meta("decision").astype(np.uint64) * np.uint64(0xBF58476D1CE4E5B9)
-             + shard.meta("actor").astype(np.uint64) * np.uint64(0x94D049BB133111EB) + np.uint64(int(rule.get("salt", 0)))) >> np.uint64(11)
+        seed = shard.meta("seed").astype(np.uint64)
+        if rule.get("frac_unit") == "game":   # whole games (docs/MCTS_SCRATCH_LEARNING_CURVE.md): nested subsets of tables, as new data arrives
+            dec = act = np.zeros_like(seed)
+        else:
+            dec, act = shard.meta("decision").astype(np.uint64), shard.meta("actor").astype(np.uint64)
+        with np.errstate(over="ignore"):
+            h = (seed * np.uint64(0x9E3779B97F4A7C15) + dec * np.uint64(0xBF58476D1CE4E5B9)
+                 + act * np.uint64(0x94D049BB133111EB) + np.uint64(int(rule.get("salt", 0)))) >> np.uint64(11)
         keep &= (h.astype(np.float64) / float(1 << 53)) < frac
     rows = np.flatnonzero(keep)
     pol = rule.get("policy", "all")
@@ -115,17 +121,20 @@ def load_group(shard, root: Path) -> None:
 
     g = json.load(open(root / "group.json"))
     global _GROUP_ROOT
-    parts = []
+    parts, first = [], None
     _GROUP_ROOT = root
     try:
         for src in g["sources"]:
             s = Shard(src)
+            first = first or s
             if len(s):
                 parts.append(s)
     finally:
         _GROUP_ROOT = None
     if not parts:
-        raise ValueError(f"{root}: an empty group")
+        if first is None:
+            raise ValueError(f"{root}: an empty group")
+        parts = [first]   # every source selected away (a whole-game share): an empty shard of the narrowed layout
     schema = parts[0].schema
     for p in parts[1:]:
         if (p.schema.fg, p.schema.fa, p.schema.kinds) != (schema.fg, schema.fa, schema.kinds):

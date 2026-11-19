@@ -12,7 +12,7 @@ Output bench/<KIND>-<SEEDSET>-<NAME>.jsonl; resumable / extendable (the binary s
 """
 import argparse, json, os, subprocess
 
-O = "/root/deploytmp/nextcp-target"; BIN = f"{O}/bin/mcts_tables"
+O = os.environ.get("BENCH_ROOT", "/root/deploytmp/nextcp-target"); BIN = os.environ.get("BENCH_BIN", f"{O}/bin/mcts_tables")   # overrides: docs/MCTS_SCRATCH_LEARNING_CURVE.md
 ap = argparse.ArgumentParser(); ap.add_argument("name"); ap.add_argument("net"); ap.add_argument("kind", choices=["s2", "prior"])
 ap.add_argument("seedset", choices=["1m", "2m"]); ap.add_argument("n", type=int); ap.add_argument("--workers", default="3")
 a = ap.parse_args()
