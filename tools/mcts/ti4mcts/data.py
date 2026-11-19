@@ -127,6 +127,10 @@ class Shard:
             if tuple(self.a[name].shape) != shape:
                 raise ValueError(f"{self.root}: {name} has shape {self.a[name].shape}, expected {shape}")
         self.n = n
+        # docs/MCTS_TURNHORIZON_RECORD.md: TI4_SD_EXCLUDE drops the records of listed (seed, seat) pairs (the recorded turn-horizon seats)
+        from . import thexclude
+
+        thexclude.apply(self)
 
     def __len__(self) -> int:
         return self.n
