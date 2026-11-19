@@ -7,7 +7,7 @@ Metrics: win, won by round 5/6/7, net VP after rounds 2-5 (vp_end), final VP, ma
 """
 import json, math, os, sys
 
-O = "/root/deploytmp/nextcp-target/bench"; HF = "/root/deploytmp/horizonfirm/bench/normal-search-budget-64-16.jsonl"
+O = os.environ.get("BENCH_DIR", "/root/deploytmp/nextcp-target/bench"); HF = "/root/deploytmp/horizonfirm/bench/normal-search-budget-64-16.jsonl"
 KEYS = ["win", "win_by5", "win_by6", "win_by7", "vp_r2", "vp_r3", "vp_r4", "vp_r5", "vp", "margin", "round", "cpu_s"]
 PCT = {"win", "win_by5", "win_by6", "win_by7"}
 
