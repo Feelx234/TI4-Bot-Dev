@@ -19,8 +19,10 @@ SPEC = {"seatmap": f"{O}/seatmap.npz", "kinds": 13, "rules": [
     {"prefix": "/root/deploytmp/diversity/data/v5dall-held/", "keep": "all", "policy": "all"},
     {"prefix": f"{O}/data/v5dnew-held/", "keep": "all", "policy": "all"},
     {"prefix": "/root/deploytmp/diversity/v5d/shards/", "keep": "all", "policy": "all"}]}
-json.dump(SPEC, open(f"{O}/held-spec.json", "w"))
-os.environ["TI4_SD_SELECT"] = f"{O}/held-spec.json"; os.environ["TI4_FEATURE_VERSION"] = "5"
+SPEC_OUT = os.environ.get("HELD_SPEC_OUT", f"{O}/held-spec.json")   # docs/MCTS_SCHEDULED_TRAINING.md: per-run copy of the (fixed) spec
+json.dump(SPEC, open(SPEC_OUT, "w"))
+os.environ["TI4_SD_SELECT"] = SPEC_OUT; os.environ["TI4_FEATURE_VERSION"] = "5"; os.environ.pop("TI4_SD_EXCLUDE", None)
+HELD_MAX = int(os.environ.get("HELD_MAX_SHARDS", "0"))   # smoke tests only: the first N shards of each set
 threads = int(sys.argv[sys.argv.index("--threads") + 1]) if "--threads" in sys.argv else 2
 os.environ["OMP_NUM_THREADS"] = str(threads)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -37,11 +39,13 @@ def sets():
     for p in find_shards(["/root/deploytmp/reanalyse/relabel/held4"]):
         s = Shard(p); rl = read_array(p / "rl"); s.zo = read_array(p / "zo")
         ref4.append((s, np.flatnonzero(np.asarray(rl) > 0)))
-    hv = [Shard(p) for p in find_shards(["/root/deploytmp/diversity/data/v5dall-held", f"{O}/data/v5dnew-held"])]
+    hp = find_shards(["/root/deploytmp/diversity/data/v5dall-held", f"{O}/data/v5dnew-held"])
+    hv = [Shard(p) for p in (hp[:HELD_MAX] if HELD_MAX else hp)]
     strong, mixed = [], []
     for s in hv:
         s.zo = s.a["zo"]
         strong.append((s, np.flatnonzero(s.sd_classes == 1))); mixed.append((s, np.arange(len(s))))
+    if HELD_MAX: ref4, strong, mixed = ref4[:HELD_MAX], strong[:HELD_MAX], mixed[:HELD_MAX]
     return {"ref4": ref4, "strong": strong, "mixed": mixed}
 
 

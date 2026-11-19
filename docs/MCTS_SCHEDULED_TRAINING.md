@@ -1,0 +1,150 @@
+# Scheduled training on the live v5d data (branch core-mcts-scheduled-training-1, 2026-11-19)
+
+User decision (2026-11-19):
+* a **warm-start** retrain from W5f every 6 hours;
+* a **scratch** training every day at 12:00 Berlin.
+
+Both run on the v5d generation data, which keeps growing. Nothing is deployed, adopted or pushed. Every evaluation is a screen.
+
+Branch: `core-mcts-diversity-1`, with these merged in:
+* `core-mcts-turnhorizon-record-1`: the `TI4_SD_EXCLUDE` hook (`ti4mcts/thexclude.py`, called from `data.Shard._load`);
+* `core-mcts-next-checkpoint-1` and `core-mcts-scratch-learning-curve-1`: sdselect, group shards, the nextcp tools and the scratch
+  recipe.
+
+All three merged cleanly. Code: `tools/mcts/schedtrain/sched.py`, a single file. Output: `/root/deploytmp/scheduled-training/`.
+
+## Schedule
+
+* **Trigger.** cron, one line tagged `# ti4-scheduled-training`, at `0 * * * *` UTC, runs `sched.py tick`. The tick reads the Berlin
+  clock (zoneinfo `Europe/Berlin`, so daylight saving time is handled) and launches:
+  * `warm-start` at 00, 06, 12 and 18 Berlin;
+  * `scratch` at 12 Berlin.
+* **No overlap.** Each lane has a pid file `pids/<lane>.json` with the runner PID, checked by `/proc/PID/cmdline`. If the lane is still
+  running at its next trigger, the trigger is skipped. The skip is logged in `sched.log` and as a `"status": "skipped"` line in
+  `runs.jsonl`. A trigger is also skipped when the disk has less than 32 GB free.
+* **Survives the session.** The runner is started with `setsid` (its own session) from cron.
+* **Commands:**
+  ```
+  cd /root/TI4-Bot-Dev/.claude/worktrees/scheduled-training-1/tools/mcts
+  /root/mcts-venv/bin/python schedtrain/sched.py status
+  /root/mcts-venv/bin/python schedtrain/sched.py stop
+  /root/mcts-venv/bin/python schedtrain/sched.py enable
+  /root/mcts-venv/bin/python schedtrain/sched.py launch warm-start|scratch [NAME] [--smoke] [--no-th-exclude] [--sources v5d-only] [--samples N]
+  ```
+  * `stop` removes the cron line and writes `DISABLED`, which the tick also honours. It then sends SIGTERM to the recorded child step
+    (trainer, held eval or bench binary) and to the runner. It kills these exact PIDs only, each one after checking its cmdline. The
+    runner then writes a `failed` line ("Stopped: SIGTERM").
+  * `enable` undoes `stop`.
+  * `launch` starts one run by hand.
+  * Tested: the stop test killed the 2 PIDs, and the run was recorded as stopped.
+
+## Cores and the generator
+
+| job | threads | nice |
+|---|---|---|
+| warm-start training | 3 | 10 |
+| warm-start eval: held eval / prior bench, after training | 2 | 10 |
+| scratch training | 1 | 10 |
+| scratch eval | 1 | 10 |
+
+* Training uses at most 4 cores in total.
+* **`WORKERS_CAP` lowered from 15 to 12.** The generator (`gen_v5d.py`) restarted itself with 12 workers at 09:54 UTC. Worst case:
+  12 generator + 3 + 1 = 16 busy cores on the 16-core box. The load after the change was 13-16.5.
+
+## Data per run (snapshot at start, reproducible)
+
+Files in `<run>/`:
+* `snapshot.json`: the counts below;
+* `games.json`: the exact train and held `(seed, id, shard dir)` lists;
+* `data/v5dsnap-train/g*/group.json`: group shards of 20 games, read in place;
+* `seatmap.npz`: the teacher class per seed and seat, rebuilt over all table files;
+* `th_recorded_games.txt`: the turn-horizon exclusion list at that moment;
+* `select.spec.json` and `train.cmd`: the training command.
+
+**v5d snapshot.** It includes the lines of `v5d/results.jsonl` that are complete at the start. A half-written last line is ignored.
+* Left out:
+  * games with an error;
+  * duplicate result ids: the first line counts, and the replayed game's second shard dir is ignored. There are **9 now** (`dve-5068020`
+    … `dve-5075128`), not 4, and each has two shard dirs;
+  * the games already resharded into `v5dall-train` (6,335);
+  * any seed in the bench ranges 1,000,000-1,999,999 and 2,000,000-2,000,959. There are 0 now; the check is per run.
+* **Held out:** seed % 20 == 19 (2,140 games now). These are never trained on.
+* **Sources** (`--sources`, default `v5family`): the snapshot plus the frozen v5-family dirs of the earlier recipes (`v5all-train`,
+  `v5call-train`, `v5dall-train`, u256gen `U-train`). Their counts come from nextcp `counts.json`; nextcp checked them and found no
+  bench-seed leakage.
+  * `v5d-only` = `v5dall-train` plus the snapshot.
+  * The v3 pool is **not** used. Its `te-train` holds 318 games on the 2,000,000-2,000,959 bench seeds.
+* **Turn-horizon seats.** By default, `th_exclude.py` is run per run into the run directory, and `TI4_SD_EXCLUDE` is set for the
+  trainer. `--no-th-exclude` switches this off. Every run logs the setting (`snapshot.th`, the report and runs.jsonl).
+
+**Full-data dry check, 11:01 Berlin:**
+* 40,647 snapshot train games and 3.75M records (13-kind, with a policy target), 1.53M of them strong;
+* 558 recorded turn-horizon games, whose 24,422 records are dropped;
+* v5 family total: 72,760 games, 7.35M records, **1.87M strong (25.5 %)**;
+* snapshot + seat map + exclusion list + count: about 60 s.
+
+## Recipes
+
+**warm-start** (the nextcp strong-weighted recipe, v5 family without the v3 pool):
+* init W5f (`/root/deploytmp/reach/nets/reach-w5f/weights.t4w`), feature version 5, 13-kind layout;
+* every v5 record x1, plus strong records 2 more times through symlinked views. Strong share per pass is about 43 % now;
+* 4,000,000 samples (15,625 steps of 256), lr 3e-4 cosine, imitation 0.10 search / 0.05 keep (v7), seed 0;
+* run name `warm-start-YYYYMMDD-HHMM` (Berlin);
+* expected wall time about 1 h of training at 3 threads (nextcp: 76 min at 2 threads), then about 15 min of eval.
+
+**scratch** (the S5d / F architecture):
+* d 48, 2+2 blocks, mean pool, 3 heads, ff 96: random init in ck9's config. Strong records only, imitation 0.30 / 0.10, 1 thread.
+* **Layout: 13 kinds, not 22.** S5d (`reach/nets/reach-s5d`), F and the scratchcurve arms are all 13-kind nets: their t4w headers have
+  no `kinds`, so the default 13 applies. The 22-kind recorded shards are narrowed. This keeps the scratch net comparable with W5f on
+  the held sets and the bench. A 22-kind scratch net would need 22-kind held views. That is not done.
+* Run name `scratch-YYYYMMDD`.
+* **Sample budget.** The rate is the one measured by the previous scratch run. Until a run has measured it, the default is a
+  conservative 4.0M samples/h; the scratchcurve 100 % arm measured 4.77M/h at 1 thread. The budget is 20 h of training at that
+  rate, rounded down to whole millions and capped at 100M. Stated before the first run:
+  * **80M samples, about 20 h** at 4.0M/h, or 16.8 h at the measured 4.77M/h.
+  * About 43 samples per strong record, roughly 3x the passes of the scratchcurve arms.
+  * `--max-minutes` is 21.5 h as a safety stop, so the run plus its eval (about 20 min at 1 thread) ends before the next 12:00
+    trigger.
+* **Continue or restart.** Day 1 starts from random init. After that, each day continues the previous day's scratch net (`--init`
+  its weights, with a new cosine schedule) on the larger snapshot. Reasons:
+  * the scratchcurve showed the curve is limited by data and compute together;
+  * a restart would throw away a day of the single core.
+  * Guard: when a continued run's ref4 held CE is worse than its parent's, the next day restarts from random init.
+  * The choice and its reason are in `init_reason` (report and runs.jsonl).
+
+## Evaluation per run (cheap; screens only)
+
+1. **Held error.** Held policy CE / top-1 and value CE / BSS on the deep reference sets ref4, strong and mixed. This is the same code
+   (`strongdata/held_eval.py`, now with a per-run spec path) and the same sets as the earlier lanes. Deltas are against W5f's stored
+   row: 1.1046 / 1.0915 / 1.1002 policy CE.
+2. **Prior-only bench.** Net seat at sims 1/1 against 3 rule bots v10, 480 seeds 1,000,000+, own split on (the binary default),
+   paired against W5f.
+   * The binary is a frozen copy, `scheduled-training/bin/mcts_tables` (sha1 d2394cf1), the scratchcurve build.
+   * W5f's 480 games on that binary are stored in `bench/prior-1m-W5f.jsonl` (65.6 %).
+   * Warm start runs it at 2 workers, scratch at 1 worker.
+3. **64/16 screen.** 960 seeds, paired against W5f on the same binary. W5f's reference is made once, under a lock, and reused.
+   * It runs only when the held policy CE beats W5f by at least 0.010 on both ref4 and strong.
+   * It is labelled SCREEN ONLY in the report: held error has not predicted play before. Nothing is adopted.
+
+## Output
+
+* `<run>/report.md`: one file with records used, games, strong share, steps, wall time, the held table and the bench lines;
+* `<run>/train.log`, `eval.log`, `run.out`, `net/{weights.t4w, model.pt, train.json}`;
+* `/root/deploytmp/scheduled-training/runs.jsonl`: one line per run, including skipped and failed runs;
+* `sched.log`, `cron.log`.
+
+**Disk.**
+* The trainer writes no checkpoints (`--ckpt-minutes 0`). Nets are about 1 MB per run.
+* Prune after each run: weights and model.pt are deleted except for the last 3 runs per lane, every run that got a 64/16 screen, and
+  the scratch parent. Reports, logs and group JSONs stay (a few MB per run).
+* The generator stops by itself below 30 GB free, and a trigger is skipped below 32 GB.
+
+## Smoke tests (10:54-11:01 Berlin, 200 games, 20-40k samples, 3 held shards, 8 bench seeds)
+
+* `smoke-warm-start-20261119-1054` and `smoke-scratch-20261119`: snapshot, count, training, held eval, prior bench, report and
+  runs.jsonl line, 1.5 min each.
+* `smoke-warm-start-s2path` (`SCHED_SMOKE_S2=1`): the 64/16 screen path, including the W5f reference under the lock.
+* The second scratch launch while one was running was skipped and logged.
+* `smoke-scratch-stoptest2`: `stop` killed the trainer and the runner by PID. The run was logged as stopped, and no processes were
+  left.
+* Smoke numbers are not meaningful: truncated held sets against W5f's full-set reference, 8 seeds.
