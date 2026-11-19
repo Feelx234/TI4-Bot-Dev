@@ -72,6 +72,54 @@ TI4_SD_EXCLUDE=/root/deploytmp/diversity/v5d/th_recorded_games.txt /root/mcts-ve
   * the list builder;
   * the switch changes only the record flag.
 
-## 4. Verification and cut-over
+* **Strong-data selection (sdselect):** `seatmap.describe` gives the seat (W5f at `sims=128/32`, a level that is not in its `LVL`
+  table) budget level 0, so its records fall into class `unknown`. A rule with an explicit `keep` list of classes therefore already
+  drops them. A rule with `keep: "all"` keeps them, so use `TI4_SD_EXCLUDE` there.
+* **The hook is on this branch only.** The production loop imports `tools/mcts` from worktree diversity-1, so a training run that
+  should exclude needs this branch's `ti4mcts/thexclude.py` and the `data.py` hook in the code it runs.
 
-See the results section below (filled in from the run).
+## 4. Verification (20 live tables, out of the stream)
+
+* **Tables:** 20 random unplayed turn-horizon tables of the live `v5d/tables.jsonl`, switched with `th_record_switch.switch`, ids
+  `thr-`, under `/root/deploytmp/diversity/th-gen/record-smoke/`.
+* **Unrecorded copies:** the same 20 tables played unswitched (`ctl/`, ids `thn-`).
+* **Run:** both with `run_like_generator.sh` on `bin-th` (2 workers, nice 10).
+
+| check | result |
+|---|---|
+| errors | 0 / 20 (both runs) |
+| result lines | `th_recorded: true`; `recorded_seats` = predicted `recorded`, with the turn-horizon seat in it (20/20, `record_check.py`) |
+| shard `actor` column | only the predicted seats; the turn-horizon seat present in every game |
+| turn-horizon records | 892 in total, **44.6 per game** (21-70). All 892 carry a policy target (128-sim and 64-sim root rows; tree kinds across action and other phases) |
+| other seats | 34.9 records per seat and game |
+| play, recorded vs not | identical: 20/20 games with the same end VP and round |
+| cost (cpu_s per game) | 19.7 recorded vs 20.2 not recorded (-0.57 ± 0.25, noise). Recording costs nothing measurable; the seat's search is the same |
+| records per game | +44.6 ± 2.2 |
+| loaders, without env | raw per-game shards, `reshard_v5.py` output, `replay_extract --features 5 --check` output (382 files equal, no drift), and a `group.json` shard read with the sdselect `data.py` of core-mcts-next-checkpoint-1 (plus the hook): 2,062 rows at every stage, 892 of them turn-horizon rows; batches build |
+| loaders, `TI4_SD_EXCLUDE` set | 1,170 rows at every stage, 0 turn-horizon rows |
+
+## 5. Cut-over (run 2026-11-19 07:41 Berlin)
+
+* **Command:** `tools/mcts/turnhorizongen/cutover_record.sh PID...`.
+  * It kills the given generator PIDs (wrapper + mcts_tables child, verified with `ps` first) and checks that no generator process is
+    left.
+  * It backs up `tables.jsonl` to `tables.bak13`, then runs `th_record_switch.py` with `--done results.jsonl` (ids in `th_switched13.txt`)
+    and checks the line count.
+  * It restarts `gen_v5d.py` from diversity-1 on the same binary `bin-th`, writing to `resume14.log`.
+  * Run it detached (`nohup ... &`), not behind a pipe: the shell waits on the restarted generator.
+* **Switched:** 1,332 unplayed turn-horizon tables. 1,668 turn-horizon tables were already played (or in results); they stay
+  unrecorded and unchanged.
+  * Tables that were in flight at the stop were not in results, so they were switched and are replayed from scratch.
+* **Check at +11 minutes:**
+  * one wrapper and one child on `bin-th`;
+  * 213 new games, 0 errors;
+  * all 30 turn-horizon games are switched ids, with `th_recorded: true` and the seat in `recorded_seats`;
+  * their shards hold the seat's rows (30-42 per game).
+
+  `th_exclude.py` then listed 34 recorded games, with 0 flag mismatches.
+* **Rollback:**
+  1. Stop the wrapper and child by exact PIDs.
+  2. `cp v5d/tables.bak13 v5d/tables.jsonl`.
+  3. Restart with the same command.
+
+  Games already played as recorded stay in results and shards; `th_exclude.py` lists them.
