@@ -14,7 +14,7 @@
 use std::time::{Duration, Instant};
 
 use ti4_engine_core::choice::Pick;
-use ti4_engine_search::advance::{Halt, Rules, Walked, advance_to_tree_decision};
+use ti4_engine_search::advance::{Halt, Rules, Walked};
 use ti4_engine_search::agent::{RuleBotAgent, SeatAgent};
 use ti4_engine_search::chance::{SearchRng, hit_outcomes, hits};
 use ti4_engine_search::{Position, SearchError};
@@ -676,8 +676,14 @@ impl<'a> Searcher<'a> {
     fn play_on(&mut self, p: &mut Position, mut last_move: Option<(u8, MoveKey)>, delegate: &mut RuleBotAgent, rng: &mut SearchRng, key: u64, steps: &mut u32) -> Result<Halted, SearchError> {
         let round = self.cfg.round;
         let mut walked = Walked::default();
+        // One cycle guard for the whole segment: a window cycle may alternate between this loop's answers and the delegate's
+        // (docs/MCTS_HUNG_GAMES.md).
+        let mut guard = ti4_engine_search::advance::CycleGuard::default();
         let halted = loop {
-            let (halt, w) = advance_to_tree_decision(p, delegate, rng, &self.rules)?;
+            if ti4_engine_search::driver::past_deadline() {
+                return Err(SearchError::Failed(format!("{}: the game's deadline passed inside a search", ti4_engine_search::driver::TIMEOUT_ERROR)));
+            }
+            let (halt, w) = ti4_engine_search::advance::advance_guarded(p, delegate, rng, &self.rules, &mut guard)?;
             walked.delegated += w.delegated;
             walked.single += w.single;
             walked.sampled += w.sampled;
@@ -701,7 +707,8 @@ impl<'a> Searcher<'a> {
                         if crate::fakeopp::past_horizon(p, self.root_round) || (fo.horizon == crate::fakeopp::Horizon::Turn && own_menu) {
                             if fo.value == crate::fakeopp::LeafValue::Net && tree_kind_of(&choice).is_none() {
                                 // The net reads tree questions only: the delegate answers on to the next one.
-                                let d = delegate.decide(p, &choice).map_err(SearchError::Failed)?;
+                                let mut d = delegate.decide(p, &choice).map_err(SearchError::Failed)?;
+                                d.answer = guard.answer(&choice, d.answer);
                                 p.apply(d)?;
                                 walked.delegated += 1;
                                 *steps += 1;
@@ -715,9 +722,10 @@ impl<'a> Searcher<'a> {
                                 let opt = ti4_engine_search::fake::play_fake_turn(p, &fo.menu, u1, u2)?;
                                 self.stats.fake.opts[opt.index()] += 1;
                             } else if let Some(i) = ti4_engine_search::fake::answer_fake_seat(p, &choice, &fo.menu, u1, u2) {
-                                p.answer_index(i)?;
+                                p.answer_index(guard.index(&choice, i))?;
                             } else {
-                                let d = delegate.decide(p, &choice).map_err(SearchError::Failed)?;
+                                let mut d = delegate.decide(p, &choice).map_err(SearchError::Failed)?;
+                                d.answer = guard.answer(&choice, d.answer);
                                 p.apply(d)?;
                                 walked.delegated += 1;
                             }
@@ -734,9 +742,10 @@ impl<'a> Searcher<'a> {
                         break Halted::Horizon { cands };
                     }
                     if cands.len() == 1 {
-                        let opt = choice.opts.as_slice().get(cands[0]).copied();
+                        let at = guard.index(choice, cands[0]);
+                        let opt = choice.opts.as_slice().get(at).copied();
                         last_move = after_pick(choice, opt.as_ref());
-                        let pick = choice.pick(cands[0]).ok_or(SearchError::Illegal)?;
+                        let pick = choice.pick(at).ok_or(SearchError::Illegal)?;
                         p.answer(pick)?;
                         self.stats.forced += 1;
                         *steps += 1;
@@ -747,6 +756,7 @@ impl<'a> Searcher<'a> {
                     {
                         let choice = choice.clone();
                         let at = self.answer_minor(p, &choice, &cands, r, child_key(key, *steps as usize, 5))?;
+                        let at = guard.index(&choice, at);
                         last_move = after_pick(&choice, choice.opts.as_slice().get(at));
                         let pick = choice.pick(at).ok_or(SearchError::Illegal)?;
                         p.answer(pick)?;
@@ -1349,7 +1359,7 @@ impl<'a> Searcher<'a> {
         let mut fbs: Vec<FbStat> = vec![FbStat::default(); k];
         let root_actor = self.tree.node(root).dec().map_or(0, |d| d.actor);
         crate::eval::set_own_seat((self.cfg.fb > 0).then_some(root_actor));
-        let over = |s: &Self, used: usize| used >= budget || s.cfg.max_time.is_some_and(|t| started.elapsed() >= t);
+        let over = |s: &Self, used: usize| used >= budget || s.cfg.max_time.is_some_and(|t| started.elapsed() >= t) || ti4_engine_search::driver::past_deadline();
         // Turn halving (`fakeopp_halving`): its own schedule over own-turn stages, its own pick.
         let halving = self.cfg.fakeopp.and_then(|f| f.halving);
         let mut halved: Option<Halved> = None;
@@ -1588,7 +1598,7 @@ impl Searcher<'_> {
         let mut lines: Vec<Vec<HLine>> = (0..k).map(|_| Vec::new()).collect();
         let mut q_last = vec![f32::NAN; k];
         let (mut used, mut sims, mut full) = (0usize, 0usize, false);
-        let timed_out = |s: &Self| s.cfg.max_time.is_some_and(|t| started.elapsed() >= t);
+        let timed_out = |s: &Self| s.cfg.max_time.is_some_and(|t| started.elapsed() >= t) || ti4_engine_search::driver::past_deadline();
         let mut hs = [0u64; 9];
         hs[0] = 1;
         let mut stage0_best = None;

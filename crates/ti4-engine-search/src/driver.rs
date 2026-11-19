@@ -48,11 +48,43 @@ pub fn set_watchdog(secs: u64, decisions: u64) {
     let _ = WATCHDOG.set((secs, decisions));
 }
 
+thread_local! {
+    /// The wall-clock deadline of the game this thread plays (`--game-timeout`, set by [`play`]; `None`: off). Long loops inside one
+    /// decision (the MCTS simulation loop) poll [`past_deadline`] so a hung decision ends the game with a timeout (docs/MCTS_HUNG_GAMES.md).
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the game this thread plays is past its `--game-timeout` deadline (always false with the watchdog off or outside [`play`]).
+#[must_use]
+pub fn past_deadline() -> bool {
+    DEADLINE.with(|d| d.get().is_some_and(|t| std::time::Instant::now() >= t))
+}
+
+/// Set (or clear) this thread's deadline; restored to the previous one on drop.
+pub struct DeadlineGuard(Option<std::time::Instant>);
+
+impl DeadlineGuard {
+    #[must_use]
+    pub fn set(at: Option<std::time::Instant>) -> Self {
+        Self(DEADLINE.with(|d| d.replace(at)))
+    }
+}
+
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        DEADLINE.with(|d| d.set(self.0));
+    }
+}
+
+/// The error of a game stopped by the deadline inside a decision (the result line's `error` starts with "timeout").
+pub const TIMEOUT_ERROR: &str = "timeout";
+
 pub fn play(pos: &mut Position, agents: &mut [Box<dyn SeatAgent>], limits: Limits, observe: bool, mut record: impl FnMut(&Position, &Record)) -> Ended {
     let mut error = None;
     let mut recent: Vec<(u8, String, String)> = Vec::new();
     let started = std::time::Instant::now();
     let (wd_secs, wd_decisions) = WATCHDOG.get().copied().unwrap_or((0, 0));
+    let _deadline = DeadlineGuard::set((wd_secs > 0).then(|| started + std::time::Duration::from_secs(wd_secs)));
     let trace_from = *TRACE_FROM.get_or_init(|| std::env::var("TI4_STEP_TRACE").ok().and_then(|v| v.parse().ok()));
     loop {
         if pos.steps() >= limits.max_steps || pos.round() > limits.max_rounds {
@@ -80,9 +112,14 @@ pub fn play(pos: &mut Position, agents: &mut [Box<dyn SeatAgent>], limits: Limit
                 };
                 let choice = choice.clone();
                 let decision = match agent.decide(pos, &choice) {
+                    Ok(_) if past_deadline() => {
+                        // A decision that ran past the deadline (a search cut short by it): the game ends here, never on its answer.
+                        error = Some(format!("{TIMEOUT_ERROR}: {} s in a decision of seat {seat}, {} decisions, round {}", started.elapsed().as_secs(), pos.decisions(), pos.round()));
+                        break;
+                    }
                     Ok(d) => d,
                     Err(e) => {
-                        error = Some(e);
+                        error = Some(if past_deadline() { format!("{TIMEOUT_ERROR}: {} s in a decision of seat {seat} ({e}), {} decisions, round {}", started.elapsed().as_secs(), pos.decisions(), pos.round()) } else { e });
                         break;
                     }
                 };

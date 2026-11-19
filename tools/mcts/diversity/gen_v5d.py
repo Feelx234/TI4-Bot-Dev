@@ -3,7 +3,7 @@
 (goal/greedy/rule seats, waste/wmove, exploration), fresh seeds 4,200,000+, records v5 + the answer log into /root/deploytmp/diversity/v5b/ (shards/, results.jsonl,
 answers.jsonl, MANIFEST.json). Workers: 5 baseline; 9-10 while the 1-minute load is < 12 at two checks (and no train_reach.py runs); back to 5 when the reach agent
 trains. A change of workers restarts the generator (resume by table id) at most every 20 minutes."""
-import json, os, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 D = "/root/deploytmp/diversity"; V = f"{D}/v5d"; BIN = os.environ.get("GEN_BIN", f"{D}/bin-int2/mcts_tables")  # int-31 build (speed-int + rule bot v10, PGO x86-64-v3; docs/MCTS_INT_V10.md); was bin-int (speed-int, v9 only)
 RB = os.environ.get("GEN_BOT_VERSION", "10")  # rule bot v10 = the harness default since 2026-11-17 (user); GEN_BOT_VERSION=9 + GEN_BIN=.../bin-int/mcts_tables = the old stream
 assert os.path.exists(BIN), BIN
@@ -20,30 +20,44 @@ def free_gb():
 CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0  # user cap (speed agents): a fixed worker count in all states while the file exists
 cur, last = CAP or (6 if busy() else 14), 0
 def start(w):
+    mark_start()
     return subprocess.Popen(["nice", "-n", "3", BIN, "--tables", f"{V}/tables.jsonl", "--out", f"{V}/results.jsonl", "--workers", str(w), "--bot-version", RB, "--no-support-trade", "--game-timeout", "1200", "--max-decisions", "15000", "--starts-log", f"{V}/starts.log",
                              "--record", f"{V}/shards", "--answer-log", f"{V}/answers.jsonl"], env=dict(os.environ, TI4_MCTS_CARD_SET="te", MCTS_RECORD_FEATURES="5", MCTS_RECORD_KINDS="22", TI4_REACH_CACHE="1"), stderr=open(f"{V}/gen.log", "a"))
 TMT = [os.path.getmtime(f"{V}/tables.jsonl")]
-p = start(cur); last = time.time(); print(time.strftime("%H:%M"), "start", cur, flush=True)
+ID = re.compile(r"[a-z]+-\d+"); TS = re.compile(r"\b(\d{10})\b")
+SEEN = {"off": 0, "first": {}}  # starts.log offset at the current generator's start; first time the watchdog saw an id without a unix time
+def mark_start():
+    SEEN["off"] = os.path.getsize(f"{V}/starts.log") if os.path.exists(f"{V}/starts.log") else 0; SEEN["first"] = {}
 def inflight():
+    """{id: start time} of the tables the current generator started (starts.log past its offset at start) and not finished (results.jsonl).
+    Ids are regex-split (an old binary wrote lines two workers could interleave, "dve-1dvu-2"); a line's unix time is its start (an old
+    binary's line without one: the time the watchdog first saw it)."""
     done = set()
     for l in open(f"{V}/results.jsonl"):
         try: done.add(json.loads(l)["id"])
         except Exception: pass
-    starts = [x.strip() for x in open(f"{V}/starts.log")] if os.path.exists(f"{V}/starts.log") else []
-    return [i for i in dict.fromkeys(starts) if i not in done]
+    start, now = {}, time.time()
+    if os.path.exists(f"{V}/starts.log"):
+        with open(f"{V}/starts.log") as f:
+            f.seek(SEEN["off"])
+            for l in f:
+                ts = TS.findall(l)
+                for i in ID.findall(TS.sub(" ", l)):
+                    start[i] = float(ts[-1]) if ts else SEEN["first"].setdefault(i, now)
+    return {i: t for i, t in start.items() if i not in done}
 def drop_hung(ids):
-    # tables that were in flight when the stream stalled: removed from the list (they hang a worker inside a decision), logged
+    # tables in flight too long: removed from the list (they hang a worker inside a decision), logged
     open(f"{V}/hung.txt", "a").write("".join(f"{i} {time.strftime('%H:%M')}\n" for i in ids))
     keep = [l for l in open(f"{V}/tables.jsonl") if json.loads(l)["id"] not in set(ids)]
     open(f"{V}/tables.jsonl", "w").writelines(keep)
-last_n, last_t = nlines(f"{V}/results.jsonl"), time.time()
+HUNG_S = 1500  # a table in flight longer than this is hung (the binary's --game-timeout is 1200 s): drop it, restart the generator
+p = start(cur); last = time.time(); print(time.strftime("%H:%M"), "start", cur, flush=True)
 while p.poll() is None:
     time.sleep(60)
-    n = nlines(f"{V}/results.jsonl")
-    if n != last_n: last_n, last_t = n, time.time()
-    elif time.time() - last_t > 900:  # no finished game for 15 minutes: every worker is stuck (or the games are huge): drop the in-flight tables and restart
-        hung = inflight(); p.terminate(); p.wait(60); drop_hung(hung); print(time.strftime("%H:%M"), "STALL: dropped", len(hung), "tables", hung, flush=True)
-        p = start(cur); last = time.time(); last_n, last_t = nlines(f"{V}/results.jsonl"), time.time(); continue
+    hung = sorted(i for i, t in inflight().items() if time.time() - t > HUNG_S)
+    if hung:  # per-table watchdog (was: 15 minutes without any finished game): only the tables in flight > HUNG_S are dropped
+        p.terminate(); p.wait(60); drop_hung(hung); print(time.strftime("%H:%M"), "HUNG: dropped", len(hung), "tables", hung, flush=True)
+        p = start(cur); last = time.time(); continue
     if free_gb() < 30:
         p.terminate(); p.wait(60); open(f"{V}/DISK_LOW", "w").write(str(free_gb())); print(time.strftime("%H:%M"), "DISK LOW, stopped", flush=True); break
     CAP = int(open(f"{V}/WORKERS_CAP").read()) if os.path.exists(f"{V}/WORKERS_CAP") else 0
