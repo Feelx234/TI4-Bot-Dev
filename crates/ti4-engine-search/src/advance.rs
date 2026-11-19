@@ -28,13 +28,14 @@ pub const CYCLE_LIMIT: u32 = 16;
 /// declines the card the slot then asks for (nothing changes), the window offers the slot again, and so on without end; every answer
 /// replays the window, so the loop also slows down quadratically and pins a worker inside one decision. The game driver has its own
 /// guard (`driver::play`, the third identical answer); inside a search (the rule-bot delegate, round mode's minor answers) nothing broke
-/// the cycle. The guard counts identical non-decline answers to an equal reaction question with only card questions in between (any
-/// other question, or a decline, resets it) and turns the answer after [`CYCLE_LIMIT`] of them into the window's decline. A legal sequence
+/// the cycle. The guard counts, per seat, identical non-decline answers to an equal reaction question with only reaction and card
+/// questions in between (any other question resets every seat, the seat's own decline its count) and turns the answer after [`CYCLE_LIMIT`] of them into the window's decline. A legal sequence
 /// of plays into one window is bounded by the cards in hand, far below the limit, so a search that never cycles is unchanged.
 #[derive(Debug, Default, Clone)]
 pub struct CycleGuard {
-    last: Option<(Choice, Answer)>,
-    streak: u32,
+    /// Per seat: its last non-decline reaction answer and how many identical ones it gave in a row. Per seat because the window
+    /// re-asks the other seats after every pick (their declines are part of the cycle, not progress).
+    seats: [(Option<(Choice, Answer)>, u32); 8],
     /// How often the guard declined a window.
     pub fired: u64,
 }
@@ -47,11 +48,13 @@ impl CycleGuard {
             Ask::Reaction(_) => {}
             Ask::Cards(_) => return answer,
             _ => {
-                self.last = None;
-                self.streak = 0;
+                if self.seats.iter().any(|s| s.1 > 0) {
+                    self.seats = Default::default();
+                }
                 return answer;
             }
         }
+        let Some(slot) = self.seats.get_mut(usize::from(choice.actor.0)) else { return answer };
         let Some(decline) = choice.decline_index() else { return answer };
         let declines = match &answer {
             Answer::Index(i) => *i == decline,
@@ -59,19 +62,16 @@ impl CycleGuard {
             Answer::Pick(p) => choice.pick(decline) == Some(*p),
         };
         if declines {
-            self.last = None;
-            self.streak = 0;
+            *slot = (None, 0);
             return answer;
         }
-        if self.last.as_ref().is_some_and(|(c, a)| c == choice && *a == answer) {
-            self.streak += 1;
+        if slot.0.as_ref().is_some_and(|(c, a)| c == choice && *a == answer) {
+            slot.1 += 1;
         } else {
-            self.last = Some((choice.clone(), answer.clone()));
-            self.streak = 1;
+            *slot = (Some((choice.clone(), answer.clone())), 1);
         }
-        if self.streak > CYCLE_LIMIT {
-            self.last = None;
-            self.streak = 0;
+        if slot.1 > CYCLE_LIMIT {
+            *slot = (None, 0);
             self.fired += 1;
             return Answer::Index(decline);
         }

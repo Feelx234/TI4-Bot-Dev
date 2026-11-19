@@ -16,12 +16,15 @@ fn slot_of(choice: &Choice) -> Option<usize> {
     choice.opts.iter().position(|o| matches!(o, Opt::Reaction(ROpt::Ability(id)) if id.kind == AbilityKind::Reaction))
 }
 
-/// The hung games' pattern as an agent: the window's slot whenever offered, the card question it then asks declined; the seeing rule
-/// bot everywhere else.
-struct Cycling(RuleBotAgent);
+/// The hung games' pattern as an agent: the window's slot whenever offered, the card question it then asks declined (at every seat, or
+/// at seat `only`); the seeing rule bot everywhere else.
+struct Cycling(RuleBotAgent, Option<u8>);
 
 impl SeatAgent for Cycling {
     fn decide(&mut self, pos: &Position, choice: &Choice) -> Result<Decision, String> {
+        if self.1.is_some_and(|s| s != choice.actor.0) {
+            return self.0.decide(pos, choice);
+        }
         if matches!(choice.ask, Ask::Reaction(_))
             && choice.decline_index().is_some()
             && let Some(i) = slot_of(choice)
@@ -45,22 +48,31 @@ const fn no_node(_: &ti4_chance::Request) -> bool {
     false
 }
 
-/// A search playout of a whole game with the cycling agent at every seat: without the guard it never ends (the first window with cards
-/// of two printed names loops); with it the game is played to the end and the guard fired.
+/// A search playout of a whole game with the cycling agent at every seat, or at one seat with the rule bot at the others (the window then
+/// re-asks the others after every pick and they decline: dve-5080817): without the guard it never ends (the first window with cards of two
+/// printed names loops); with it the game is played to the end and the guard fired.
 #[test]
 fn a_window_cycle_in_a_search_playout_is_declined_by_the_guard() {
-    let mut fired = 0;
-    for seed in 1..=3u64 {
-        let mut pos = start(&mcts_spec(seed)).expect("the game starts").fork_search();
-        let mut agent = Cycling(RuleBotAgent { view: true, seed: Some(seed), index: None });
-        let mut rng = SearchRng::at(seed, &[0x6379_636c]);
-        let rules = Rules { tree: never, chance_node: no_node, skip_single: true, max_answers: 60_000 };
-        let mut guard = CycleGuard::default();
-        let r = advance_guarded(&mut pos, &mut agent, &mut rng, &rules, &mut guard);
-        assert!(matches!(r, Ok((Halt::End, _))), "seed {seed}: the playout ends ({r:?}, guard fired {})", guard.fired);
-        fired += guard.fired;
+    let mut fired_one_seat = 0;
+    for only in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let mut fired = 0;
+        for seed in 1..=3u64 {
+            let mut pos = start(&mcts_spec(seed)).expect("the game starts").fork_search();
+            let mut agent = Cycling(RuleBotAgent { view: true, seed: Some(seed), index: None }, only);
+            let mut rng = SearchRng::at(seed, &[0x6379_636c]);
+            let rules = Rules { tree: never, chance_node: no_node, skip_single: true, max_answers: 60_000 };
+            let mut guard = CycleGuard::default();
+            let r = advance_guarded(&mut pos, &mut agent, &mut rng, &rules, &mut guard);
+            assert!(matches!(r, Ok((Halt::End, _))), "seed {seed}, cycling seat {only:?}: the playout ends ({r:?}, guard fired {})", guard.fired);
+            fired += guard.fired;
+        }
+        if only.is_none() {
+            assert!(fired > 0, "the cycling agent met no window cycle in three games: the test no longer covers the guard");
+        } else {
+            fired_one_seat += fired;
+        }
     }
-    assert!(fired > 0, "the cycling agent met no window cycle in three games: the test no longer covers the guard");
+    assert!(fired_one_seat > 0, "no one-seat cycle met: the test no longer covers the other seats' declines");
 }
 
 /// The guard's rule: only identical non-decline answers to an equal reaction question count, card questions in between keep the count,
@@ -115,6 +127,15 @@ fn the_guard_declines_the_answer_after_the_limit_and_resets_on_other_questions()
     assert_eq!(g.index(&window, slot), slot, "another question in between reset the count");
     assert_eq!(g.answer(&window, Answer::Id("decline".to_owned())), Answer::Id("decline".to_owned()));
     assert_eq!(g.fired, 1);
+    // Another seat's decline of the same window between the picks (the window re-asks it after every pick) keeps the count.
+    let mut g = CycleGuard::default();
+    let mut theirs = window.clone();
+    theirs.actor = ti4_engine_core::ids::Seat((window.actor.0 + 1) % 4);
+    for _ in 0..CYCLE_LIMIT {
+        assert_eq!(g.index(&window, slot), slot);
+        assert_eq!(g.index(&theirs, decline), decline);
+    }
+    assert_eq!(g.index(&window, slot), decline, "the other seat's declines are part of the cycle");
 }
 
 /// The game's deadline (`--game-timeout`) as the search reads it: past it, a playout stops with a timeout; the guard restores the previous
