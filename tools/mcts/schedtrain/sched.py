@@ -2,7 +2,7 @@
 """Scheduled training on the live v5d generation data (docs/MCTS_SCHEDULED_TRAINING.md).
 
     sched.py tick                       cron, every hour at :00 UTC: launches the lanes whose Berlin trigger hour it is
-    sched.py launch LANE [--smoke] [--name N] [--no-th-exclude] [--sources v5family|v5d-only]
+    sched.py launch LANE [--smoke] [--name N] [--no-th-exclude] [--sources v5family|v5d-only] [--no-bench-data] [--four-net N]
                                         start one run detached (skipped and logged if the lane is still running)
     sched.py run LANE NAME [opts]       the run itself (what launch starts)
     sched.py enable | stop | status     install the cron line | cancel the schedule and kill only these jobs (exact PIDs) | show
@@ -12,8 +12,10 @@ Lanes:
               4M samples, lr 3e-4, imitation 0.03/0.02 = 5% total (user 2026-11-20; was 0.10/0.05), 3 threads, nice 10
   scratch     daily 12:00 Berlin: strong records only, d48 2+2 blocks mean pool 3 heads ff 96 (ck9 architecture, 13-kind layout),
               imitation 0.07/0.03 = 10% total (user 2026-11-20; was 0.30/0.10), 1 thread, nice 10; continues the previous day's scratch net while that lineage keeps improving
+Fresh-seed bench (docs/MCTS_FRESH_SEED_BENCH.md): every run draws its own never-used seed block (6,000,000 + 2,000 k, locked counter) for ALL its benches and
+records every bench game (v5 generator format) under benchdata/<block>/<stage>/; finished earlier blocks and /root/deploytmp/netbench-v5 become training data.
 Every run: per-run data snapshot (finished, deduped, non-bench v5d games; held-out seed % 20 == 19), turn-horizon seats excluded by
-default, held error vs the deep references, prior-only bench (480 seeds, sims 1/1) paired vs W5f, 64/16 screen (960 seeds) only when
+default, held error vs the deep references, prior-only bench (480 fresh seeds, sims 1/1) paired vs W5f on the same seeds, 64/16 screen (960 fresh seeds) only when
 the held CE beats W5f clearly. Output /root/deploytmp/scheduled-training/<name>/, one line per run in runs.jsonl. Nothing is deployed.
 """
 import argparse, datetime as dt, fcntl, glob, json, math, os, re, shutil, signal, subprocess, sys, time
@@ -39,6 +41,17 @@ LANES = {
 }
 SCRATCH_TRAIN_HOURS = 20.0          # 22 h window: 20 h training + snapshot / count / eval
 SCRATCH_DEFAULT_RATE = 4.0e6        # samples per hour at 1 thread, conservative (scratchcurve 100 % arm: 16M in 3.36 h = 4.77M/h), until a run measured it
+BENCHDATA = ROOT / "benchdata"
+NETBENCH_V5 = "/root/deploytmp/netbench-v5"
+BLOCK_FIRST = 7_000_000 if os.environ.get("SCHED_SMOKE_SEEDS") else 6_000_000   # reserved range: v5d seeds < 5.3M, netbench 5.3M-5.302M, league seeds < 5.3M
+BLOCK_SIZE = 2_000                  # per run: prior-only [0,480), 64/16 screen [480,1440), four-net table [1440,1440+n) (n <= 560); unique seeds across stages
+OFF_PRIOR, OFF_SCREEN, OFF_FOUR = 0, 480, 1440
+BENCH_TRAIN_STAGES = ("screen-net", "screen-w5f", "four-net")   # prior-only (sims 1/1) games are recorded but not trained on: their policy target is the net's own prior
+PRIOR_SHARD_DAYS = 2                # prior-only shards are deleted this many days after the block finished (results + tables stay)
+BENCH_RECORD_MIN_FREE_GB = 33       # below this a stage plays unrecorded (logged)
+FOUR_NET_HOURS = (12,)              # Berlin start hours of warm-start runs that also play the optional four-net table
+FOUR_NET_GAMES = 240                # multiple of 24 (every net in every seat equally often)
+REC_ENV = dict(MCTS_RECORD_FEATURES="5", MCTS_RECORD_KINDS="22")
 KEEP_PER_LANE = 3
 DISK_MIN_GB = 30
 CLEAR_MARGIN = 0.010                # held policy CE better than W5f by >= this on ref4 AND strong -> 64/16 screen
@@ -91,7 +104,44 @@ def run_child(lane, cmd, log, env=None, cwd=None):
 
 
 # ---------------------------------------------------------------- data snapshot
-def snapshot(run, sources, smoke, exclude_th, threads):
+def shard_map(shards):
+    out = {}
+    if os.path.isdir(shards):
+        for x in sorted(os.listdir(shards)):
+            if x.startswith("s") and os.path.exists(f"{shards}/{x}/schema.json"): out.setdefault(int(x[1:].split("-")[0]), []).append(f"{shards}/{x}")
+    return out
+
+
+def bench_train_games(smoke, current_block=None):
+    """Finished earlier bench blocks (+ the netbench-v5 table) as (seed, result id, shard dir, stage) lists; finished and deduped per stage, seed % 20 == 19 held out.
+    The current run's own block never counts (it is not finished at snapshot time and is skipped by name)."""
+    stages, st = [], dict(blocks=0, games=0, held_left_out=0, no_shard=0, dup=0)
+    if BENCHDATA.exists():
+        for bj in sorted(BENCHDATA.glob("*/block.json")):
+            b = json.load(open(bj))
+            if b.get("status") != "finished" or bool(b.get("smoke")) != bool(smoke) or bj.parent.name == current_block: continue
+            st["blocks"] += 1
+            stages += [(f"{bj.parent.name}/{k}", bj.parent / k) for k in BENCH_TRAIN_STAGES if (bj.parent / k / "results.jsonl").exists()]
+    if not smoke and all(os.path.exists(f"{NETBENCH_V5}/{f}") for f in ("base.done", "ext.done")): stages.append(("netbench-v5", Path(NETBENCH_V5))); st["blocks"] += 1
+    games = []
+    for label, d in stages:
+        smap, seen = shard_map(f"{d}/shards"), set()
+        for l in open(d / "results.jsonl"):
+            if not l.endswith("\n"): break
+            try: r = json.loads(l)
+            except Exception: continue
+            if r.get("error") or not r.get("finished", True): continue
+            sd = int(r["seed"])
+            if sd in seen: st["dup"] += 1; continue
+            seen.add(sd)
+            if sd % 20 == 19: st["held_left_out"] += 1; continue
+            if sd not in smap: st["no_shard"] += 1; continue
+            games.append((sd, r["id"], smap[sd][0], label))
+    st["games"] = len(games); games.sort(key=lambda g: (g[3], g[0]))
+    return games, st
+
+
+def snapshot(run, sources, smoke, exclude_th, threads, bench_data=True, current_block=None):
     """Finished v5d games now (deduped, no bench seeds, not in the frozen loop reshard), as group shards read in place."""
     t0 = time.time(); done_loop = set(json.load(open(f"{D}/data/v5dall-done.json")))
     by_id, dups, errors, lines = {}, [], 0, 0
@@ -122,13 +172,20 @@ def snapshot(run, sources, smoke, exclude_th, threads):
         (held if sd % 20 == 19 else train).append((sd, i, ds[0]))
     train.sort(); held.sort()
     if smoke: train = train[:200]
+    bgames, bstats = bench_train_games(smoke, current_block) if bench_data else ([], dict(blocks=0, games=0, disabled=True))
     data = run / "data" / "v5dsnap-train"; data.mkdir(parents=True, exist_ok=True)
     for lo in range(0, len(train), 20):
         c = train[lo:lo + 20]; g = data / f"g{c[0][0]:08d}"; g.mkdir(exist_ok=True)
         json.dump({"sources": [x[2] for x in c]}, open(g / "group.json", "w"))
-    json.dump({"results_lines": lines, "train": train, "held": held}, open(run / "games.json", "w"))
+    json.dump({"results_lines": lines, "train": train, "held": held, "bench_train": bgames}, open(run / "games.json", "w"))
+    bdata = run / "data" / "benchsnap-train"
+    if bgames:
+        bdata.mkdir(parents=True, exist_ok=True)
+        for lo in range(0, len(bgames), 20):
+            c = bgames[lo:lo + 20]; g = bdata / f"g{lo // 20:07d}"; g.mkdir(exist_ok=True)
+            json.dump({"sources": [x[2] for x in c]}, open(g / "group.json", "w"))
     import seatmap
-    seatmap.build(str(run / "seatmap.npz"))
+    seatmap.build(str(run / "seatmap.npz"), extra=[str(x) for x in BENCHDATA.glob("*/*/tables.jsonl")])
     th = {"exclude": exclude_th}
     out = subprocess.run([sys.executable, f"{T}/diversity/th_exclude.py", f"{V}/results.jsonl", "--out", str(run / "th_recorded_games.txt")],
                          capture_output=True, text=True)
@@ -136,9 +193,10 @@ def snapshot(run, sources, smoke, exclude_th, threads):
     dirs = {"v5dsnap": str(data)}
     if sources == "v5family" and not smoke: dirs = {"v5all": STATIC["v5all"], "v5call": STATIC["v5call"], "v5dall": STATIC["v5dall"], "v5dsnap": str(data), "U": STATIC["U"]}
     elif sources == "v5d-only" and not smoke: dirs = {"v5dall": STATIC["v5dall"], "v5dsnap": str(data)}
+    if bgames: dirs["benchsnap"] = str(bdata)
     snap = {"taken": now_berlin().isoformat(), "results_lines": lines, "result_ids": len(by_id), "duplicate_ids": sorted(set(dups)),
             "errors_skipped": errors, "train_games": len(train), "held_games_left_out": len(held), **stats,
-            "seed_range": [train[0][0], train[-1][0]] if train else None, "sources": sources, "dirs": dirs, "th": th,
+            "bench_data": bstats, "seed_range": [train[0][0], train[-1][0]] if train else None, "sources": sources, "dirs": dirs, "th": th,
             "seconds": round(time.time() - t0, 1)}
     json.dump(snap, open(run / "snapshot.json", "w"), indent=1)
     return snap
@@ -162,16 +220,17 @@ def count_snapshot(run, snap, threads):
         c = seatmap.classes(sm, meta[:, mi["seed"]], meta[:, mi["actor"]], tk, meta[:, mi["sims"]])
         return np.bincount(c[ok & ~drop], minlength=7), int((ok & drop).sum())
 
-    g = json.load(open(run / "games.json"))["train"]
-    tot = np.zeros(7, np.int64); dropped = 0
-    with ThreadPoolExecutor(max(1, threads)) as tp:
-        for c, k in tp.map(one, [x[2] for x in g], chunksize=16):
-            tot += c; dropped += k
-    snapc = {"games": len(g), **{seatmap.CLASS_NAMES[i]: int(tot[i]) for i in range(7)}, "all": int(tot.sum()), "th_excluded": dropped}
+    gj = json.load(open(run / "games.json")); snapcs = {}
+    for key, g in (("v5dsnap", gj["train"]), ("benchsnap", gj.get("bench_train", []))):
+        tot = np.zeros(7, np.int64); dropped = 0
+        with ThreadPoolExecutor(max(1, threads)) as tp:
+            for c, k in tp.map(one, [x[2] for x in g], chunksize=16):
+                tot += c; dropped += k
+        snapcs[key] = {"games": len(g), **{seatmap.CLASS_NAMES[i]: int(tot[i]) for i in range(7)}, "all": int(tot.sum()), "th_excluded": dropped}
     st = json.load(open(STATIC_COUNTS))
     counts = {}
     for k, d in snap["dirs"].items():
-        counts[k] = snapc if k == "v5dsnap" else {kk: v for kk, v in st[d].items()}
+        counts[k] = snapcs[k] if k in snapcs else {kk: v for kk, v in st[d].items()}
     tot_all = sum(c["all"] for c in counts.values()); tot_strong = sum(c["strong"] for c in counts.values())
     counts["total"] = {"games": sum(c["games"] for c in counts.values()), "all": tot_all, "strong": tot_strong}
     json.dump(counts, open(run / "counts.json", "w"), indent=1)
@@ -232,50 +291,168 @@ def held(lane, run, smoke):
     return out
 
 
-def bench(lane, bdir, name, net, kind, n, workers, log):
-    tag = f"{kind}-1m-{name}"; tb = bdir / f"{tag}.tables.jsonl"; res = bdir / f"{tag}.jsonl"
-    sims = "64/16" if kind == "s2" else "1/1"; rows = []
-    for i in range(n):
-        p = (i // 24) % 4; seats = ["rule"] * 4
-        seats[p] = f"mcts:net={net},sims={sims},m=8,gumbel=0,lead=product,hgate=1,reach=1"
-        rows.append({"id": f"{tag}-{i}", "seed": 1_000_000 + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p]})
-    open(tb, "w").writelines(json.dumps(r) + "\n" for r in rows)
+NET_SEAT = ",sims={sims},m=8,gumbel=0,lead=product,hgate=1,reach=1"
+FOUR_NET_NAMES = ["W5f", "candidate", "previous-warm-start", "latest-scratch"]
+
+
+def alloc_block(run_name, smoke):
+    """A fresh seed block for this run from the persistent locked counter (benchdata/counter.json). Never reused, even by failed runs."""
+    BENCHDATA.mkdir(parents=True, exist_ok=True)
+    with open(BENCHDATA / "counter.lock", "a+") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        cp = BENCHDATA / "counter.json"
+        k = json.load(open(cp))["next_index"] if cp.exists() else 0
+        json.dump({"next_index": k + 1, "last_run": run_name}, open(cp, "w"))
+    base = BLOCK_FIRST + BLOCK_SIZE * k
+    name = f"sched-bench-block-{base}-{run_name}"
+    d = BENCHDATA / name; d.mkdir(parents=True, exist_ok=False)
+    info = {"name": name, "base": base, "run": run_name, "smoke": bool(smoke), "status": "running", "created": now_berlin().isoformat(timespec="seconds"),
+            "seed_layout": {"prior": [base + OFF_PRIOR, base + OFF_SCREEN - 1], "screen": [base + OFF_SCREEN, base + OFF_FOUR - 1], "four_net": [base + OFF_FOUR, base + BLOCK_SIZE - 1]}}
+    json.dump(info, open(d / "block.json", "w"), indent=1)
+    return info
+
+
+def set_block(info, **kw):
+    info.update(kw); json.dump(info, open(BENCHDATA / info["name"] / "block.json", "w"), indent=1)
+
+
+def play_stage(lane, bdir, stage, source, rows, workers, log, rule_seats):
+    """Play one bench stage (tables rows) and record every game (v5 generator format) under bdir/stage/. Resumable: the binary skips finished ids."""
+    sd = bdir / stage; sd.mkdir(parents=True, exist_ok=True)
+    tb = sd / "tables.jsonl"
+    open(tb, "w").writelines(json.dumps(dict(r, source=source)) + "\n" for r in rows)
+    record = free_gb() >= BENCH_RECORD_MIN_FREE_GB
     env = dict(os.environ, TI4_MCTS_CARD_SET="te", TI4_REACH_CACHE="1", TI4_MCTS_SPEED="1")
-    rc = run_child(lane, ["nice", "-n", "10", BIN, "--tables", str(tb), "--out", str(res), "--workers", str(workers), "--bot-version", "10", "--no-support-trade",
-                          "--rule-leadership-multi", "--game-timeout", "7200", "--max-decisions", "15000"], log, env=env)
-    tb.unlink(missing_ok=True)
+    cmd = ["nice", "-n", "10", BIN, "--tables", str(tb), "--out", str(sd / "results.jsonl"), "--workers", str(workers), "--bot-version", "10", "--no-support-trade",
+           "--game-timeout", "7200", "--max-decisions", "15000"]
+    if rule_seats: cmd.append("--rule-leadership-multi")
+    if record: cmd += ["--starts-log", str(sd / "starts.log"), "--record", str(sd / "shards"), "--answer-log", str(sd / "answers.jsonl")]; env.update(REC_ENV)
+    else: slog(f"{bdir.name}/{stage}: recording skipped, {free_gb():.1f} GB free < {BENCH_RECORD_MIN_FREE_GB}")
+    rc = run_child(lane, cmd, log, env=env)
+    json.dump({"source": source, "games": len(rows), "recorded": record, "rc": rc, "seeds": [rows[0]["seed"], rows[-1]["seed"]]}, open(sd / "stage.json", "w"))
     return rc
 
 
-def paired(bdir, kind, n, name):
-    os.environ["BENCH_DIR"] = str(bdir)
+def rule_rows(source, base, n, net, sims):
+    rows = []
+    for i in range(n):
+        p = (i // 24) % 4; seats = ["rule"] * 4
+        seats[p] = f"mcts:net={net}" + NET_SEAT.format(sims=sims)
+        rows.append({"id": f"{source}-{i}", "seed": base + i, "place": p, "seats": seats, "players": ["x"] * 4, "group": "a", "mine": [p], "net_role": source.rsplit("-", 1)[-1]})
+    return rows
+
+
+def four_net_rows(source, base, n, nets):
+    """One game per seed with all four nets, permutation i % 24 of the nets over the places (every net in every seat equally often), netbench layout."""
+    import itertools
+    perms = list(itertools.permutations(range(4))); rows = []
+    for i in range(n):
+        pm = perms[i % 24]
+        rows.append({"id": f"{source}-{i}", "seed": base + i, "place": pm.index(0), "seats": [f"mcts:net={nets[k]}" + NET_SEAT.format(sims="64/16") for k in pm],
+                     "players": ["x"] * 4, "group": "four-net", "types": [FOUR_NET_NAMES[k] for k in pm]})
+    return rows
+
+
+def _summ():
     import importlib.util
     spec = importlib.util.spec_from_file_location("nextcp_summarize", f"{T}/nextcp/summarize.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    a, r = m.load(kind, "1m", n, name), m.load(kind, "1m", n, "W5f"); common = sorted(set(a) & set(r))
+    return m
+
+
+def load_stage(path, lo, hi):
+    d = {}
+    if not os.path.exists(path): return d
+    for l in open(path):
+        try: r = json.loads(l)
+        except Exception: continue
+        if r.get("error") or not r.get("finished", True) or "vp" not in r or not lo <= r["seed"] < hi: continue
+        pl, vp = r["place"], r["vp"]
+        d[r["seed"]] = dict(win=r["z"][pl], vp=vp[pl], margin=vp[pl] - max(v for i, v in enumerate(vp) if i != pl), round=r["round"])
+    return d
+
+
+def paired_stage(bdir, kind, lo, n):
+    a, r = load_stage(bdir / f"{kind}-net/results.jsonl", lo, lo + n), load_stage(bdir / f"{kind}-w5f/results.jsonl", lo, lo + n); common = sorted(set(a) & set(r))
     if not common: return None
-    out = {"seeds": len(common), "win": round(100 * sum(a[s]["win"] for s in common) / len(common), 2), "W5f_win": round(100 * sum(r[s]["win"] for s in common) / len(common), 2)}
+    m = _summ()
+    out = {"seeds": len(common), "seed_range": [lo, lo + n - 1], "win": round(100 * sum(a[s]["win"] for s in common) / len(common), 2),
+           "W5f_win": round(100 * sum(r[s]["win"] for s in common) / len(common), 2)}
     for k in ("win", "vp", "margin", "round"):
         f = 100 if k == "win" else 1; mm, se = m.ms([(a[s][k] - r[s][k]) * f for s in common]); out[f"d_{k}"] = round(mm, 3); out[f"d_{k}_se"] = round(se, 3)
     return out
 
 
-def evaluate(lane, run, smoke):
-    L = LANES[lane]; ev = {"held": held(lane, run, smoke)}
-    bdir = (run / "bench") if smoke else (ROOT / "bench"); bdir.mkdir(parents=True, exist_ok=True)
-    n_prior, n_s2 = (8, 8) if smoke else (480, 960)
-    net = str(run / "net/weights.t4w")
-    ref_lock = open(ROOT / "bench" / ".w5f.lock" if not smoke else bdir / ".lock", "a+")
-    with_ref = lambda kind, n: (fcntl.flock(ref_lock, fcntl.LOCK_EX), bench(lane, bdir, "W5f", W5F, kind, n, L["eval_threads"], run / "eval.log"), fcntl.flock(ref_lock, fcntl.LOCK_UN))
-    with_ref("prior", n_prior)      # stored reference on this binary: finished ids are skipped, so this only fills gaps
-    bench(lane, bdir, run.name, net, "prior", n_prior, L["eval_threads"], run / "eval.log")
-    ev["prior_only"] = paired(bdir, "prior", n_prior, run.name)
+def four_net_summary(bdir, base_lo, n):
+    rows = {}
+    for l in open(bdir / "four-net/tables.jsonl"):
+        t = json.loads(l); rows[t["id"]] = t["types"]
+    wins = {k: [] for k in FOUR_NET_NAMES}; vps = {k: [] for k in FOUR_NET_NAMES}
+    for l in open(bdir / "four-net/results.jsonl"):
+        try: r = json.loads(l)
+        except Exception: continue
+        if r.get("error") or not r.get("finished", True) or "z" not in r or r["id"] not in rows: continue
+        for pl, k in enumerate(rows[r["id"]]): wins[k].append(r["z"][pl]); vps[k].append(r["vp"][pl])
+    m = _summ(); out = {"games": len(next(iter(wins.values()))), "seed_range": [base_lo, base_lo + n - 1]}
+    for k in FOUR_NET_NAMES:
+        if wins[k]: mm, se = m.ms([100 * w for w in wins[k]]); out[k] = {"win": round(mm, 2), "win_se": round(se, 2), "vp": round(sum(vps[k]) / len(vps[k]), 3)}
+    return out
+
+
+def four_net_set(run, smoke):
+    """Fixed, named set: W5f, this run's net, the previous finished warm-start run's net, the latest finished scratch net. None when a member is missing."""
+    def last(lane):
+        for r in reversed(runs_of(lane)):
+            w = Path(r["out"]) / "net/weights.t4w"
+            if r["name"] != run.name and w.exists(): return str(w)
+    nets = [W5F, str(run / "net/weights.t4w"), last("warm-start"), last("scratch")]
+    if None in nets:
+        if not smoke: return None, [n for n, x in zip(FOUR_NET_NAMES, nets) if x is None]
+        nets = [x or W5F for x in nets]        # smoke only: no history in the smoke root, fill with W5f so the path is exercised
+    return nets, []
+
+
+def evaluate(lane, run, smoke, block, four_games=0):
+    L = LANES[lane]; ev = {"held": held(lane, run, smoke), "bench_block": block["name"], "bench_base": block["base"]}
+    bdir = BENCHDATA / block["name"]; base = block["base"]; n_prior, n_s2 = (8, 8) if smoke else (480, 960)
+    net = str(run / "net/weights.t4w"); log = run / "eval.log"; w = L["eval_threads"]; tag = f"sched-bench-{run.name}"
+    # prior-only: W5f and the net on the SAME fresh seeds (paired), all recorded
+    play_stage(lane, bdir, "prior-w5f", f"{tag}-prior-w5f", rule_rows(f"{tag}-prior-w5f", base + OFF_PRIOR, n_prior, W5F, "1/1"), w, log, True)
+    play_stage(lane, bdir, "prior-net", f"{tag}-prior-net", rule_rows(f"{tag}-prior-net", base + OFF_PRIOR, n_prior, net, "1/1"), w, log, True)
+    ev["prior_only"] = paired_stage(bdir, "prior", base + OFF_PRIOR, n_prior)
     h = ev["held"]; clear = h["ref4"]["d_policy_ce_vs_W5f"] <= -CLEAR_MARGIN and h["strong"]["d_policy_ce_vs_W5f"] <= -CLEAR_MARGIN
     ev["s2_screen_triggered"] = bool(clear or (smoke and os.environ.get("SCHED_SMOKE_S2")))
     if ev["s2_screen_triggered"]:
-        with_ref("s2", n_s2)
-        bench(lane, bdir, run.name, net, "s2", n_s2, L["eval_threads"], run / "eval.log")
-        ev["s2_screen_64_16"] = paired(bdir, "s2", n_s2, run.name); ev["s2_label"] = "SCREEN ONLY (held error has not predicted play before); nothing adopted"
+        play_stage(lane, bdir, "screen-w5f", f"{tag}-screen-w5f", rule_rows(f"{tag}-screen-w5f", base + OFF_SCREEN, n_s2, W5F, "64/16"), w, log, True)
+        play_stage(lane, bdir, "screen-net", f"{tag}-screen-net", rule_rows(f"{tag}-screen-net", base + OFF_SCREEN, n_s2, net, "64/16"), w, log, True)
+        ev["s2_screen_64_16"] = paired_stage(bdir, "screen", base + OFF_SCREEN, n_s2)
+        ev["s2_label"] = "SCREEN ONLY (held error has not predicted play before); nothing adopted"
+        if four_games:
+            nets, missing = four_net_set(run, smoke)
+            if nets is None: ev["four_net"] = {"skipped": f"missing {missing}"}
+            else:
+                src = f"{tag}-four-net"
+                play_stage(lane, bdir, "four-net", src, four_net_rows(src, base + OFF_FOUR, four_games, nets), w, log, False)
+                ev["four_net"] = dict(four_net_summary(bdir, base + OFF_FOUR, four_games), nets=dict(zip(FOUR_NET_NAMES, nets)))
     return ev
+
+
+def finish_block(block, ok):
+    """Mark the block finished (counts as training data for LATER runs) and drop the answer logs (replay aid only, ~10 KB/game)."""
+    bdir = BENCHDATA / block["name"]
+    for f in bdir.glob("*/answers.jsonl"): f.unlink()
+    set_block(block, status="finished" if ok else "incomplete", finished=now_berlin().isoformat(timespec="seconds"))
+
+
+def prune_benchdata():
+    """Prior-only shards (sims 1/1, never trained on) are deleted PRIOR_SHARD_DAYS after their block finished; results, tables and the 64/16 + four-net shards stay."""
+    for bj in BENCHDATA.glob("*/block.json"):
+        b = json.load(open(bj))
+        if not b.get("finished"): continue
+        age = (now_berlin() - dt.datetime.fromisoformat(b["finished"])).total_seconds() / 86400
+        if age < PRIOR_SHARD_DAYS: continue
+        for st in ("prior-w5f", "prior-net"):
+            sh = bj.parent / st / "shards"
+            if sh.exists(): shutil.rmtree(sh); slog(f"prune bench shards {sh}")
 
 
 # ---------------------------------------------------------------- scratch lineage
@@ -339,10 +516,17 @@ def report(run, rec):
     for s in ("ref4", "strong", "mixed"):
         x = h.get(s)
         if x: L.append(f"| {s} | {x['policy_ce']} | {x['top1']} | {x['value_ce']} | {x['bss']} | {x['d_policy_ce_vs_W5f']:+.4f} | {x['d_top1_vs_W5f']:+.4f} | {x['d_value_ce_vs_W5f']:+.4f} | {x['d_bss_vs_W5f']:+.4f} |")
-    if po: L += ["", f"Prior-only (sims 1/1, {po['seeds']} seeds, 3 rule bots v10, paired vs W5f {po['W5f_win']} %): win {po['win']} %, "
+    bd = sn.get("bench_data") or {}
+    L += ["", f"* fresh-seed bench block {rec.get('bench_block')} (seeds {rec.get('bench_seeds')}); earlier bench data in this training snapshot: {bd.get('blocks')} finished blocks/tables, "
+          f"{bd.get('games')} games (held out seed % 20 == 19: {bd.get('held_left_out')})"]
+    if po: L += ["", f"Prior-only (sims 1/1, {po['seeds']} fresh seeds {po['seed_range']}, 3 rule bots v10, paired vs W5f {po['W5f_win']} %): win {po['win']} %, "
                  f"d win {po['d_win']:+.2f} +- {po['d_win_se']:.2f} pp, d VP {po['d_vp']:+.3f}, d margin {po['d_margin']:+.3f}"]
     if s2: L += ["", f"64/16 SCREEN ({s2['seeds']} seeds, paired vs W5f {s2['W5f_win']} %): d win {s2['d_win']:+.2f} +- {s2['d_win_se']:.2f} pp, d VP {s2['d_vp']:+.3f}. "
                  "Screen only, nothing adopted."]
+    fn = (rec.get("eval") or {}).get("four_net")
+    if fn and "skipped" in fn: L += ["", f"Four-net table skipped: {fn['skipped']}."]
+    elif fn: L += ["", f"Four-net table (64/16, {fn['games']} games, seeds {fn['seed_range']}, one seat each, seat balanced): " + "; ".join(f"{k} win {fn[k]['win']} +- {fn[k]['win_se']} %, VP {fn[k]['vp']}" for k in FOUR_NET_NAMES if k in fn)]
+    if s2: pass
     elif rec.get("eval"): L += ["", "64/16 screen not run (held CE does not beat W5f by >= 0.010 on both ref4 and strong)."]
     if rec.get("error"): L += ["", f"ERROR: {rec['error']}"]
     open(run / "report.md", "w").write("\n".join(L) + "\n")
@@ -370,22 +554,29 @@ def do_run(lane, name, a):
         if a.smoke: opts.update(samples=40_000 if lane == "warm-start" else 20_000, max_minutes=20)
         if a.samples: opts["samples"] = a.samples
         slog(f"{name}: start {lane} smoke={a.smoke} th_exclude={not a.no_th_exclude} sources={a.sources} {rec.get('budget_estimate', '')} {rec.get('init_reason', '')}")
-        rec["snapshot"] = snapshot(run, a.sources, a.smoke, not a.no_th_exclude, L["threads"])
+        block = alloc_block(name, a.smoke); rec["bench_block"] = block["name"]; rec["bench_seeds"] = block["seed_layout"]
+        four = a.four_net if a.four_net is not None else (FOUR_NET_GAMES if lane == "warm-start" and now_berlin().hour in FOUR_NET_HOURS else 0)
+        if a.smoke and a.four_net is None: four = 0
+        slog(f"{name}: bench block {block['name']} seeds {block['base']}..{block['base'] + BLOCK_SIZE - 1}, four-net games {four}")
+        rec["snapshot"] = snapshot(run, a.sources, a.smoke, not a.no_th_exclude, L["threads"], bench_data=not a.no_bench_data, current_block=block["name"])
         slog(f"{name}: snapshot {rec['snapshot']['train_games']} train games, {len(rec['snapshot']['duplicate_ids'])} dup ids, th listed {rec['snapshot']['th'].get('listed')}")
         rec["counts"] = count_snapshot(run, rec["snapshot"], L["threads"])
         slog(f"{name}: counts all {rec['counts']['total']['all']} strong {rec['counts']['total']['strong']}")
         rec["train"] = train(lane, run, rec["snapshot"], rec["counts"], opts)
         slog(f"{name}: trained {rec['train']['steps']} steps in {rec['train']['seconds']} s")
-        rec["eval"] = evaluate(lane, run, a.smoke)
+        rec["eval"] = evaluate(lane, run, a.smoke, block, four)
+        finish_block(block, True)
         rec["status"] = "ok"
     except Exception as e:
         import traceback
         rec["status"] = "failed"; rec["error"] = f"{type(e).__name__}: {e}"; open(run / "error.txt", "w").write(traceback.format_exc())
+    if rec["status"] == "failed" and rec.get("bench_block") and (BENCHDATA / rec["bench_block"] / "block.json").exists(): finish_block(block, False)
     rec.update(ended=now_berlin().isoformat(timespec="seconds"), wall_minutes=round((time.time() - t0) / 60, 1), load_end=load1(), free_gb_end=round(free_gb(), 1))
     report(run, rec)
     append_runs({k: v for k, v in rec.items() if k != "counts"} | {"counts_total": rec.get("counts", {}).get("total")})
     slog(f"{name}: {rec['status']} in {rec['wall_minutes']} min {rec.get('error', '')}")
     if not a.smoke: prune(lane)
+    prune_benchdata()
 
 
 # ---------------------------------------------------------------- launch / tick / stop
@@ -401,7 +592,8 @@ def launch(lane, a, reason="manual"):
     while (ROOT / name).exists(): name += "-b"
     (ROOT / name).mkdir(parents=True); (ROOT / "pids").mkdir(exist_ok=True)
     args = [sys.executable, str(HERE / "sched.py"), "run", lane, name, "--sources", a.sources] + (["--smoke"] if a.smoke else []) + \
-           (["--no-th-exclude"] if a.no_th_exclude else []) + (["--samples", str(a.samples)] if a.samples else [])
+           (["--no-th-exclude"] if a.no_th_exclude else []) + (["--samples", str(a.samples)] if a.samples else []) + \
+           (["--no-bench-data"] if a.no_bench_data else []) + (["--four-net", str(a.four_net)] if a.four_net is not None else [])
     p = subprocess.Popen(args, cwd=T, stdin=subprocess.DEVNULL, stdout=open(ROOT / name / "run.out", "a"), stderr=subprocess.STDOUT, start_new_session=True)
     json.dump({"runner": p.pid, "name": name, "lane": lane}, open(pidfile(lane), "w"))
     slog(f"LAUNCH {lane} {name} pid {p.pid} ({reason})")
@@ -453,6 +645,8 @@ if __name__ == "__main__":
     ap.add_argument("lane", nargs="?", choices=list(LANES)); ap.add_argument("name", nargs="?")
     ap.add_argument("--smoke", action="store_true"); ap.add_argument("--no-th-exclude", action="store_true")
     ap.add_argument("--sources", choices=["v5family", "v5d-only"], default="v5family"); ap.add_argument("--samples", type=int, default=0)
+    ap.add_argument("--no-bench-data", action="store_true", help="do not add earlier bench blocks / netbench-v5 to the training snapshot")
+    ap.add_argument("--four-net", type=int, default=None, help="games of the optional 4-net table (64/16 stage); default: %d on warm-start runs starting at hour %s Berlin, else 0" % (FOUR_NET_GAMES, FOUR_NET_HOURS))
     a = ap.parse_args()
     if a.cmd == "tick": tick(a)
     elif a.cmd == "launch": launch(a.lane, a)

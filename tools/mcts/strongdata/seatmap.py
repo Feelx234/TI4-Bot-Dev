@@ -13,7 +13,8 @@ import numpy as np
 
 DT = "/root/deploytmp"; D = f"{DT}/diversity"
 CLASS_NAMES = ["unknown", "strong", "w5mid", "w5low", "old256", "old64", "old16"]
-STRONG_NETS = ("/reach/nets/reach-w5f/", "/reach/nets/ck1", "/tokensplit/ck10-k22", "/newkinds/ck10-k21", "/diversity/nets/warm-start-")   # reach/nets/ck10..ck14
+STRONG_NETS = ("/reach/nets/reach-w5f/", "/reach/nets/ck1", "/tokensplit/ck10-k22", "/newkinds/ck10-k21", "/diversity/nets/warm-start-",
+               "/scheduled-training/warm-start-", "/netbench-v5/nets/w5f", "/netbench-v5/nets/warm-start-")   # reach/nets/ck10..ck14; scheduled + netbench-v5 warm starts (their bench seats)
 KINDS22 = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry", "secondary", "research", "construct",
            "diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent", "window", "legendary_use", "retreat_announce", "token_split"]
 LVL = {"16/4": 1, "64/16": 2, "256/64": 3}
@@ -23,6 +24,8 @@ def table_files():
     fs = [f"{D}/v5/tables.jsonl", f"{D}/v5/ext.tables.jsonl", f"{D}/v5b/tables.jsonl", f"{D}/v5c/tables.jsonl", f"{D}/v5d/tables.jsonl", f"{DT}/u256gen/tables.jsonl"]
     for r in ("eval-rot-v5", "eval-rot-v5k", "eval-rot-v5d"):
         fs += sorted(glob.glob(f"{D}/{r}/*/tables.jsonl"))
+    fs += [f"{DT}/netbench-v5/tables.jsonl", f"{DT}/netbench-v5/tables-ext.jsonl"]
+    fs += sorted(glob.glob(f"{DT}/scheduled-training/benchdata/*/*/tables.jsonl"))       # docs/MCTS_FRESH_SEED_BENCH.md: recorded scheduled-run bench stages
     return [f for f in fs if os.path.exists(f)]
 
 
@@ -43,9 +46,9 @@ def describe(spec):
     return nc, lvl, hi, lo
 
 
-def build(out):
+def build(out, extra=()):
     seen = {}
-    for f in table_files():
+    for f in list(dict.fromkeys(list(table_files()) + [x for x in extra if os.path.exists(x)])):
         for l in open(f):
             t = json.loads(l)
             if t["seed"] in seen: continue

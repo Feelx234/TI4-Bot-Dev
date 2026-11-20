@@ -6,6 +6,8 @@ User decision (2026-11-19):
 
 Both run on the v5d generation data, which keeps growing. Nothing is deployed, adopted or pushed. Every evaluation is a screen.
 
+**Update 2026-11-20 (branch `core-mcts-sched-fresh-seed-bench-1`, user rule "bench on unknown seeds against a fixed set of opponents, and the bench results enter the training data"):** the benches below no longer use the fixed seeds 1,000,000+. Every run benches on its own fresh seed block, records every bench game, and later runs train on it. Design, cost, disk and the roll-out steps: `docs/MCTS_FRESH_SEED_BENCH.md`. Where this file still says 1,000,000+ / 480 / 960 fixed seeds, the old behaviour is meant.
+
 Branch: `core-mcts-diversity-1`, with these merged in:
 * `core-mcts-turnhorizon-record-1`: the `TI4_SD_EXCLUDE` hook (`ti4mcts/thexclude.py`, called from `data.Shard._load`);
 * `core-mcts-next-checkpoint-1` and `core-mcts-scratch-learning-curve-1`: sdselect, group shards, the nextcp tools and the scratch
@@ -68,6 +70,9 @@ Files in `<run>/`:
     … `dve-5075128`), not 4, and each has two shard dirs;
   * the games already resharded into `v5dall-train` (6,335);
   * any seed in the bench ranges 1,000,000-1,999,999 and 2,000,000-2,000,959. There are 0 now; the check is per run.
+  * The new fresh bench blocks (6,000,000+) are not in v5d results at all; they enter through `benchdata/` (next paragraph).
+
+**Bench data in the snapshot.** Finished earlier blocks (`screen-net`, `screen-w5f`, `four-net` stages) and `/root/deploytmp/netbench-v5` are added as group dir `benchsnap-train`, deduped per stage, seed % 20 == 19 left out, the current run's own block never included. Prior-only stages are recorded but not trained on. `--no-bench-data` switches this off.
 * **Held out:** seed % 20 == 19 (2,140 games now). These are never trained on.
 * **Sources** (`--sources`, default `v5family`): the snapshot plus the frozen v5-family dirs of the earlier recipes (`v5all-train`,
   `v5call-train`, `v5dall-train`, u256gen `U-train`). Their counts come from nextcp `counts.json`; nextcp checked them and found no
@@ -117,12 +122,12 @@ Files in `<run>/`:
 1. **Held error.** Held policy CE / top-1 and value CE / BSS on the deep reference sets ref4, strong and mixed. This is the same code
    (`strongdata/held_eval.py`, now with a per-run spec path) and the same sets as the earlier lanes. Deltas are against W5f's stored
    row: 1.1046 / 1.0915 / 1.1002 policy CE.
-2. **Prior-only bench.** Net seat at sims 1/1 against 3 rule bots v10, 480 seeds 1,000,000+, own split on (the binary default),
-   paired against W5f.
+2. **Prior-only bench.** Net seat at sims 1/1 against 3 rule bots v10, 480 **fresh** seeds (the run's own block, see the fresh-seed doc), own split on (the binary default),
+   paired against W5f (W5f is replayed on the same seeds every run; no stored reference any more). Recorded.
    * The binary is a frozen copy, `scheduled-training/bin/mcts_tables` (sha1 d2394cf1), the scratchcurve build.
    * W5f's 480 games on that binary are stored in `bench/prior-1m-W5f.jsonl` (65.6 %).
    * Warm start runs it at 2 workers, scratch at 1 worker.
-3. **64/16 screen.** 960 seeds, paired against W5f on the same binary. W5f's reference is made once, under a lock, and reused.
+3. **64/16 screen.** 960 fresh seeds, paired against W5f on the same seeds and binary (W5f replayed every run), recorded. Optional 4-net table (240 games, 12:00 warm-start run) after it.
    * It runs only when the held policy CE beats W5f by at least 0.010 on both ref4 and strong.
    * It is labelled SCREEN ONLY in the report: held error has not predicted play before. Nothing is adopted.
 
@@ -134,6 +139,7 @@ Files in `<run>/`:
 * `sched.log`, `cron.log`.
 
 **Disk.**
+* Bench shards (`benchdata/`): see the disk section of `docs/MCTS_FRESH_SEED_BENCH.md` (about 2.5 GB/day kept).
 * The trainer writes no checkpoints (`--ckpt-minutes 0`). Nets are about 1 MB per run.
 * Prune after each run: weights and model.pt are deleted except for the last 3 runs per lane, every run that got a 64/16 screen, and
   the scratch parent. Reports, logs and group JSONs stay (a few MB per run).
