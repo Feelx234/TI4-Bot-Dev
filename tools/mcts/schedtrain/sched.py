@@ -9,7 +9,7 @@
 
 Lanes:
   warm-start  every 6 h (00/06/12/18 Berlin): W5f warm start, strong-weighted (strong x3 per pass), all v5-family records x1,
-              4M samples, lr 3e-4, imitation 0.10/0.05 (v7), 3 threads, nice 10
+              4M samples, lr 3e-4, imitation 0.03/0.02 = 5% total (user 2026-11-20; was 0.10/0.05), 3 threads, nice 10
   scratch     daily 12:00 Berlin: strong records only, d48 2+2 blocks mean pool 3 heads ff 96 (ck9 architecture, 13-kind layout),
               imitation 0.30/0.10, 1 thread, nice 10; continues the previous day's scratch net while that lineage keeps improving
 Every run: per-run data snapshot (finished, deduped, non-bench v5d games; held-out seed % 20 == 19), turn-horizon seats excluded by
@@ -34,7 +34,7 @@ W5F_HELD = ("/root/deploytmp/nextcp-target/held.json", "W5f")
 BERLIN = ZoneInfo("Europe/Berlin")
 CRON_TAG = "# ti4-scheduled-training"
 LANES = {
-    "warm-start": dict(hours=(0, 6, 12, 18), threads=3, eval_threads=2, samples=4_000_000, imit=(0.10, 0.05), strong_extra=2),
+    "warm-start": dict(hours=(0, 6, 12, 18), threads=3, eval_threads=2, samples=4_000_000, imit=(0.03, 0.02), strong_extra=2),
     "scratch": dict(hours=(12,), threads=1, eval_threads=1, imit=(0.30, 0.10), strong_extra=0),
 }
 SCRATCH_TRAIN_HOURS = 20.0          # 22 h window: 20 h training + snapshot / count / eval
