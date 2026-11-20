@@ -13,7 +13,7 @@ import numpy as np
 
 DT = "/root/deploytmp"; D = f"{DT}/diversity"
 CLASS_NAMES = ["unknown", "strong", "w5mid", "w5low", "old256", "old64", "old16"]
-STRONG_NETS = ("/reach/nets/reach-w5f/", "/reach/nets/ck1", "/tokensplit/ck10-k22", "/newkinds/ck10-k21")   # reach/nets/ck10..ck14
+STRONG_NETS = ("/reach/nets/reach-w5f/", "/reach/nets/ck1", "/tokensplit/ck10-k22", "/newkinds/ck10-k21", "/diversity/nets/warm-start-")   # reach/nets/ck10..ck14
 KINDS22 = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry", "secondary", "research", "construct",
            "diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent", "window", "legendary_use", "retreat_announce", "token_split"]
 LVL = {"16/4": 1, "64/16": 2, "256/64": 3}
