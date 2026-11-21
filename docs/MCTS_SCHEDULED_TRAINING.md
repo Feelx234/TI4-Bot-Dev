@@ -158,3 +158,15 @@ Files in `<run>/`:
 ## Rollback of the prior-only change
 
 `git -C <scheduler worktree> revert <merge/commit>` (or `git reset --hard 4158e2219` while no run is starting) restores the 64/16 screen and the 12:00 four-net default; no data migration needed, since the block layout never changed. Do it between runs.
+
+## Warm-start init from the league leader (2026-11-21)
+
+Each warm run now starts from the current league leader instead of always W5f (`resolve_warm_init` in `tools/mcts/schedtrain/sched.py`):
+
+* Source: `/root/deploytmp/diversity/nets/netpool-status.json` (hourly netpool tick), weights `diversity/nets/<name>/weights.t4w` (W5f: its reach path).
+* Candidates: seat games >= 1000, not kicked; highest win probability. Retired nets still in the status file (W5f, older warm nets) are eligible if they qualify and are the argmax.
+* Hysteresis: the previous warm run's init (`init_net` in runs.jsonl) is kept unless the leader beats it by more than 1 combined SE (hypot of both SEs). First time (no previous) = plain argmax.
+* Fallback to W5f (reason logged and in report.md): status missing/unreadable, older than 3 h, no qualifying net, or the candidate fails the compatibility check (`init_compat.py`: loads the weights with the trainer's `load_net` on the v5 target schema; also tried for the plain leader if the kept previous one fails).
+* runs.jsonl / report.md record init net, league win prob, SE, seat games, previous init, whether hysteresis kept it. The comparison REFERENCE (held CE deltas, prior-only pairing) stays W5f; no held delta vs the init net is printed.
+* Training mix and imitation shares unchanged; the scratch lane stays random-init.
+* Lineage risk: the leader on 2026-11-21, scratch-20261120 (28.4 % league), is a random-init lineage and its lead is still being verified by another analysis. Warm starts from it drift away from the W5f lineage; if the lead does not hold, later runs follow the new argmax (subject to hysteresis).

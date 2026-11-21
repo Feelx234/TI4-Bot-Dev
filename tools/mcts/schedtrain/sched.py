@@ -249,7 +249,7 @@ def train(lane, run, snap, counts, opts):
                 sp.insert(0, str(v))
         rules.append({"prefix": str(run / "views") + "/", "keep": ["strong"], "policy": "all"})
         rules += [{"prefix": d + "/", "keep": "all", "policy": "all"} for d in v5]
-        init = W5F; samples = opts["samples"] or L["samples"]
+        init = opts["warm_init"]["init"]; samples = opts["samples"] or L["samples"]
         share = counts["total"]["strong"] * (1 + L["strong_extra"]) / max(1, counts["total"]["all"] + counts["total"]["strong"] * L["strong_extra"])
     else:
         rules += [{"prefix": d + "/", "keep": ["strong"], "policy": "all"} for d in v5]
@@ -271,6 +271,45 @@ def train(lane, run, snap, counts, opts):
     return {"init": init, "samples_budget": samples, "strong_share_per_pass": round(share, 4), "dirs": len(sp), **{k: v for k, v in json.load(open(out / "train.json")).items()
             if k in ("steps", "selfplay_samples", "imitation_samples", "seconds", "train_loss", "train_policy", "train_value")}}
 
+
+
+# ---------------------------------------------------------------- warm-start init: current league leader
+LEAGUE_STATUS = os.environ.get("SCHED_LEAGUE_STATUS", f"{D}/nets/netpool-status.json")
+LEADER_MIN_GAMES = 1000; LEADER_MAX_AGE_H = 3.0
+def _pool_weights(name): return W5F if name.lower() == "w5f" else f"{D}/nets/{name}/weights.t4w"
+def init_compatible(path):
+    try:
+        r = subprocess.run([PY, str(HERE / "init_compat.py"), path], capture_output=True, text=True, cwd=T, timeout=300, env=dict(os.environ, TI4_FEATURE_VERSION="5"))
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception as e: return {"ok": False, "why": f"check failed: {type(e).__name__}: {e}"}
+def _lg(n): return {"win_prob": round(n["win_prob"], 4), "seat_games": n["seat_games"], "se": round(n["se"], 4)}
+def resolve_warm_init(previous=None, status_path=None, compat=None, now=None):
+    """-> dict(init=path, net=name, reason=..., league={win_prob,seat_games,se}|None, previous=name|None, hysteresis_kept=bool).
+    Leader = highest win prob among status nets with >= 1000 seat games and not kicked (retired nets count). Switch from `previous` (name of the last warm run's
+    init) only if the leader beats it by > 1 combined SE; no previous -> plain argmax. Fallback W5f: status missing / older than 3 h / nobody qualifies / incompatible."""
+    compat = compat or init_compatible
+    fb = lambda why: dict(init=W5F, net="W5f", reason=f"fallback W5f: {why}", league=None, previous=previous, hysteresis_kept=False)
+    try:
+        st = json.load(open(status_path or LEAGUE_STATUS))
+        age = ((now or now_berlin()) - dt.datetime.fromisoformat(st["at"])).total_seconds() / 3600
+    except Exception as e: return fb(f"status unreadable ({type(e).__name__})")
+    if age > LEADER_MAX_AGE_H: return fb(f"status stale ({age:.1f} h old)")
+    nets = {n["net"]: n for n in st["nets"] if n["seat_games"] >= LEADER_MIN_GAMES and n["net"] not in (st.get("kicked") or {}) and n.get("status") != "kicked"}
+    if not nets: return fb("no net with >= 1000 seat games")
+    lead = max(nets.values(), key=lambda n: n["win_prob"]); pick, kept = lead, False
+    p = nets.get(previous) if previous else None
+    if p is not None and lead["net"] != p["net"] and lead["win_prob"] - p["win_prob"] <= math.hypot(lead["se"], p["se"]): pick, kept = p, True
+    cands = [pick] + ([lead] if pick is not lead else [])
+    for c in cands:                                   # refuse an incompatible net, log why, try the leader/else fall back
+        path = _pool_weights(c["net"]); r = compat(path) if os.path.exists(path) else {"ok": False, "why": "weights file missing"}
+        if r["ok"]:
+            why = (f"league leader {lead['net']} {100*lead['win_prob']:.1f} %" if c is lead and not kept else f"kept previous init {c['net']} (hysteresis: leader {lead['net']} {100*lead['win_prob']:.1f} % not > 1 combined SE above)")
+            return dict(init=path, net=c["net"], reason=why, league=_lg(c), previous=previous, hysteresis_kept=kept and c is pick)
+        slog(f"warm init {c['net']} refused: {r['why']}")
+    return fb("candidate incompatible or missing")
+def previous_warm_init():
+    for r in reversed(runs_of("warm-start")):
+        if r.get("init_net") and not r.get("smoke"): return r["init_net"]
 
 # ---------------------------------------------------------------- evaluation
 def held(lane, run, smoke):
@@ -494,6 +533,9 @@ def report(run, rec):
     L = [f"# {rec['name']} ({rec['lane']}){' SMOKE' if rec.get('smoke') else ''}", "",
          f"status {rec['status']}; {rec['started']} -> {rec.get('ended')}; wall {rec.get('wall_minutes')} min; load {rec.get('load_start')} -> {rec.get('load_end')}", "",
          f"* init: {tr.get('init', rec.get('init'))} ({rec.get('init_reason', 'W5f warm start')})",
+         *([f"* init net {rec['init_net']}: league win {100*rec['init_league']['win_prob']:.2f} % +- {100*rec['init_league']['se']:.2f}, {rec['init_league']['seat_games']} seat games; previous init {rec.get('init_previous')}; hysteresis kept previous: {rec.get('init_hysteresis_kept')}"] if rec.get('init_league') else
+           ([f"* init net {rec['init_net']} (no league data); previous init {rec.get('init_previous')}"] if rec.get('init_net') else [])),
+         "* comparison reference stays W5f (held deltas, prior-only pairing) whatever the init",
          f"* sources: {sn.get('sources')}; turn-horizon seats excluded: {sn.get('th', {}).get('exclude')} ({sn.get('th', {}).get('listed')} recorded th seats listed; "
          f"{c.get('v5dsnap', {}).get('th_excluded')} snapshot records dropped)",
          f"* snapshot: {sn.get('results_lines')} result lines; train games {sn.get('train_games')} (seeds {sn.get('seed_range')}), held left out {sn.get('held_games_left_out')}, "
@@ -540,6 +582,9 @@ def do_run(lane, name, a):
             opts.update(scratch_init=init, samples=s, max_minutes=int(SCRATCH_TRAIN_HOURS * 60 + 90))
             rec.update(init=init, init_reason=why, parent=Path(init).parent.parent.name if not init.startswith("scratch:") else None,
                        budget_estimate=f"{s / 1e6:.0f}M samples at {rate / 1e6:.2f}M samples/h -> {s / rate:.1f} h training on 1 thread")
+        if lane == "warm-start":
+            wi = resolve_warm_init(previous_warm_init()); opts["warm_init"] = wi
+            rec.update(init=wi["init"], init_net=wi["net"], init_reason=wi["reason"], init_league=wi["league"], init_previous=wi["previous"], init_hysteresis_kept=wi["hysteresis_kept"])
         if a.smoke: opts.update(samples=40_000 if lane == "warm-start" else 20_000, max_minutes=20)
         if a.samples: opts["samples"] = a.samples
         slog(f"{name}: start {lane} smoke={a.smoke} th_exclude={not a.no_th_exclude} sources={a.sources} {rec.get('budget_estimate', '')} {rec.get('init_reason', '')}")
