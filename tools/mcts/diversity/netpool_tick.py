@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hourly league tick of the four-net pool generator (docs/MCTS_GENERATOR_NETPOOL.md, section "Hourly tick").
 
-usage: netpool_tick.py [--dry-run] [--manifest M] [--tables T] [--results R] [--min-unplayed 1500] [--batch 1000] [--replace-batch 1200] [--tv 0.05]
+usage: netpool_tick.py [--dry-run] [--manifest M] [--tables T] [--results R] [--min-unplayed 3000] [--batch 2000] [--replace-batch 2000] [--tv 0.05]
                        [--no-enter] [--no-kick] [--no-topup] [--no-monitor-write] ...   (cron: see the doc; `--dry-run` prints every action and touches nothing)
 
 One tick = ENTER -> MONITOR -> KICK -> TOP-UP, and at most ONE generator restart, only when the tables file changed.
@@ -22,18 +22,21 @@ Only the live tables file (/root/deploytmp/diversity/v5d/tables.jsonl) is ever r
 import argparse, collections, datetime, fcntl, glob, json, math, os, re, subprocess, sys, tempfile, time
 from zoneinfo import ZoneInfo
 
-D = "/root/deploytmp/diversity"; V = f"{D}/v5d"; HERE = os.path.dirname(os.path.abspath(__file__))
+D = "/root/deploytmp/diversity"; V = os.environ.get("NETPOOL_TICK_V", f"{D}/v5d")   # NETPOOL_TICK_V / NETPOOL_TICK_WRAPPER: test hooks only (simulated generator in a temp dir)
+WRAPNAME = os.environ.get("NETPOOL_TICK_WRAPPER", "gen_v5d.py"); HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--manifest", default=f"{D}/nets/netpool.json")
 ap.add_argument("--tables", default=f"{V}/tables.jsonl"); ap.add_argument("--results", default=f"{V}/results.jsonl")
-ap.add_argument("--min-unplayed", type=int, default=1500); ap.add_argument("--batch", type=int, default=1000)
-ap.add_argument("--replace-batch", type=int, default=1200, help="a bit above one hour of play so the generator does not run dry before the next tick")
+ap.add_argument("--min-unplayed", type=int, default=3000, help="append when fewer tables are unplayed (about 2.5 h of work at 1,100-1,300 games/h)")
+ap.add_argument("--batch", type=int, default=2000)
+ap.add_argument("--replace-batch", type=int, default=2000, help="never below 1,500 (a replace leaves only the new batch unplayed)")
 ap.add_argument("--tv", type=float, default=0.05, help="total-variation distance tail seat shares vs current slots that counts as 'mostly old-pool'")
 ap.add_argument("--no-enter", action="store_true"); ap.add_argument("--no-kick", action="store_true"); ap.add_argument("--no-topup", action="store_true")
 ap.add_argument("--no-monitor-write", action="store_true", help="print the monitor table only (no log/status/state)")
 ap.add_argument("--kick-min-games", type=int, default=300); ap.add_argument("--kick-winprob", type=float, default=0.15); ap.add_argument("--kick-upper", type=float, default=0.20)
 ap.add_argument("--kick-err-factor", type=float, default=5.0); ap.add_argument("--kick-min-errors", type=int, default=10); ap.add_argument("--min-pool-nets", type=int, default=3)
 ap.add_argument("--stop-wait", type=int, default=600, help="seconds to wait for the generator to stop after SIGTERM")
+ap.add_argument("--launch-wait", type=int, default=90, help="seconds to wait before checking that the relaunched generator runs")
 ap.add_argument("--gen-cwd", default="/root/wt/core-mcts-hung-games-1"); ap.add_argument("--min-free-gb", type=float, default=30.5)
 a = ap.parse_args()
 NETS = os.path.dirname(a.manifest); STATE = f"{NETS}/netpool-tick-state.json"; LOG = f"{NETS}/netpool-monitor.log"
@@ -217,7 +220,7 @@ if slots and unplayed is not None:
     say(f"TOP-UP: unplayed {len(unplayed)} (threshold {a.min_unplayed}), seat-share TV distance tail vs current slots {tv:.3f} (replace at >= {a.tv}); "
         f"{100 * redraw_diff:.0f} % of the unplayed tables differ from a redraw under the current slots")
     if a.no_topup: say("TOP-UP: disabled (--no-topup)")
-    elif tv >= a.tv and unplayed: action, nnew = "replace", a.replace_batch; say(f"TOP-UP: manifest changed / tail is old-pool -> REPLACE the unplayed tail ({len(unplayed)} tables) with {nnew} fresh tables")
+    elif tv >= a.tv and unplayed: action, nnew = "replace", max(a.replace_batch, 1500); say(f"TOP-UP: manifest changed / tail is old-pool -> REPLACE the unplayed tail ({len(unplayed)} tables) with {nnew} fresh tables")
     elif len(unplayed) < a.min_unplayed: action, nnew = "append", a.batch; say(f"TOP-UP: unplayed below {a.min_unplayed} -> APPEND {nnew} tables")
     else: say("TOP-UP: nothing to do (no new net, unplayed >= threshold): no restart")
 else: alert("empty pool: no slots; no top-up")
@@ -225,10 +228,39 @@ else: alert("empty pool: no slots; no top-up")
 def procs():
     out = subprocess.run(["ps", "-eo", "pid,ppid,args"], capture_output=True, text=True).stdout.splitlines()[1:]
     return [(int(l.split(None, 2)[0]), int(l.split(None, 2)[1]), l.split(None, 2)[2] if len(l.split(None, 2)) > 2 else "") for l in out if l.strip()]
-WRAP = re.compile(r"^(\S*/)?python3?\s+tools/mcts/diversity/gen_v5d\.py(\s|$)")
+WRAP = re.compile(r"^(\S*/)?python3?\s+tools/mcts/diversity/" + re.escape(WRAPNAME) + r"(\s|$)")
 def wrapper_pids(): return [p for p, pp, ar in procs() if WRAP.match(ar) and p != os.getpid()]
 def binary_pids(binp, tables): return [p for p, pp, ar in procs() if ar.startswith(f"{binp} --tables {tables}")]
 def free_gb(): st = os.statvfs("/root"); return st.f_bavail * st.f_frsize / 1e9
+
+# generator state at the start of the tick (live tables only). A wrapper that exited ("done": it ran out of tables) is simply not in ps.
+gen_down = False; gen_launched = False
+if LIVE:
+    _w = wrapper_pids()
+    if _w: state["last_wrapper_seen"] = NOW.isoformat(timespec="seconds")
+    else:
+        gen_down = True
+        alert(f"GENERATOR IS DOWN: no gen_v5d.py wrapper running at this tick (exited 'done' = out of tables, stopped by hand, or DISK_LOW); last seen running {state.get('last_wrapper_seen', 'never recorded')}")
+def next_resume(): return max([int(m.group(1)) for q in glob.glob(f"{V}/resume*.log") if (m := re.search(r"resume(\d+)\.log$", q))] + [1]) + 1
+def unplayed_now():
+    d2 = set()
+    for l in open(a.results):
+        m = ID.search(l)
+        if m: d2.add(m.group(1))
+    return sum(1 for l in open(a.tables) if (ID.search(l) or [0, ""])[1] not in d2)
+def ensure_running():
+    """The wrapper is not running and tables are unplayed (after any append): START it (cwd/env defaults as the usual hand relaunch) and verify it came up."""
+    if not LIVE or gen_launched or not gen_down: return   # it was running at the start of the tick: apply() relaunches it itself after a stop
+    if not DRY and wrapper_pids(): return
+    n_un = (nnew if action == "replace" else len(unplayed) + (nnew if action else 0)) if DRY else unplayed_now()
+    if n_un <= 0: alert("generator is down and no table is unplayed: nothing to start"); return
+    if os.path.exists(f"{V}/DISK_LOW"): alert(f"generator is down and {V}/DISK_LOW exists (disk low): NOT started"); return
+    binp = f"{D}/bin-speed/mcts_tables"
+    if binary_pids(binp, a.tables): alert("wrapper is not running but an mcts_tables binary is: NOT started, look by hand"); return
+    if not os.path.exists(f"{a.gen_cwd}/tools/mcts/diversity/{WRAPNAME}"): alert(f"cannot start: {a.gen_cwd}/tools/mcts/diversity/gen_v5d.py missing"); return
+    if DRY: do(f"START the down generator ({n_un} tables unplayed): cd {a.gen_cwd}; GEN_BIN={binp} GEN_BOT_VERSION=10 nohup nice -n 10 python3 tools/mcts/diversity/gen_v5d.py >> {V}/resume{next_resume()}.log 2>&1 &, then check after 90 s"); return
+    say(f"generator was down, {n_un} tables unplayed: starting it")
+    relaunch(None, {}, a.gen_cwd, force=True)
 
 def apply(action, nnew):
     tdir = tempfile.mkdtemp(prefix="netpool-tick-", dir=NETS) if not DRY else "<tmp>"
@@ -251,12 +283,13 @@ def apply(action, nnew):
             try: env = dict(l.split("=", 1) for l in open(f"/proc/{gpid}/environ").read().split("\0") if "=" in l); cwd = os.readlink(f"/proc/{gpid}/cwd")
             except Exception: pass
             binp = env.get("GEN_BIN", binp)
-        else: say("generator wrapper is NOT running: tables are updated but nothing is started (start it yourself)")
+        else: say("generator wrapper is NOT running: tables are updated, it is started afterwards (ensure_running)")
     else: say("tables path is not the live one: no process steps (test mode)")
     if DRY and not LIVE: do("(test tables path, not the live one: no process steps) replace_tail.py logic + backup + atomic rename of the test tables only"); return
     if DRY:
         nn = max([int(m.group(1)) for p in glob.glob(f"{V}/resume*.log") if (m := re.search(r"resume(\d+)\.log$", p))] + [1]) + 1
         say(f"   (found: wrapper {w if gpid else 'none'}, binary pids {binary_pids(binp, a.tables)}, cwd {cwd}, free disk {free_gb():.1f} GB, tables file {tsz * 1000:.0f} MB, next resume log resume{nn}.log, previous backups {glob.glob(os.path.dirname(a.tables) + '/tables.bak-tick-*')})")
+        if not gpid: do("tables update only (the wrapper is down; ensure_running starts it afterwards, see START below)"); return
         do(f"stop the generator: kill -TERM python wrapper pid {gpid} only; pkill -TERM -f '^{binp} --tables {a.tables}'; wait up to {a.stop_wait} s until none left")
         do(f"replace_tail.py {a.tables} {a.results} <new> <{'all unplayed ids' if action == 'replace' else 'empty'}> --out <tmp>; verify; hard-link backup {os.path.dirname(a.tables)}/tables.bak-tick-<time>, delete the previous tables.bak-tick-*; atomic rename")
         do(f"relaunch: cd {cwd}; GEN_BIN={env.get('GEN_BIN', binp)} GEN_BOT_VERSION={env.get('GEN_BOT_VERSION', '10')} nohup nice -n 10 python3 tools/mcts/diversity/gen_v5d.py >> {V}/resume<NN>.log 2>&1 &")
@@ -299,24 +332,27 @@ def apply(action, nnew):
     for p in (newf, oldnew): os.unlink(p)
     os.rmdir(tdir)
     relaunch(gpid, env, cwd)
-def relaunch(gpid, env, cwd):
-    if not LIVE or not gpid: return
-    nn = max([int(m.group(1)) for p in glob.glob(f"{V}/resume*.log") if (m := re.search(r"resume(\d+)\.log$", p))] + [1]) + 1
+def relaunch(gpid, env, cwd, force=False):
+    global gen_launched
+    if not LIVE or not (gpid or force): return
+    gen_launched = True
+    nn = next_resume()
     e = dict(os.environ, GEN_BIN=env.get("GEN_BIN", f"{D}/bin-speed/mcts_tables"), GEN_BOT_VERSION=env.get("GEN_BOT_VERSION", "10"))
     log = open(f"{V}/resume{nn}.log", "a")
-    subprocess.Popen(["/usr/bin/nice", "-n", "10", "python3", "tools/mcts/diversity/gen_v5d.py"], cwd=cwd, env=e, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+    subprocess.Popen(["/usr/bin/nice", "-n", "10", "python3", f"tools/mcts/diversity/{WRAPNAME}"], cwd=cwd, env=e, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                      preexec_fn=lambda: os.setpriority(os.PRIO_PROCESS, 0, 0))   # nice level 10 as the wrapper had, whatever the tick's own priority
-    time.sleep(90); ok = bool(wrapper_pids()) and bool(binary_pids(e["GEN_BIN"], a.tables))
+    time.sleep(a.launch_wait); ok = bool(wrapper_pids()) and bool(binary_pids(e["GEN_BIN"], a.tables))
     say(f"generator relaunched (resume{nn}.log): {'running' if ok else 'NOT running after 90 s'}")
     if not ok: alert(f"generator did not come back after relaunch; see {V}/resume{nn}.log")
 if action: apply(action, nnew)
+ensure_running()
 
 # ---------------------------------------------------------------- write monitor outputs
 if not DRY and not a.no_monitor_write:
     state["marks"] = [m for m in marks if (NOW - datetime.datetime.fromisoformat(m["t"])).total_seconds() < 72 * 3600] + [{"t": NOW.isoformat(timespec="seconds"), "bytes": size}]
     state["last_tick"] = NOW.isoformat(timespec="seconds"); atomic(STATE, state)
     atomic(STATUS, {"at": NOW.isoformat(timespec="seconds"), "pool_games": n_pool, "error_games": n_bad, "tables": ntab, "unplayed_before_action": len(unplayed), "action": action, "new_tables": nnew if action else 0,
-                    "window_24h_from": w24["t"] if w24 else None, "window_24h_full": w24_full, "newest": newest, "kicked": man.get("kicked", {}), "alerts": alerts,
+                    "generator": {"down_at_tick": gen_down, "last_wrapper_seen": state.get("last_wrapper_seen")}, "window_24h_from": w24["t"] if w24 else None, "window_24h_full": w24_full, "newest": newest, "kicked": man.get("kicked", {}), "alerts": alerts,
                     "nets": [{k: (None if isinstance(v, float) and v != v else v) for k, v in r.items()} for r in rows]})
     with open(LOG, "a") as f: f.write("\n".join(out_lines) + "\n")
     if alerts:

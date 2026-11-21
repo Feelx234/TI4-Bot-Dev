@@ -103,17 +103,22 @@ Order: ENTER, MONITOR, KICK, TOP-UP, at most one generator restart per tick. A r
    back-filled). Loud `!!! ALERT !!!` in the log and appended to `nets/netpool-ALERT.txt`. Never kicks below 3 distinct pool nets (alert only). W5f is retired (not selected into the top 3), not kicked, and not re-added by anything here.
    Queued tables of a kicked net remain in `tables.jsonl` until the top-up of the same tick replaces the whole unplayed tail (the alert states how many contained it).
 4. **TOP-UP.** unplayed = table ids without a result line (as the binary's resume). Distance = total variation between the seat shares of the unplayed tail and the current slots.
-   * distance >= 0.05 (new net entered, kick, top change: the tail is mostly old-pool): REPLACE = drop every unplayed table, append `--replace-batch` (1,200, a bit more than an hour) fresh tables;
-   * else unplayed < 1,500: APPEND 1,000 tables, the unplayed tail stays;
+   * distance >= 0.05 (new net entered, kick, top change: the tail is mostly old-pool): REPLACE = drop every unplayed table, append `--replace-batch` fresh tables (2,000, never below 1,500, so a replace never leaves fewer than 1,500 unplayed);
+   * else unplayed < 3,000 (about 2.5 h of work at 1,100-1,300 games/h with 14 workers): APPEND 2,000 tables, the unplayed tail stays;
    * else nothing: no restart.
    Tables come from `make_netpool.py --after tables.jsonl` (new seeds only, nothing played is ever reused), the dropped ones are only descriptors (nothing is lost but a possibly half-played in-flight game; about 12 are killed at a restart).
    Restart procedure (live tables only; any other `--tables` skips process steps): make the batch first, then kill ONLY the python `gen_v5d.py` pid (found by `ps`), `pkill -TERM -f '^<bin> --tables <tables>'`, wait until none is left (600 s, else abort with an alert and tables
    untouched), run `replace_tail.py` on the FINAL results.jsonl (so games finished while stopping count as played), verify (ids unique, played count unchanged), hard-link backup `v5d/tables.bak-tick-<time>` (old inode kept under that name, the previous tick's backup is deleted),
    atomic rename of the new file, relaunch with the old wrapper's cwd and `GEN_BIN`/`GEN_BOT_VERSION` as `nohup nice -n 10 python3 tools/mcts/diversity/gen_v5d.py >> v5d/resume<NN+1>.log`, check after 90 s that wrapper and binary run. If the wrapper is not running
-   (stopped by hand, DISK_LOW), tables are updated but nothing is started. Refuses to rewrite when free disk minus the tables size would approach the generator's 30 GB floor.
+   see the next paragraph. Refuses to rewrite when free disk minus the tables size would approach the generator's 30 GB floor.
 
-Options (all defaults as above): `--min-unplayed --batch --replace-batch --tv --kick-min-games --kick-winprob --kick-upper --kick-err-factor --kick-min-errors --min-pool-nets --no-enter --no-kick --no-topup --no-monitor-write`.
+**Generator down (fix 2026-11-21).** The wrapper exits with "done" when it runs out of tables; `gen_v5d.py` is then simply not in `ps`. At the start of every live tick a missing wrapper raises a loud `GENERATOR IS DOWN` alert
+(log, `netpool-ALERT.txt`, `netpool-status.json` -> `generator.down_at_tick`, with the last time a wrapper was seen) and, after any append/replace, the tick STARTS it (same relaunch as above: cwd `/root/wt/core-mcts-hung-games-1`, `GEN_BIN=.../bin-speed/mcts_tables`,
+`GEN_BOT_VERSION=10`, `nohup nice -n 10`, next `resumeNN.log`) when unplayed > 0, and verifies after 90 s that wrapper and binary run (alert if not). It does not start when `v5d/DISK_LOW` exists, when an mcts_tables binary runs without a wrapper, or when nothing is unplayed
+(alert in each case). Margins were raised after the 20:0x outage: 3,000 / 2,000 instead of 1,500 / 1,000.
+
+Options (all defaults as above): `--min-unplayed --batch --replace-batch --tv --kick-min-games --kick-winprob --kick-upper --kick-err-factor --kick-min-errors --min-pool-nets --no-enter --no-kick --no-topup --no-monitor-write --launch-wait --gen-cwd`. Env `NETPOOL_TICK_V` / `NETPOOL_TICK_WRAPPER` are test hooks (a simulated generator in a temp dir).
 
 Tests (2026-11-21, nothing live touched): `--dry-run` against the live files (8,065 pool games, 3,936 unplayed, tail TV 0.010: no action, no restart; with `--min-unplayed 5000` it lists the full stop/replace/relaunch plan with the real wrapper pid, binary pid, cwd, resume30.log);
 temp-dir simulation (3,000 real result lines + their tables + an old-pool tail drawn without the newest net, scaled thresholds): ENTER of the newest net with manifest rewrite, REPLACE (3,000 played kept, 300 unplayed dropped, 120 new, backup has the old 3,300 lines), APPEND, nothing-to-do on the third run,
-win-probability kick and error-rate kick (14 injected timeouts) with the kicked entry, ALERT file and no re-entry through `netpool_manifest.py`. The kill/relaunch steps are reviewed and dry-run only (they cannot be exercised without stopping the live generator).
+win-probability kick and error-rate kick (14 injected timeouts) with the kicked entry, ALERT file and no re-entry through `netpool_manifest.py`. The kill/relaunch steps were exercised on a FAKE generator (temp dir, fake wrapper + fake binary argv, live generator untouched): down wrapper + unplayed 0 -> alert, append, start, verified; running wrapper + old-pool tail -> stop, replace (1,500 floor), relaunch as resume3.log.
