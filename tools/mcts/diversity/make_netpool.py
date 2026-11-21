@@ -2,7 +2,7 @@
 """Four-net tables (docs/MCTS_GENERATOR_NETPOOL.md): every table is one 4-seat game where ALL FOUR seats are searching nets drawn independently,
 WITH replacement (the same net may sit twice), from a pool; no rule, greedy, goal or turn-horizon seats, no alt-share. All four seats are recorded.
 
-usage: make_netpool.py OUT.jsonl N FIRST_SEED|--after TABLES.jsonl [--manifest /root/deploytmp/diversity/nets/netpool.json] [--id-prefix dvn] [--uniform] [--est 120]
+usage: make_netpool.py OUT.jsonl N FIRST_SEED|--after TABLES.jsonl [--manifest /root/deploytmp/diversity/nets/netpool.json] [--id-prefix dvn] [--uniform] [--est 40]
 
 * Pool: the SLOTS of the manifest (netpool_manifest.py): one slot per (net, group) membership, drawn uniformly, so a net that is in two groups
   (e.g. a latest warm start that is also a top net) is drawn twice as often.
@@ -19,7 +19,7 @@ ap.add_argument("out"); ap.add_argument("n", type=int); ap.add_argument("first",
 ap.add_argument("--after", help="TABLES.jsonl: FIRST_SEED = its highest seed + 1 (continue an existing table file; refills in batches)")
 ap.add_argument("--manifest", default="/root/deploytmp/diversity/nets/netpool.json")
 ap.add_argument("--id-prefix", default="dvn"); ap.add_argument("--uniform", action="store_true")
-ap.add_argument("--est", type=float, default=120.0, help="estimated worker-seconds per table (queue-time estimates only)")
+ap.add_argument("--est", type=float, default=40.0, help="estimated worker-seconds per table (queue-time estimates only)")
 a = ap.parse_args()
 if a.after: a.first = max(json.loads(l)["seed"] for l in open(a.after)) + 1
 assert a.first is not None, "FIRST_SEED or --after"
