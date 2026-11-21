@@ -25,22 +25,36 @@ ap.add_argument("--top", default=None,
                 help="NAME or NAME=PATH, comma separated; a bare NAME is a scheduled-training run name. Default: keep the top group of the existing manifest "
                      "(written daily by update_netpool.py), else the three best nets of the 4-net bench: " + DEFAULT_TOP)
 ap.add_argument("--dry-run", action="store_true")
+ap.add_argument("--print-json", action="store_true", help="print the resulting manifest as JSON on stdout (use with --dry-run: nothing is written or copied; netpool_tick.py compares it with the live one)")
 a = ap.parse_args()
 md5 = lambda p: hashlib.md5(open(p, "rb").read()).hexdigest()
 
+def runs_ok():
+    """Names of scheduler runs with status ok in runs.jsonl (the scheduler writes the line when the run has ended, after its benches)."""
+    out = set()
+    try:
+        for l in open(f"{ST}/runs.jsonl"):
+            try: r = json.loads(l)
+            except Exception: continue
+            if r.get("status") == "ok" and not r.get("smoke") and r.get("name"): out.add(r["name"])
+    except Exception: pass
+    return out
+RUNS_OK = runs_ok()
 def finished(run):
+    """Finished OK = run.out ends with 'ok in N min' OR runs.jsonl has status ok for it, and the weights exist."""
     try: tail = open(f"{ST}/{run}/run.out").read().strip().splitlines()[-1]
-    except Exception: return False
-    return bool(re.search(r"\bok in [0-9.]+ min", tail)) and os.path.exists(f"{ST}/{run}/net/weights.t4w")
+    except Exception: tail = ""
+    return (bool(re.search(r"\bok in [0-9.]+ min", tail)) or run in RUNS_OK) and os.path.exists(f"{ST}/{run}/net/weights.t4w")
 def date_of(run):
     m = re.search(r"(\d{8})(?:-(\d{4}))?$", run); return m.group(1) + ("-" + m.group(2) if m.group(2) else "")
 def runs(prefix, pat):
     return sorted((r for r in (os.path.basename(p) for p in glob.glob(f"{ST}/{prefix}-*")) if re.fullmatch(pat, r)), key=date_of)
 
-try: old = json.load(open(a.out))["nets"]
-except Exception: old = {}
+try: oldman = json.load(open(a.out)); old = oldman["nets"]
+except Exception: oldman = {}; old = {}
+kicked = oldman.get("kicked", {})   # nets kicked by netpool_tick.py (catastrophic performance): never re-enter a group; weights stay on disk
 if a.top is None:
-    a.top = ",".join(f"{n}={e['path']}" for n, e in old.items() if "top" in e["groups"]) or DEFAULT_TOP
+    a.top = ",".join(f"{n}={e['path']}" for n, e in old.items() if "top" in e["groups"] and n not in kicked) or DEFAULT_TOP
 nets = {}
 def add(name, path, group, date):
     e = nets.setdefault(name, {"path": path, "groups": [], "date": date}); assert e["path"] == path, (name, e["path"], path)
@@ -56,18 +70,25 @@ def stable(run):
     return dst
 
 warm = [r for r in runs("warm-start", r"warm-start-\d{8}-\d{4}") if finished(r)][-a.warm:]
+warm = [r for r in warm if r not in kicked]   # a kicked net leaves a gap: no older net is back-filled into its place
 scratch = [r for r in runs("scratch", r"scratch-\d{8}") if finished(r)][-a.scratch:]
+scratch = [r for r in scratch if r not in kicked]
 for r in warm: add(r, stable(r), "warm", date_of(r))
 for r in scratch: add(r, stable(r), "scratch", date_of(r))
 for t in a.top.split(","):
+    if t.split("=")[0] in kicked: continue
     if "=" in t: name, p = t.split("=", 1); assert os.path.exists(p), p; add(name, p, "top", "")
     else: add(t, stable(t) if os.path.exists(f"{ST}/{t}/net/weights.t4w") else f"{D}/nets/{t}/weights.t4w", "top", date_of(t))
 for n, e in old.items():   # nets that left every group stay in the manifest (no slots, so they are not drawn) so update_netpool.py can still rank them from their past games
-    if n not in nets and os.path.exists(e["path"]): nets[n] = {"path": e["path"], "groups": [], "date": e.get("date", ""), "retired": True}
+    if n not in nets and os.path.exists(e["path"]): nets[n] = {"path": e["path"], "groups": [], "date": e.get("date", ""), "retired": True, **({"kicked": True} if n in kicked else {})}
 for n, e in nets.items():
     if os.path.exists(e["path"]): e["md5"] = md5(e["path"])
     elif not a.dry_run: sys.exit("missing " + e["path"])
 man = {"made": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "nets": nets}
+for k in ("kicked", "updated_top"):   # keys written by netpool_tick.py / update_netpool.py survive a manifest refresh
+    if k in oldman: man[k] = oldman[k]
 slots = [n for n, e in nets.items() for _ in e["groups"]]
 print(f"warm {warm}\nscratch {scratch}\nslots ({len(slots)}):", ", ".join(slots))
-if not a.dry_run: json.dump(man, open(a.out, "w"), indent=1); print("wrote", a.out)
+if a.print_json: print("MANIFEST_JSON " + json.dumps(man))
+if not a.dry_run:
+    tmp = a.out + ".tmp"; json.dump(man, open(tmp, "w"), indent=1); os.replace(tmp, a.out); print("wrote", a.out)

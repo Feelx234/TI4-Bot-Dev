@@ -13,6 +13,7 @@ probability on the generated tables. Nothing here touches the live generator, `v
   (`/root/deploytmp/reach/nets/reach-w5f/weights.t4w`, already stable). Nets that leave every group stay in the manifest with `groups: []` (retired, not drawn).
 * `tools/mcts/diversity/make_netpool.py OUT.jsonl N FIRST_SEED|--after TABLES.jsonl [--manifest M] [--id-prefix dvn] [--uniform]` writes the tables.
 * `tools/mcts/diversity/update_netpool.py [--tick]` the daily top-3 refresh (below).
+* `tools/mcts/diversity/netpool_tick.py [--dry-run]` the hourly league tick: newest net enters, monitoring, kick rule, small-batch top-up (section "Hourly tick").
 
 ## Table design
 
@@ -80,3 +81,39 @@ after the 11:00 job (about 11:15) and again about 23:00, so each day's top takes
   (its `run.out` then ends with `ok in`); until then the scratch group is one slot (scratch-20261119).
 * 20261121-0600 warm start is still in its bench stage, excluded; it enters at the next manifest run.
 * Disk: 29 GB free on /, the generator wrapper stops below 30; recording is on for all 4 seats (about 0.26 MB per game).
+
+## Hourly tick (branch core-mcts-netpool-league-tick-1)
+
+User decision 2026-11-21: the newest net enters the league at once, performance is monitored every hour, a net with catastrophic performance is kicked.
+`tools/mcts/diversity/netpool_tick.py` does this (not installed by me; `--dry-run` prints every action and writes nothing). Cron (hourly at :07, after the :00 jobs; no `nice`, the relaunch sets nice 10 itself):
+
+    7 * * * * cd /root/TI4-Bot-Dev/.claude/worktrees/netpool-1 && /usr/bin/python3 tools/mcts/diversity/netpool_tick.py >> /root/deploytmp/diversity/nets/netpool-tick.log 2>&1 # ti4-netpool-hourly-tick
+
+Order: ENTER, MONITOR, KICK, TOP-UP, at most one generator restart per tick. A run takes about 2 s without a restart (one scan of results.jsonl), about 2-3 min with one. A flock keeps ticks from overlapping.
+
+1. **ENTER.** Runs `netpool_manifest.py --dry-run --print-json`; if the pool slots differ from the live manifest (a newly finished warm/scratch net, a rotation), runs the real `netpool_manifest.py` (stable weight copy, top group and
+   kicked list kept, atomic write). "Finished" = `run.out` ends with `ok in N min` OR `runs.jsonl` has `status ok` for the run (and the weights exist), so a net enters within an hour of finishing. The daily 11:00
+   `update_netpool.py --tick` stays separate and unchanged in behaviour (its manifest refresh now also honours the kicked list; the tick sees its top change as a pool change at :07 and replaces the tail).
+2. **MONITOR.** Pool games = `source netpool-4net`, finished, no error, dedup by id. Per net: seat-games, win probability +- SE (all games and last 24 h), mean VP, errors/timeouts and rate over the tables containing the net, number of queued
+   unplayed tables and seats containing it; the newest net is marked `>>`. Appended to `nets/netpool-monitor.log`, written to `nets/netpool-status.json`. result lines have no time stamp, so the 24 h window uses byte offsets of the tick's own marks
+   (`nets/netpool-tick-state.json`): the 24 h columns are n/a on the first tick and cover the history since the first tick (flagged PARTIAL) until 24 h of marks exist.
+3. **KICK.** Only nets with groups, only with >= 300 seat-games: win probability < 15 % AND 95 % upper bound (p + 1.96 SE) < 20 % (fair = 25 %), OR >= 10 error/timeout tables and an error rate over the tables with the net >= 5x the rate of the pool tables
+   WITHOUT it (baseline floor: one error per pool game count; the plain "pool average" cannot reach 5x for a net that sits in a large share of tables, since the pool average includes its own errors, so the rest of the pool is the control). A kicked net:
+   `groups []`, `retired`, `kicked true`, and `manifest["kicked"][name] = {date, reason, numbers, queued_unplayed_tables}`; weights stay on disk; `netpool_manifest.py` and `update_netpool.py` never put it back (a kick leaves a gap, no older net is
+   back-filled). Loud `!!! ALERT !!!` in the log and appended to `nets/netpool-ALERT.txt`. Never kicks below 3 distinct pool nets (alert only). W5f is retired (not selected into the top 3), not kicked, and not re-added by anything here.
+   Queued tables of a kicked net remain in `tables.jsonl` until the top-up of the same tick replaces the whole unplayed tail (the alert states how many contained it).
+4. **TOP-UP.** unplayed = table ids without a result line (as the binary's resume). Distance = total variation between the seat shares of the unplayed tail and the current slots.
+   * distance >= 0.05 (new net entered, kick, top change: the tail is mostly old-pool): REPLACE = drop every unplayed table, append `--replace-batch` (1,200, a bit more than an hour) fresh tables;
+   * else unplayed < 1,500: APPEND 1,000 tables, the unplayed tail stays;
+   * else nothing: no restart.
+   Tables come from `make_netpool.py --after tables.jsonl` (new seeds only, nothing played is ever reused), the dropped ones are only descriptors (nothing is lost but a possibly half-played in-flight game; about 12 are killed at a restart).
+   Restart procedure (live tables only; any other `--tables` skips process steps): make the batch first, then kill ONLY the python `gen_v5d.py` pid (found by `ps`), `pkill -TERM -f '^<bin> --tables <tables>'`, wait until none is left (600 s, else abort with an alert and tables
+   untouched), run `replace_tail.py` on the FINAL results.jsonl (so games finished while stopping count as played), verify (ids unique, played count unchanged), hard-link backup `v5d/tables.bak-tick-<time>` (old inode kept under that name, the previous tick's backup is deleted),
+   atomic rename of the new file, relaunch with the old wrapper's cwd and `GEN_BIN`/`GEN_BOT_VERSION` as `nohup nice -n 10 python3 tools/mcts/diversity/gen_v5d.py >> v5d/resume<NN+1>.log`, check after 90 s that wrapper and binary run. If the wrapper is not running
+   (stopped by hand, DISK_LOW), tables are updated but nothing is started. Refuses to rewrite when free disk minus the tables size would approach the generator's 30 GB floor.
+
+Options (all defaults as above): `--min-unplayed --batch --replace-batch --tv --kick-min-games --kick-winprob --kick-upper --kick-err-factor --kick-min-errors --min-pool-nets --no-enter --no-kick --no-topup --no-monitor-write`.
+
+Tests (2026-11-21, nothing live touched): `--dry-run` against the live files (8,065 pool games, 3,936 unplayed, tail TV 0.010: no action, no restart; with `--min-unplayed 5000` it lists the full stop/replace/relaunch plan with the real wrapper pid, binary pid, cwd, resume30.log);
+temp-dir simulation (3,000 real result lines + their tables + an old-pool tail drawn without the newest net, scaled thresholds): ENTER of the newest net with manifest rewrite, REPLACE (3,000 played kept, 300 unplayed dropped, 120 new, backup has the old 3,300 lines), APPEND, nothing-to-do on the third run,
+win-probability kick and error-rate kick (14 injected timeouts) with the kicked entry, ALERT file and no re-entry through `netpool_manifest.py`. The kill/relaunch steps are reviewed and dry-run only (they cannot be exercised without stopping the live generator).

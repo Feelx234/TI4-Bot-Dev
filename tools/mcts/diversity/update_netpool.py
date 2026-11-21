@@ -31,6 +31,7 @@ if a.tick:
     if now.hour != a.hour or any(f.startswith("ranking-" + now.strftime("%Y%m%d")) for f in (os.listdir(hist_dir) if os.path.isdir(hist_dir) else [])): sys.exit(0)
 
 man = json.load(open(a.manifest)); nets = man["nets"]
+kicked = man.get("kicked", {})   # kicked by netpool_tick.py (catastrophic): never ranked into the top group
 games = {}
 for path in a.results or [f"{D}/v5d/results.jsonl"]:
     for l in open(path):
@@ -47,7 +48,7 @@ for _, types, z in gl:
 rows = []
 for n, v in st.items():
     k = len(v); m = sum(v) / k; se = math.sqrt(sum((x - m) ** 2 for x in v) / (k - 1) / k) if k > 1 else float("nan")
-    rows.append({"net": n, "seat_games": k, "win_prob": round(m, 4), "se": round(se, 4), "rankable": k >= a.min_games and n in nets,
+    rows.append({"net": n, "seat_games": k, "win_prob": round(m, 4), "se": round(se, 4), "rankable": k >= a.min_games and n in nets and n not in kicked,
                  "groups_before": nets[n]["groups"] if n in nets else None})
 rows.sort(key=lambda r: -r["win_prob"])
 rk = [r for r in rows if r["rankable"]]
