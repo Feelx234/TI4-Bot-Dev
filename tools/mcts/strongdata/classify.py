@@ -22,7 +22,7 @@ SOURCES = {  # source -> (shard dirs, table files)
     "v5d": ([f"{D}/v5d/shards"], [f"{D}/v5d/tables.jsonl"]),
     "u256gen": ([f"{DT}/u256gen/shards"], [f"{DT}/u256gen/tables.jsonl"]),
 }
-STRONG_NETS = ("/reach/nets/reach-w5f/", "/reach/nets/ck1", "/tokensplit/ck10-k22", "/newkinds/ck10-k21", "/diversity/nets/warm-start-",
+STRONG_NETS = ("/reach/nets/reach-w5f/", "/reach/nets/ck1", "/tokensplit/ck10-k22", "/newkinds/ck10-k21", "/diversity/nets/warm-start-", "/diversity/nets/scratch-",
                "/scheduled-training/warm-start-", "/netbench-v5/nets/w5f", "/netbench-v5/nets/warm-start-")  # reach/nets/ck10..ck14
 KINDS22 = ["draft", "menu", "closing", "activate", "move", "score", "imperial", "peace", "agent_planet", "agent_infantry", "secondary", "research", "construct",
            "diplomacy", "jolnar_hero", "target", "retreat", "jolnar_agent", "window", "legendary_use", "retreat_announce", "token_split"]
