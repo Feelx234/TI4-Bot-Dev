@@ -127,7 +127,7 @@ Files in `<run>/`:
    * The binary is a frozen copy, `scheduled-training/bin/mcts_tables` (sha1 d2394cf1), the scratchcurve build.
    * W5f's 480 games on that binary are stored in `bench/prior-1m-W5f.jsonl` (65.6 %).
    * Warm start runs it at 2 workers, scratch at 1 worker.
-3. **64/16 screen.** 960 fresh seeds, paired against W5f on the same seeds and binary (W5f replayed every run), recorded. Optional 4-net table (240 games, 12:00 warm-start run) after it.
+3. **64/16 screen: REMOVED 2026-11-21** (user: prior-only only). Seeds [480,1440) of each block stay reserved and unused (block layout unchanged, counters and old blocks valid). Optional 4-net table (240 games, seeds [1440,..)) now runs ONLY with `--four-net N` (default off; no longer tied to any screen; not enabled). Old runs keep their `s2_*` fields and report line; their `screen-*` stages stay in the training snapshot (`BENCH_TRAIN_STAGES`).
    * It runs only when the held policy CE beats W5f by at least 0.010 on both ref4 and strong.
    * It is labelled SCREEN ONLY in the report: held error has not predicted play before. Nothing is adopted.
 
@@ -154,3 +154,7 @@ Files in `<run>/`:
 * `smoke-scratch-stoptest2`: `stop` killed the trainer and the runner by PID. The run was logged as stopped, and no processes were
   left.
 * Smoke numbers are not meaningful: truncated held sets against W5f's full-set reference, 8 seeds.
+
+## Rollback of the prior-only change
+
+`git -C <scheduler worktree> revert <merge/commit>` (or `git reset --hard 4158e2219` while no run is starting) restores the 64/16 screen and the 12:00 four-net default; no data migration needed, since the block layout never changed. Do it between runs.

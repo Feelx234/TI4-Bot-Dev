@@ -62,3 +62,5 @@ Roll back: `cd /root/TI4-Bot-Dev/.claude/worktrees/scheduled-training-1 && git r
 * `smoke-fresh-1` (warm-start, 8 seeds per stage, `--four-net 4`, `SCHED_SMOKE_S2=1`): report with fresh-block line, prior-only, 64/16 and four-net lines; block `sched-bench-block-6000000-smoke-fresh-1` with the five stages, shards, `tables.jsonl`, `source=sched-bench-smoke-fresh-1-screen-net` etc.
 * `smoke-fresh-2` (scratch, started after): snapshot has `bench_data` 1 block, 20 games (screen-net 8, screen-w5f 8, four-net 4) in the `benchsnap-train` dir; counts show its records (652 w5mid / 979 old64 in the smoke, whose net paths are outside `/scheduled-training/`).
 * Class check on real paths: `warm-start-20261120-1800` net, `netbench-v5/nets/w5f.t4w`, netbench warm-start nets and `reach-w5f` give class W5 (nc 1); `scratch-20261119` gives old (nc 2).
+
+**Update 2026-11-21:** the 64/16 screen is removed from new runs (prior-only only); seeds [480,1440) of each block are reserved/unused; the four-net table runs only with `--four-net N` (default 0). Earlier blocks' screen stages remain recorded and trained on.

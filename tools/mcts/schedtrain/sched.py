@@ -15,8 +15,8 @@ Lanes:
 Fresh-seed bench (docs/MCTS_FRESH_SEED_BENCH.md): every run draws its own never-used seed block (6,000,000 + 2,000 k, locked counter) for ALL its benches and
 records every bench game (v5 generator format) under benchdata/<block>/<stage>/; finished earlier blocks and /root/deploytmp/netbench-v5 become training data.
 Every run: per-run data snapshot (finished, deduped, non-bench v5d games; held-out seed % 20 == 19), turn-horizon seats excluded by
-default, held error vs the deep references, prior-only bench (480 fresh seeds, sims 1/1) paired vs W5f on the same seeds, 64/16 screen (960 fresh seeds) only when
-the held CE beats W5f clearly. Output /root/deploytmp/scheduled-training/<name>/, one line per run in runs.jsonl. Nothing is deployed.
+default, held error vs the deep references, prior-only bench (480 fresh seeds, sims 1/1) paired vs W5f on the same seeds (the 64/16 screen was removed 2026-11-21; the optional
+four-net table runs only with --four-net N). Output /root/deploytmp/scheduled-training/<name>/, one line per run in runs.jsonl. Nothing is deployed.
 """
 import argparse, datetime as dt, fcntl, glob, json, math, os, re, shutil, signal, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -44,17 +44,15 @@ SCRATCH_DEFAULT_RATE = 4.0e6        # samples per hour at 1 thread, conservative
 BENCHDATA = ROOT / "benchdata"
 NETBENCH_V5 = "/root/deploytmp/netbench-v5"
 BLOCK_FIRST = 7_000_000 if os.environ.get("SCHED_SMOKE_SEEDS") else 6_000_000   # reserved range: v5d seeds < 5.3M, netbench 5.3M-5.302M, league seeds < 5.3M
-BLOCK_SIZE = 2_000                  # per run: prior-only [0,480), 64/16 screen [480,1440), four-net table [1440,1440+n) (n <= 560); unique seeds across stages
+BLOCK_SIZE = 2_000                  # per run: prior-only [0,480), 64/16 screen [480,1440) RESERVED, unused since 2026-11-21, four-net table [1440,1440+n) (n <= 560); unique seeds across stages
 OFF_PRIOR, OFF_SCREEN, OFF_FOUR = 0, 480, 1440
-BENCH_TRAIN_STAGES = ("screen-net", "screen-w5f", "four-net")   # prior-only (sims 1/1) games are recorded but not trained on: their policy target is the net's own prior
+BENCH_TRAIN_STAGES = ("screen-net", "screen-w5f", "four-net")   # screen stages: kept so OLD blocks stay in the training snapshot; prior-only (sims 1/1) games are recorded but not trained on: their policy target is the net's own prior
 PRIOR_SHARD_DAYS = 2                # prior-only shards are deleted this many days after the block finished (results + tables stay)
 BENCH_RECORD_MIN_FREE_GB = 33       # below this a stage plays unrecorded (logged)
-FOUR_NET_HOURS = (12,)              # Berlin start hours of warm-start runs that also play the optional four-net table
 FOUR_NET_GAMES = 240                # multiple of 24 (every net in every seat equally often)
 REC_ENV = dict(MCTS_RECORD_FEATURES="5", MCTS_RECORD_KINDS="22")
 KEEP_PER_LANE = 3
 DISK_MIN_GB = 30
-CLEAR_MARGIN = 0.010                # held policy CE better than W5f by >= this on ref4 AND strong -> 64/16 screen
 
 
 def now_berlin(): return dt.datetime.now(BERLIN)
@@ -413,26 +411,19 @@ def four_net_set(run, smoke):
 
 def evaluate(lane, run, smoke, block, four_games=0):
     L = LANES[lane]; ev = {"held": held(lane, run, smoke), "bench_block": block["name"], "bench_base": block["base"]}
-    bdir = BENCHDATA / block["name"]; base = block["base"]; n_prior, n_s2 = (8, 8) if smoke else (480, 960)
+    bdir = BENCHDATA / block["name"]; base = block["base"]; n_prior = 8 if smoke else 480
     net = str(run / "net/weights.t4w"); log = run / "eval.log"; w = L["eval_threads"]; tag = f"sched-bench-{run.name}"
     # prior-only: W5f and the net on the SAME fresh seeds (paired), all recorded
     play_stage(lane, bdir, "prior-w5f", f"{tag}-prior-w5f", rule_rows(f"{tag}-prior-w5f", base + OFF_PRIOR, n_prior, W5F, "1/1"), w, log, True)
     play_stage(lane, bdir, "prior-net", f"{tag}-prior-net", rule_rows(f"{tag}-prior-net", base + OFF_PRIOR, n_prior, net, "1/1"), w, log, True)
     ev["prior_only"] = paired_stage(bdir, "prior", base + OFF_PRIOR, n_prior)
-    h = ev["held"]; clear = h["ref4"]["d_policy_ce_vs_W5f"] <= -CLEAR_MARGIN and h["strong"]["d_policy_ce_vs_W5f"] <= -CLEAR_MARGIN
-    ev["s2_screen_triggered"] = bool(clear or (smoke and os.environ.get("SCHED_SMOKE_S2")))
-    if ev["s2_screen_triggered"]:
-        play_stage(lane, bdir, "screen-w5f", f"{tag}-screen-w5f", rule_rows(f"{tag}-screen-w5f", base + OFF_SCREEN, n_s2, W5F, "64/16"), w, log, True)
-        play_stage(lane, bdir, "screen-net", f"{tag}-screen-net", rule_rows(f"{tag}-screen-net", base + OFF_SCREEN, n_s2, net, "64/16"), w, log, True)
-        ev["s2_screen_64_16"] = paired_stage(bdir, "screen", base + OFF_SCREEN, n_s2)
-        ev["s2_label"] = "SCREEN ONLY (held error has not predicted play before); nothing adopted"
-        if four_games:
-            nets, missing = four_net_set(run, smoke)
-            if nets is None: ev["four_net"] = {"skipped": f"missing {missing}"}
-            else:
-                src = f"{tag}-four-net"
-                play_stage(lane, bdir, "four-net", src, four_net_rows(src, base + OFF_FOUR, four_games, nets), w, log, False)
-                ev["four_net"] = dict(four_net_summary(bdir, base + OFF_FOUR, four_games), nets=dict(zip(FOUR_NET_NAMES, nets)))
+    if four_games:    # optional, only on explicit --four-net N (no longer tied to the removed 64/16 screen)
+        nets, missing = four_net_set(run, smoke)
+        if nets is None: ev["four_net"] = {"skipped": f"missing {missing}"}
+        else:
+            src = f"{tag}-four-net"
+            play_stage(lane, bdir, "four-net", src, four_net_rows(src, base + OFF_FOUR, four_games, nets), w, log, False)
+            ev["four_net"] = dict(four_net_summary(bdir, base + OFF_FOUR, four_games), nets=dict(zip(FOUR_NET_NAMES, nets)))
     return ev
 
 
@@ -526,8 +517,6 @@ def report(run, rec):
     fn = (rec.get("eval") or {}).get("four_net")
     if fn and "skipped" in fn: L += ["", f"Four-net table skipped: {fn['skipped']}."]
     elif fn: L += ["", f"Four-net table (64/16, {fn['games']} games, seeds {fn['seed_range']}, one seat each, seat balanced): " + "; ".join(f"{k} win {fn[k]['win']} +- {fn[k]['win_se']} %, VP {fn[k]['vp']}" for k in FOUR_NET_NAMES if k in fn)]
-    if s2: pass
-    elif rec.get("eval"): L += ["", "64/16 screen not run (held CE does not beat W5f by >= 0.010 on both ref4 and strong)."]
     if rec.get("error"): L += ["", f"ERROR: {rec['error']}"]
     open(run / "report.md", "w").write("\n".join(L) + "\n")
 
@@ -555,8 +544,7 @@ def do_run(lane, name, a):
         if a.samples: opts["samples"] = a.samples
         slog(f"{name}: start {lane} smoke={a.smoke} th_exclude={not a.no_th_exclude} sources={a.sources} {rec.get('budget_estimate', '')} {rec.get('init_reason', '')}")
         block = alloc_block(name, a.smoke); rec["bench_block"] = block["name"]; rec["bench_seeds"] = block["seed_layout"]
-        four = a.four_net if a.four_net is not None else (FOUR_NET_GAMES if lane == "warm-start" and now_berlin().hour in FOUR_NET_HOURS else 0)
-        if a.smoke and a.four_net is None: four = 0
+        four = a.four_net or 0
         slog(f"{name}: bench block {block['name']} seeds {block['base']}..{block['base'] + BLOCK_SIZE - 1}, four-net games {four}")
         rec["snapshot"] = snapshot(run, a.sources, a.smoke, not a.no_th_exclude, L["threads"], bench_data=not a.no_bench_data, current_block=block["name"])
         slog(f"{name}: snapshot {rec['snapshot']['train_games']} train games, {len(rec['snapshot']['duplicate_ids'])} dup ids, th listed {rec['snapshot']['th'].get('listed')}")
@@ -646,7 +634,7 @@ if __name__ == "__main__":
     ap.add_argument("--smoke", action="store_true"); ap.add_argument("--no-th-exclude", action="store_true")
     ap.add_argument("--sources", choices=["v5family", "v5d-only"], default="v5family"); ap.add_argument("--samples", type=int, default=0)
     ap.add_argument("--no-bench-data", action="store_true", help="do not add earlier bench blocks / netbench-v5 to the training snapshot")
-    ap.add_argument("--four-net", type=int, default=None, help="games of the optional 4-net table (64/16 stage); default: %d on warm-start runs starting at hour %s Berlin, else 0" % (FOUR_NET_GAMES, FOUR_NET_HOURS))
+    ap.add_argument("--four-net", type=int, default=None, help="games of the optional 4-net table (64/16 stage); default 0 (off)")
     a = ap.parse_args()
     if a.cmd == "tick": tick(a)
     elif a.cmd == "launch": launch(a.lane, a)
