@@ -10,7 +10,7 @@
 Lanes:
   warm-start  every 6 h (00/06/12/18 Berlin): W5f warm start, strong-weighted (strong x3 per pass), all v5-family records x1,
               4M samples, lr 3e-4, imitation 0.03/0.02 = 5% total (user 2026-11-20; was 0.10/0.05), 2 threads (user 2026-11-22; was 3), nice 10
-  scratch     12:00 Berlin slot, at most ONE scratch run alive (a slot while one runs is skipped, logged "SKIP scratch"): strong records only, d48 2+2 blocks mean pool
+  scratch     12:00 Berlin slot, at most SCRATCH_MAX_CONCURRENT (2) scratch runs alive (a slot while 2 run is skipped, logged "SKIP scratch ... 2 of 2 scratch runs alive"): strong records only, d48 2+2 blocks mean pool
               3 heads ff 96 (ck9 architecture, 13-kind layout), imitation 0.07/0.03 = 10% total, 1 thread, nice 10; since 2026-11-22 (user) ALWAYS random init, 160M samples
               (~41 h), safety stop 1.1x; `--scratch-init continue` is the old continue-the-previous-net mode (manual only)
     sched.py tick --check [--at "YYYY-MM-DD HH:MM"]   dry run of the tick decision (no launch, no write) for a Berlin time
@@ -42,6 +42,7 @@ LANES = {
     "scratch": dict(hours=(12,), threads=1, eval_threads=1, imit=(0.07, 0.03), strong_extra=0),
 }
 SCRATCH_SAMPLES = 160_000_000       # user 2026-11-22: true from-scratch net, longer training (override per run with --samples)
+SCRATCH_MAX_CONCURRENT = 2          # user 2026-11-22: up to two scratch runs alive at the same time (own name, pid file, output dir, bench block each)
 SCRATCH_SAFETY_FACTOR = 1.1         # trainer --max-minutes = budget / rate * this (training only; snapshot + eval come on top)
 SCRATCH_DEFAULT_RATE = 3.9e6        # samples per hour at 1 thread until a run measured it (measured: 4.44M, 4.01M, 3.92M/h on scratch-20261119/20/21)
 BENCHDATA = ROOT / "benchdata"
@@ -75,7 +76,13 @@ def append_runs(rec):
 
 
 # ---------------------------------------------------------------- process bookkeeping (exact PIDs)
-def pidfile(lane): return ROOT / "pids" / f"{lane}.json"
+RUN_NAME = None                          # set by do_run: the run this process is (its pid file and child bookkeeping)
+
+
+def pidfile(lane, name=None):
+    """Scratch runs run side by side, so each has its own pid file pids/<run name>.json; other lanes (one run at a time) keep pids/<lane>.json.
+    (A scratch run started before 2026-11-22 still has the old pids/scratch.json; lane_runs finds it by content, not by file name.)"""
+    return ROOT / "pids" / (f"{name}.json" if lane == "scratch" and name else f"{lane}.json")
 
 
 def cmdline(pid):
@@ -83,17 +90,27 @@ def cmdline(pid):
     except OSError: return ""
 
 
+def lane_runs(lane):
+    """All alive runs of a lane (pid file content + /proc/<pid>/cmdline must still be that run's `sched.py run LANE NAME`), oldest file name first. Read only."""
+    out = []
+    for p in sorted((ROOT / "pids").glob("*.json")):
+        try: d = json.load(open(p))
+        except Exception: continue
+        if d.get("lane") != lane: continue
+        c = cmdline(d.get("runner", -1))
+        if c and "sched.py run" in c and f" run {lane} {d.get('name')} " in c + " ": out.append(d)
+    return out
+
+
 def lane_running(lane):
-    p = pidfile(lane)
-    if not p.exists(): return None
-    try: d = json.load(open(p))
-    except Exception: return None
-    c = cmdline(d.get("runner", -1))
-    return d if (c and "sched.py run" in c and f" {lane} " in c + " ") else None
+    r = lane_runs(lane); return r[0] if r else None
+
+
+def describe_alive(runs): return ", ".join(f"{r['name']} pid {r['runner']}" for r in runs) or "none"
 
 
 def set_child(lane, pid, cmd):
-    p = pidfile(lane); d = json.load(open(p)); d["child"] = pid; d["child_marker"] = cmd; json.dump(d, open(p, "w"))
+    p = pidfile(lane, RUN_NAME); d = json.load(open(p)); d["child"] = pid; d["child_marker"] = cmd; json.dump(d, open(p, "w"))
 
 
 def run_child(lane, cmd, log, env=None, cwd=None):
@@ -512,9 +529,11 @@ def scratch_parent():
 
 
 def scratch_budget():
-    """-> (samples, measured rate per hour, safety stop in minutes). Samples fixed (SCRATCH_SAMPLES); rate from the last finished scratch run."""
+    """-> (samples, measured rate per hour, safety stop in minutes). Samples fixed (SCRATCH_SAMPLES). Rate: the SLOWER of the last two FINISHED scratch runs
+    (runs_of only returns status ok lines, which are written when a run ends, so a run still alive never contributes; the slower one because a run that trained
+    next to another scratch run is slower, and a too-high rate would cut training short by the safety stop)."""
     rs = [r for r in runs_of("scratch") if r.get("train", {}).get("seconds")]
-    rate = (rs[-1]["train"]["steps"] * 256 / rs[-1]["train"]["seconds"] * 3600) if rs else SCRATCH_DEFAULT_RATE
+    rate = min(r["train"]["steps"] * 256 / r["train"]["seconds"] * 3600 for r in rs[-2:]) if rs else SCRATCH_DEFAULT_RATE
     return SCRATCH_SAMPLES, rate, int(SCRATCH_SAMPLES / rate * 60 * SCRATCH_SAFETY_FACTOR)
 
 
@@ -583,6 +602,8 @@ def _on_term(sig, frame): raise Stopped("SIGTERM (sched.py stop)")
 
 
 def do_run(lane, name, a):
+    global RUN_NAME
+    RUN_NAME = name
     signal.signal(signal.SIGTERM, _on_term)
     run = ROOT / name; run.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -632,9 +653,12 @@ def do_run(lane, name, a):
 
 # ---------------------------------------------------------------- launch / tick / stop
 def launch_blocker(lane):
-    """Why a launch of this lane must be skipped now (None = free). One run per lane at a time; for scratch (~41 h runs) that is the rule that keeps the 12:00 slots from overlapping."""
-    r = lane_running(lane)
-    if r: return f"{r['name']} still running (pid {r['runner']})" + ("; at most one scratch run at a time" if lane == "scratch" else "")
+    """Why a launch of this lane must be skipped now (None = free). One run per lane at a time, except scratch (~41 h runs): up to SCRATCH_MAX_CONCURRENT alive.
+    The disk check applies to every launch, so each additional scratch run needs its own >= DISK_MIN_GB + 2 free."""
+    alive = lane_runs(lane); limit = SCRATCH_MAX_CONCURRENT if lane == "scratch" else 1
+    if len(alive) >= limit:
+        if lane == "scratch": return f"{len(alive)} of {limit} scratch runs alive ({describe_alive(alive)}); at most {limit} scratch runs at a time"
+        return f"{alive[0]['name']} still running (pid {alive[0]['runner']})"
     if free_gb() < DISK_MIN_GB + 2: return f"disk {free_gb():.1f} GB free"
     return None
 
@@ -648,11 +672,15 @@ def launch(lane, a, reason="manual"):
     name = a.name or ("smoke-" if a.smoke else "") + (f"warm-start-{t:%Y%m%d-%H%M}" if lane == "warm-start" else f"scratch-{t:%Y%m%d}")
     while (ROOT / name).exists(): name += "-b"
     (ROOT / name).mkdir(parents=True); (ROOT / "pids").mkdir(exist_ok=True)
+    for old in (ROOT / "pids").glob("*.json"):       # stale pid files of dead runs (not alive per lane_runs): tidy up
+        try: d = json.load(open(old))
+        except Exception: continue
+        if d.get("name") not in [r["name"] for r in lane_runs(d.get("lane"))]: old.unlink(missing_ok=True)
     args = [sys.executable, str(HERE / "sched.py"), "run", lane, name, "--sources", a.sources] + (["--smoke"] if a.smoke else []) + \
            (["--no-th-exclude"] if a.no_th_exclude else []) + (["--samples", str(a.samples)] if a.samples else []) + \
            (["--no-bench-data"] if a.no_bench_data else []) + (["--scratch-init", a.scratch_init] if a.scratch_init != "random" else []) + (["--four-net", str(a.four_net)] if a.four_net is not None else [])
     p = subprocess.Popen(args, cwd=T, stdin=subprocess.DEVNULL, stdout=open(ROOT / name / "run.out", "a"), stderr=subprocess.STDOUT, start_new_session=True)
-    json.dump({"runner": p.pid, "name": name, "lane": lane}, open(pidfile(lane), "w"))
+    json.dump({"runner": p.pid, "name": name, "lane": lane}, open(pidfile(lane, name), "w"))
     slog(f"LAUNCH {lane} {name} pid {p.pid} ({reason})")
 
 
@@ -671,9 +699,11 @@ def tick_check(a):
     t = dt.datetime.strptime(a.at, "%Y-%m-%d %H:%M").replace(tzinfo=BERLIN) if a.at else now_berlin()
     print(f"tick check for {t:%Y-%m-%d %H:%M} Berlin; DISABLED={(ROOT / 'DISABLED').exists()}")
     for lane, L in LANES.items():
-        if t.hour not in L["hours"] or t.minute >= 30: al = lane_running(lane); print(f"  {lane}: not a slot (slot hours {list(L['hours'])}); no launch attempted; alive: {al['name'] + ' pid ' + str(al['runner']) if al else 'none'}"); continue
+        alive = lane_runs(lane); limit = SCRATCH_MAX_CONCURRENT if lane == "scratch" else 1
+        print(f"  {lane}: alive {len(alive)} of {limit} allowed: {describe_alive(alive)}")
+        if t.hour not in L["hours"] or t.minute >= 30: print(f"    not a slot (slot hours {list(L['hours'])}); no launch attempted"); continue
         why = launch_blocker(lane)
-        print(f"  {lane}: " + (f"SKIP: {why}" if why else "LAUNCH"))
+        print("    " + (f"SKIP: {why}" if why else f"LAUNCH {lane}-{t:%Y%m%d}" if lane == "scratch" else "LAUNCH"))
     if a.at: print("  (alive state is the current one, not a forecast)")
 
 
@@ -698,14 +728,14 @@ def enable():
     keep = [l for l in cur.splitlines() if CRON_TAG not in l]
     keep.append(f"0 * * * * cd {T} && {PY} {HERE}/sched.py tick >> {ROOT}/cron.log 2>&1 {CRON_TAG}")
     subprocess.run(["crontab", "-"], input="\n".join(keep) + "\n", text=True, check=True)
-    slog("ENABLE: cron line installed (hourly tick; warm-start at 00/06/12/18 Berlin, scratch slot 12 Berlin, one run at a time)")
+    slog(f"ENABLE: cron line installed (hourly tick; warm-start at 00/06/12/18 Berlin, scratch slot 12 Berlin, up to {SCRATCH_MAX_CONCURRENT} scratch runs at a time, other lanes one)")
 
 
 def status():
     print("cron:", [l for l in subprocess.run(["crontab", "-l"], capture_output=True, text=True).stdout.splitlines() if CRON_TAG in l])
     print("disabled:", (ROOT / "DISABLED").exists())
     for lane in LANES:
-        r = lane_running(lane); print(lane, "running" if r else "idle", r or "")
+        r = lane_runs(lane); print(lane, f"running {len(r)}" if r else "idle", r or "")
     if (ROOT / "runs.jsonl").exists():
         for l in open(ROOT / "runs.jsonl").readlines()[-8:]:
             r = json.loads(l); print(r.get("name"), r.get("status"), r.get("wall_minutes"), (r.get("eval") or {}).get("prior_only"))
