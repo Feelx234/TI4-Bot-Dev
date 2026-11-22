@@ -9,9 +9,11 @@
 
 Lanes:
   warm-start  every 6 h (00/06/12/18 Berlin): W5f warm start, strong-weighted (strong x3 per pass), all v5-family records x1,
-              4M samples, lr 3e-4, imitation 0.03/0.02 = 5% total (user 2026-11-20; was 0.10/0.05), 3 threads, nice 10
-  scratch     daily 12:00 Berlin: strong records only, d48 2+2 blocks mean pool 3 heads ff 96 (ck9 architecture, 13-kind layout),
-              imitation 0.07/0.03 = 10% total (user 2026-11-20; was 0.30/0.10), 1 thread, nice 10; continues the previous day's scratch net while that lineage keeps improving
+              4M samples, lr 3e-4, imitation 0.03/0.02 = 5% total (user 2026-11-20; was 0.10/0.05), 2 threads (user 2026-11-22; was 3), nice 10
+  scratch     12:00 Berlin slot, at most ONE scratch run alive (a slot while one runs is skipped, logged "SKIP scratch"): strong records only, d48 2+2 blocks mean pool
+              3 heads ff 96 (ck9 architecture, 13-kind layout), imitation 0.07/0.03 = 10% total, 1 thread, nice 10; since 2026-11-22 (user) ALWAYS random init, 160M samples
+              (~41 h), safety stop 1.1x; `--scratch-init continue` is the old continue-the-previous-net mode (manual only)
+    sched.py tick --check [--at "YYYY-MM-DD HH:MM"]   dry run of the tick decision (no launch, no write) for a Berlin time
 Fresh-seed bench (docs/MCTS_FRESH_SEED_BENCH.md): every run draws its own never-used seed block (6,000,000 + 2,000 k, locked counter) for ALL its benches and
 records every bench game (v5 generator format) under benchdata/<block>/<stage>/; finished earlier blocks and /root/deploytmp/netbench-v5 become training data.
 Every run: per-run data snapshot (finished, deduped, non-bench v5d games; held-out seed % 20 == 19), turn-horizon seats excluded by
@@ -36,11 +38,12 @@ W5F_HELD = ("/root/deploytmp/nextcp-target/held.json", "W5f")
 BERLIN = ZoneInfo("Europe/Berlin")
 CRON_TAG = "# ti4-scheduled-training"
 LANES = {
-    "warm-start": dict(hours=(0, 6, 12, 18), threads=3, eval_threads=2, samples=4_000_000, imit=(0.03, 0.02), strong_extra=2),
+    "warm-start": dict(hours=(0, 6, 12, 18), threads=2, eval_threads=2, samples=4_000_000, imit=(0.03, 0.02), strong_extra=2),
     "scratch": dict(hours=(12,), threads=1, eval_threads=1, imit=(0.07, 0.03), strong_extra=0),
 }
-SCRATCH_TRAIN_HOURS = 20.0          # 22 h window: 20 h training + snapshot / count / eval
-SCRATCH_DEFAULT_RATE = 4.0e6        # samples per hour at 1 thread, conservative (scratchcurve 100 % arm: 16M in 3.36 h = 4.77M/h), until a run measured it
+SCRATCH_SAMPLES = 160_000_000       # user 2026-11-22: true from-scratch net, longer training (override per run with --samples)
+SCRATCH_SAFETY_FACTOR = 1.1         # trainer --max-minutes = budget / rate * this (training only; snapshot + eval come on top)
+SCRATCH_DEFAULT_RATE = 3.9e6        # samples per hour at 1 thread until a run measured it (measured: 4.44M, 4.01M, 3.92M/h on scratch-20261119/20/21)
 BENCHDATA = ROOT / "benchdata"
 NETBENCH_V5 = "/root/deploytmp/netbench-v5"
 BLOCK_FIRST = 7_000_000 if os.environ.get("SCHED_SMOKE_SEEDS") else 6_000_000   # reserved range: v5d seeds < 5.3M, netbench 5.3M-5.302M, league seeds < 5.3M
@@ -508,10 +511,19 @@ def scratch_parent():
     return str(w), f"continue {last['name']} (ref4 CE {last['eval']['held']['ref4']['policy_ce']}) on the larger data: keeps its compute, the curve is data+compute limited"
 
 
-def scratch_samples():
+def scratch_budget():
+    """-> (samples, measured rate per hour, safety stop in minutes). Samples fixed (SCRATCH_SAMPLES); rate from the last finished scratch run."""
     rs = [r for r in runs_of("scratch") if r.get("train", {}).get("seconds")]
     rate = (rs[-1]["train"]["steps"] * 256 / rs[-1]["train"]["seconds"] * 3600) if rs else SCRATCH_DEFAULT_RATE
-    return int(min(100e6, rate * SCRATCH_TRAIN_HOURS) // 1e6 * 1e6), rate
+    return SCRATCH_SAMPLES, rate, int(SCRATCH_SAMPLES / rate * 60 * SCRATCH_SAFETY_FACTOR)
+
+
+def scratch_lineage(name, init):
+    """Lineage = the random-init root run's name. A random-init run is its own root (parent None); a continued run inherits its parent's lineage."""
+    if init.startswith("scratch:"): return None, name
+    par = Path(init).parent.parent.name
+    pr = next((r for r in runs_of("scratch") if r["name"] == par), None)
+    return par, (pr or {}).get("lineage") or par
 
 
 # ---------------------------------------------------------------- pruning
@@ -533,6 +545,7 @@ def report(run, rec):
     L = [f"# {rec['name']} ({rec['lane']}){' SMOKE' if rec.get('smoke') else ''}", "",
          f"status {rec['status']}; {rec['started']} -> {rec.get('ended')}; wall {rec.get('wall_minutes')} min; load {rec.get('load_start')} -> {rec.get('load_end')}", "",
          f"* init: {tr.get('init', rec.get('init'))} ({rec.get('init_reason', 'W5f warm start')})",
+         *([f"* scratch lineage {rec['lineage']} (parent {rec.get('parent')}, init kind {rec.get('init_kind')})"] if rec.get('lineage') else []),
          *([f"* init net {rec['init_net']}: league win {100*rec['init_league']['win_prob']:.2f} % +- {100*rec['init_league']['se']:.2f}, {rec['init_league']['seat_games']} seat games; previous init {rec.get('init_previous')}; hysteresis kept previous: {rec.get('init_hysteresis_kept')}"] if rec.get('init_league') else
            ([f"* init net {rec['init_net']} (no league data); previous init {rec.get('init_previous')}"] if rec.get('init_net') else [])),
          "* comparison reference stays W5f (held deltas, prior-only pairing) whatever the init",
@@ -578,15 +591,20 @@ def do_run(lane, name, a):
         L = LANES[lane]
         opts = {"samples": 0, "max_minutes": 300}
         if lane == "scratch":
-            init, why = scratch_parent(); s, rate = scratch_samples()
-            opts.update(scratch_init=init, samples=s, max_minutes=int(SCRATCH_TRAIN_HOURS * 60 + 90))
-            rec.update(init=init, init_reason=why, parent=Path(init).parent.parent.name if not init.startswith("scratch:") else None,
-                       budget_estimate=f"{s / 1e6:.0f}M samples at {rate / 1e6:.2f}M samples/h -> {s / rate:.1f} h training on 1 thread")
+            if a.scratch_init == "continue": init, why = scratch_parent()
+            else: init, why = f"scratch:{CK9}", "random init (true from-scratch net; user 2026-11-22)"
+            s, rate, stop_min = scratch_budget()
+            opts.update(scratch_init=init, samples=s, max_minutes=stop_min)
+            parent, lineage = scratch_lineage(name, init)
+            rec.update(init=init, init_reason=why, init_kind="random" if init.startswith("scratch:") else "continue", parent=parent, lineage=lineage,
+                       budget_estimate=f"{(a.samples or s) / 1e6:.0f}M samples at {rate / 1e6:.2f}M samples/h -> {(a.samples or s) / rate:.1f} h training on 1 thread, safety stop {stop_min / 60:.1f} h")
         if lane == "warm-start":
             wi = resolve_warm_init(previous_warm_init()); opts["warm_init"] = wi
             rec.update(init=wi["init"], init_net=wi["net"], init_reason=wi["reason"], init_league=wi["league"], init_previous=wi["previous"], init_hysteresis_kept=wi["hysteresis_kept"])
         if a.smoke: opts.update(samples=40_000 if lane == "warm-start" else 20_000, max_minutes=20)
-        if a.samples: opts["samples"] = a.samples
+        if a.samples:
+            opts["samples"] = a.samples
+            if lane == "scratch" and not a.smoke: opts["max_minutes"] = int(a.samples / rate * 60 * SCRATCH_SAFETY_FACTOR)
         slog(f"{name}: start {lane} smoke={a.smoke} th_exclude={not a.no_th_exclude} sources={a.sources} {rec.get('budget_estimate', '')} {rec.get('init_reason', '')}")
         block = alloc_block(name, a.smoke); rec["bench_block"] = block["name"]; rec["bench_seeds"] = block["seed_layout"]
         four = a.four_net or 0
@@ -613,30 +631,50 @@ def do_run(lane, name, a):
 
 
 # ---------------------------------------------------------------- launch / tick / stop
-def launch(lane, a, reason="manual"):
+def launch_blocker(lane):
+    """Why a launch of this lane must be skipped now (None = free). One run per lane at a time; for scratch (~41 h runs) that is the rule that keeps the 12:00 slots from overlapping."""
     r = lane_running(lane)
-    if r:
-        slog(f"SKIP {lane} ({reason}): {r['name']} still running (pid {r['runner']})")
-        append_runs({"lane": lane, "status": "skipped", "reason": f"{r['name']} still running", "at": now_berlin().isoformat(timespec="seconds")}); return
-    if free_gb() < DISK_MIN_GB + 2:
-        slog(f"SKIP {lane}: disk {free_gb():.1f} GB free"); append_runs({"lane": lane, "status": "skipped", "reason": "disk", "at": now_berlin().isoformat(timespec="seconds")}); return
+    if r: return f"{r['name']} still running (pid {r['runner']})" + ("; at most one scratch run at a time" if lane == "scratch" else "")
+    if free_gb() < DISK_MIN_GB + 2: return f"disk {free_gb():.1f} GB free"
+    return None
+
+
+def launch(lane, a, reason="manual"):
+    why = launch_blocker(lane)
+    if why:
+        slog(f"SKIP {lane} ({reason}): {why}")
+        append_runs({"lane": lane, "status": "skipped", "reason": why, "at": now_berlin().isoformat(timespec="seconds")}); return
     t = now_berlin()
     name = a.name or ("smoke-" if a.smoke else "") + (f"warm-start-{t:%Y%m%d-%H%M}" if lane == "warm-start" else f"scratch-{t:%Y%m%d}")
     while (ROOT / name).exists(): name += "-b"
     (ROOT / name).mkdir(parents=True); (ROOT / "pids").mkdir(exist_ok=True)
     args = [sys.executable, str(HERE / "sched.py"), "run", lane, name, "--sources", a.sources] + (["--smoke"] if a.smoke else []) + \
            (["--no-th-exclude"] if a.no_th_exclude else []) + (["--samples", str(a.samples)] if a.samples else []) + \
-           (["--no-bench-data"] if a.no_bench_data else []) + (["--four-net", str(a.four_net)] if a.four_net is not None else [])
+           (["--no-bench-data"] if a.no_bench_data else []) + (["--scratch-init", a.scratch_init] if a.scratch_init != "random" else []) + (["--four-net", str(a.four_net)] if a.four_net is not None else [])
     p = subprocess.Popen(args, cwd=T, stdin=subprocess.DEVNULL, stdout=open(ROOT / name / "run.out", "a"), stderr=subprocess.STDOUT, start_new_session=True)
     json.dump({"runner": p.pid, "name": name, "lane": lane}, open(pidfile(lane), "w"))
     slog(f"LAUNCH {lane} {name} pid {p.pid} ({reason})")
 
 
 def tick(a):
+    """Launch rule: a lane is considered at its Berlin slot hours (first 30 min); it launches iff no run of that lane is alive (launch_blocker). Scratch: slot 12:00,
+    so with ~41 h runs it launches at the first 12:00 after the previous run finished and skips (logged) the 12:00 slots in between."""
+    if a.check: return tick_check(a)
     if (ROOT / "DISABLED").exists(): return
     t = now_berlin()
     for lane, L in LANES.items():
         if t.hour in L["hours"] and t.minute < 30: launch(lane, a, reason=f"timer {t:%H:%M}")
+
+
+def tick_check(a):
+    """Dry run: what the tick would do at a Berlin time (--at, default now) given the CURRENT process state. Writes nothing."""
+    t = dt.datetime.strptime(a.at, "%Y-%m-%d %H:%M").replace(tzinfo=BERLIN) if a.at else now_berlin()
+    print(f"tick check for {t:%Y-%m-%d %H:%M} Berlin; DISABLED={(ROOT / 'DISABLED').exists()}")
+    for lane, L in LANES.items():
+        if t.hour not in L["hours"] or t.minute >= 30: al = lane_running(lane); print(f"  {lane}: not a slot (slot hours {list(L['hours'])}); no launch attempted; alive: {al['name'] + ' pid ' + str(al['runner']) if al else 'none'}"); continue
+        why = launch_blocker(lane)
+        print(f"  {lane}: " + (f"SKIP: {why}" if why else "LAUNCH"))
+    if a.at: print("  (alive state is the current one, not a forecast)")
 
 
 def stop():
@@ -660,7 +698,7 @@ def enable():
     keep = [l for l in cur.splitlines() if CRON_TAG not in l]
     keep.append(f"0 * * * * cd {T} && {PY} {HERE}/sched.py tick >> {ROOT}/cron.log 2>&1 {CRON_TAG}")
     subprocess.run(["crontab", "-"], input="\n".join(keep) + "\n", text=True, check=True)
-    slog("ENABLE: cron line installed (hourly tick; warm-start at 00/06/12/18 Berlin, scratch at 12 Berlin)")
+    slog("ENABLE: cron line installed (hourly tick; warm-start at 00/06/12/18 Berlin, scratch slot 12 Berlin, one run at a time)")
 
 
 def status():
@@ -679,6 +717,9 @@ if __name__ == "__main__":
     ap.add_argument("--smoke", action="store_true"); ap.add_argument("--no-th-exclude", action="store_true")
     ap.add_argument("--sources", choices=["v5family", "v5d-only"], default="v5family"); ap.add_argument("--samples", type=int, default=0)
     ap.add_argument("--no-bench-data", action="store_true", help="do not add earlier bench blocks / netbench-v5 to the training snapshot")
+    ap.add_argument("--check", action="store_true", help="tick only: dry run of the launch decision, no launch")
+    ap.add_argument("--at", default=None, help="with tick --check: Berlin time 'YYYY-MM-DD HH:MM' (default now)")
+    ap.add_argument("--scratch-init", choices=["random", "continue"], default="random", help="scratch lane: random init (default) or continue the previous scratch net (old behaviour)")
     ap.add_argument("--four-net", type=int, default=None, help="games of the optional 4-net table (64/16 stage); default 0 (off)")
     a = ap.parse_args()
     if a.cmd == "tick": tick(a)
