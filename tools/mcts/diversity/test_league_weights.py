@@ -32,4 +32,14 @@ assert fit["best"]["win_prob"] > fit["strong"]["win_prob"] > fit["mid"]["win_pro
 assert all(0 < v["se"] < 0.02 for v in fit.values())
 # 5. table log-likelihood: equal strengths = log(1/4)
 assert abs(L.table_loglik(games[:50], {n: 1.0 for n in names}) - math.log(0.25)) < 1e-9
+# 6. shrinkage: a net with few games is pulled toward the pool mean, its posterior SE is below the unshrunk one but its LCB stays below the point estimate
+few = [(["new", "mid", "weak", "best"], [1.0, 0, 0, 0]) for _ in range(8)] + games[:6000]
+raw, shr = L.bt_fit(few), L.bt_fit(few, prior_sd=0.25)
+assert abs(shr["new"]["strength"]) < abs(raw["new"]["strength"]) and shr["new"]["se_strength"] < raw["new"]["se_strength"]
+assert shr["new"]["lcb_win_prob"] < shr["new"]["win_prob"] and shr["new"]["lcb_strength"] < shr["new"]["strength"]
+# 7. rating switch: default opponent-fit, file or env flips it to flat
+import tempfile
+d = tempfile.mkdtemp(); os.environ.pop("NETPOOL_RATING", None); assert L.default_rating(d) == "opponent-fit"
+open(d + "/netpool-rating.txt", "w").write("flat\n"); assert L.default_rating(d) == "flat"
+os.environ["NETPOOL_RATING"] = "opponent-fit"; assert L.default_rating(d) == "opponent-fit"
 print("league_weights tests ok")

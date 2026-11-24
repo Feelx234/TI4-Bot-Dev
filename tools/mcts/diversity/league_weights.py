@@ -50,13 +50,16 @@ def _info(gi, s, k):
     return g, H
 
 
-def bt_fit(games, ws=None, iters=15, ridge=1e-3, reference=None):
+def bt_fit(games, ws=None, iters=15, ridge=1e-3, reference=None, prior_sd=None, prior_mean=0.0):
     """Opponent-conditioned rating: a conditional logit (Bradley-Terry / Plackett-Luce winner model) over whole four-seat tables.
     games: list of (types, z), z = win share per seat (1 winner, ties split). P(seat p wins) = exp(s[types[p]]) / sum_q exp(s[types[q]]), s per NET (a net seated
     twice counts per seat). Maximum likelihood of sum z_p log P_p by Newton (optional per-game weights), strengths centred to mean 0 (a tiny ridge keeps the
     information matrix regular). `reference`: dict net -> weight of the opponents' mix (default: every fitted net equally); a net's `win_prob` is its share at a
     table of itself + 3 opponents of that mix (opponent strength = the weighted mean of exp(s)), so it is comparable with the 25 % parity of the flat estimate.
-    -> dict net -> {"strength", "se_strength" (SE of s - mean s from the inverse information), "win_prob", "se" (delta method f (1-f) se_strength), "seat_games"}."""
+    `prior_sd` (default None = the tiny numerical ridge, the unshrunk fit): a Gaussian prior N(0, prior_sd^2) on every strength (ridge = 1/prior_sd^2), i.e. shrinkage
+    toward the pool mean; se_strength is then the posterior SE, so a net with few games gets a modest strength and a wide SE.
+    -> dict net -> {"lcb_strength" (strength - se_strength), "lcb_win_prob" (win_prob - se), "strength", "se_strength" (SE of s - mean s from the inverse information), "win_prob", "se" (delta method f (1-f) se_strength), "seat_games"}."""
+    if prior_sd: ridge = 1.0 / (prior_sd * prior_sd)
     names = sorted({n for t, _ in games for n in t}); idx = {n: i for i, n in enumerate(names)}; k = len(names)
     cnt = {n: 0 for n in names}
     for t, _ in games:
@@ -65,7 +68,7 @@ def bt_fit(games, ws=None, iters=15, ridge=1e-3, reference=None):
     gi = [([idx[n] for n in t], z, w) for (t, z), w in zip(games, ws)]
     for it in range(iters):
         g, H = _info(gi, s, k)
-        for i in range(k): g[i] -= ridge * s[i]; H[i][i] += ridge
+        for i in range(k): g[i] -= ridge * (s[i] - prior_mean); H[i][i] += ridge
         step = [r[0] for r in _solve(H, [[x] for x in g])]
         s = [a + max(-1.5, min(1.5, b)) for a, b in zip(s, step)]
         mu = sum(s) / k; s = [x - mu for x in s]
@@ -80,7 +83,7 @@ def bt_fit(games, ws=None, iters=15, ridge=1e-3, reference=None):
     for n in names:
         i = idx[n]; v = cov[i][i] - 2 * sum(cov[i]) / k + allm; se_s = math.sqrt(max(v, 0.0))
         f = math.exp(s[i]) / (math.exp(s[i]) + 3 * opp)
-        out[n] = {"strength": s[i], "se_strength": se_s, "win_prob": f, "se": f * (1 - f) * se_s, "seat_games": cnt[n]}
+        out[n] = {"lcb_strength": s[i] - se_s, "lcb_win_prob": f - f * (1 - f) * se_s, "strength": s[i], "se_strength": se_s, "win_prob": f, "se": f * (1 - f) * se_s, "seat_games": cnt[n]}
     return out
 
 
@@ -90,3 +93,16 @@ def table_loglik(games, p_of_net):
     for t, z in games:
         v = [p_of_net.get(n, fb) for n in t]; s = sum(v); tot += sum(zz * math.log(x / s) for zz, x in zip(z, v) if zz)
     return tot / len(games)
+
+
+DEFAULT_RATING = "opponent-fit"; DEFAULT_PRIOR_SD = 0.25   # user decision 2026-11-24: live rating = opponent fit with shrinkage, no recency
+
+
+def default_rating(nets_dir):
+    """Rating used when no flag is given: env NETPOOL_RATING, else the one-word file `<nets_dir>/netpool-rating.txt` (rollback switch: write `flat` into it), else DEFAULT_RATING."""
+    import os
+    v = os.environ.get("NETPOOL_RATING")
+    if not v:
+        try: v = open(os.path.join(nets_dir, "netpool-rating.txt")).read().strip()
+        except OSError: v = ""
+    return v if v in ("flat", "opponent-fit") else DEFAULT_RATING

@@ -23,10 +23,13 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--results", action="append"); ap.add_argument("--manifest", default=f"{D}/nets/netpool.json")
 ap.add_argument("--min-games", type=int, default=300); ap.add_argument("--top-n", type=int, default=3); ap.add_argument("--last-games", type=int, default=0)
 ap.add_argument("--tick", action="store_true"); ap.add_argument("--hour", type=int, default=11)
-ap.add_argument("--rating", choices=["flat", "opponent-fit"], default=os.environ.get("NETPOOL_RATING", "flat"), help="ranking rating (default flat = old behaviour); see docs/MCTS_LEAGUE_RATING.md")
+ap.add_argument("--rating", choices=["flat", "opponent-fit"], default=None, help="default: env NETPOOL_RATING, else nets/netpool-rating.txt, else opponent-fit (rollback: echo flat > /root/deploytmp/diversity/nets/netpool-rating.txt); ranking rating (default flat = old behaviour); see docs/MCTS_LEAGUE_RATING.md")
+ap.add_argument("--prior-sd", type=float, default=float(os.environ.get("NETPOOL_PRIOR_SD", "0.25")), help="opponent-fit shrinkage: Gaussian prior sd on net strengths toward the pool mean (0 = unshrunk fit)")
 ap.add_argument("--recency-halflife-games", type=float, default=float(os.environ.get("NETPOOL_RECENCY_HALFLIFE_GAMES", "0")), help="0 = off (default); weight 0.5**(age/H), age in pool games by seed order")
 ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--no-refresh", action="store_true")
 a = ap.parse_args()
+sys.path.insert(0, HERE); import league_weights as LW
+a.rating = a.rating or LW.default_rating(os.path.dirname(a.manifest))
 now = datetime.datetime.now(ZoneInfo("Europe/Berlin"))
 hist_dir = os.path.join(os.path.dirname(a.manifest), "netpool-history")
 if a.tick:
@@ -49,11 +52,10 @@ for _, types, z in gl:
     for p, n in enumerate(types): st.setdefault(n, []).append(z[p])
 rating = {}
 if a.rating != "flat" or a.recency_halflife_games > 0:
-    sys.path.insert(0, HERE); import league_weights as LW
     gw = LW.game_weights(len(gl), a.recency_halflife_games)
     if a.rating == "opponent-fit":
         ref = {n: len(e["groups"]) for n, e in nets.items() if e["groups"]}
-        rating = {n: (r["win_prob"], r["se"]) for n, r in LW.bt_fit([(t, z) for _, t, z in gl], gw, reference=ref).items()}
+        rating = {n: (r["win_prob"], r["se"]) for n, r in LW.bt_fit([(t, z) for _, t, z in gl], gw, reference=ref, prior_sd=a.prior_sd or None).items()}
     else:
         xs, ww = {}, {}
         for i, (_, types, z) in enumerate(gl):

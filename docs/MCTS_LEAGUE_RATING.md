@@ -70,3 +70,18 @@ covers that.
 * Warm starts from the same init with the fit-picked vs flat-picked leader are not worth a run while the two agree on the leader (they do today).
 * Risks: the fit assumes strengths are additive (a net that beats strong nets but loses to weak ones is not modelled); winner's curse still applies to the
   top of a ranking of 20 nets (selection from noisy estimates); the pool needs connected tables (it has them: draws are random with replacement).
+
+## Decision 2026-11-24: live rating = opponent fit with shrinkage, no recency
+
+* Defaults: `--rating` unset -> env `NETPOOL_RATING`, else the one-word file `nets/netpool-rating.txt`, else `opponent-fit`; `--prior-sd` 0.25 (env `NETPOOL_PRIOR_SD`, 0 = unshrunk); recency off.
+  **Rollback to flat in one command:** `echo flat > /root/deploytmp/diversity/nets/netpool-rating.txt` (the next tick and the daily top-3 follow; delete the file to go back).
+* Shrinkage: Gaussian prior N(0, 0.25^2) on every net strength (ridge 16), posterior SE from the information matrix + prior. Held-out (fit on the earlier games, score
+  the later tables), gain over equal strengths: on tables whose nets were all seen, prior sd 0.4 / 0.25 / 0.15: +0.0096 / +0.0094 / +0.0090 (80/20 time), +0.0108 / +0.0109 / +0.0109 (60/40),
+  +0.0068 / +0.0068 / +0.0067 (random); unshrunk +0.0097 / +0.0108 / +0.0069. So the shrinkage costs nothing measurable on rated nets; it only matters for few-game nets.
+* Replay of warm-start-20261124-0600 in file order (win %, SE): 300 seat-games raw 28.3 (2.65) -> shrunk 26.9 (2.29); 600: 28.6 (1.89) -> 27.8 (1.75); 1,000: 27.6 (1.45) -> 27.2 (1.38);
+  2,000: 27.9 (1.04) -> 27.7 (1.01); final 10,964: 28.28 -> 28.24 (0.52). The shrunk estimate at 300 games is modest and its SE honest.
+* Unseen / few-game nets: tables with a net the fit has never seen made the unshrunk fit lose to flat (-0.003 to -0.004 against +0.001 to +0.005 for flat on the 60/40 and 40/60 splits). Shrinkage alone does not fix it
+  (it only helps a little: -0.0016 at sd 0.2). The cause: new nets enter STRONGER than the pool mean, so "unseen = pool mean" is a bad guess. With "unseen = mean strength of the 3 newest rated nets"
+  the fit scores +0.0094 / +0.0089 / +0.0057 (80/20, 60/40, 40/60), above flat (+0.0054 / +0.0034 / +0.0007). This is a guess for NOT-YET-RATED nets only; a net with 300+ games is barely moved by
+  the choice of prior mean (<0.1 pt), so the live code keeps the pool-mean prior and relies on the seat-game floors (init >= 1,000, top-3 >= 300, kick >= 300).
+* Lower confidence bound: status rows carry `lcb_win_prob` (win_prob - SE) and `strength`. Ranking by it instead of the point estimate gives the same init leader (warm-start-20261124-0600) and the same top 3 today.
