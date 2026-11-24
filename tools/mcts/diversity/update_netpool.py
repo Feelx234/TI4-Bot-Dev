@@ -23,6 +23,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--results", action="append"); ap.add_argument("--manifest", default=f"{D}/nets/netpool.json")
 ap.add_argument("--min-games", type=int, default=300); ap.add_argument("--top-n", type=int, default=3); ap.add_argument("--last-games", type=int, default=0)
 ap.add_argument("--tick", action="store_true"); ap.add_argument("--hour", type=int, default=11)
+ap.add_argument("--rating", choices=["flat", "opponent-fit"], default=os.environ.get("NETPOOL_RATING", "flat"), help="ranking rating (default flat = old behaviour); see docs/MCTS_LEAGUE_RATING.md")
+ap.add_argument("--recency-halflife-games", type=float, default=float(os.environ.get("NETPOOL_RECENCY_HALFLIFE_GAMES", "0")), help="0 = off (default); weight 0.5**(age/H), age in pool games by seed order")
 ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--no-refresh", action="store_true")
 a = ap.parse_args()
 now = datetime.datetime.now(ZoneInfo("Europe/Berlin"))
@@ -45,9 +47,22 @@ if a.last_games: gl = gl[-a.last_games:]
 st = {}
 for _, types, z in gl:
     for p, n in enumerate(types): st.setdefault(n, []).append(z[p])
+rating = {}
+if a.rating != "flat" or a.recency_halflife_games > 0:
+    sys.path.insert(0, HERE); import league_weights as LW
+    gw = LW.game_weights(len(gl), a.recency_halflife_games)
+    if a.rating == "opponent-fit":
+        ref = {n: len(e["groups"]) for n, e in nets.items() if e["groups"]}
+        rating = {n: (r["win_prob"], r["se"]) for n, r in LW.bt_fit([(t, z) for _, t, z in gl], gw, reference=ref).items()}
+    else:
+        xs, ww = {}, {}
+        for i, (_, types, z) in enumerate(gl):
+            for p, n in enumerate(types): xs.setdefault(n, []).append(z[p]); ww.setdefault(n, []).append(gw[i])
+        rating = {n: LW.weighted_mean_se(xs[n], ww[n])[1:3] for n in xs}
 rows = []
 for n, v in st.items():
     k = len(v); m = sum(v) / k; se = math.sqrt(sum((x - m) ** 2 for x in v) / (k - 1) / k) if k > 1 else float("nan")
+    if n in rating: m, se = rating[n]
     rows.append({"net": n, "seat_games": k, "win_prob": round(m, 4), "se": round(se, 4), "rankable": k >= a.min_games and n in nets and n not in kicked,
                  "groups_before": nets[n]["groups"] if n in nets else None})
 rows.sort(key=lambda r: -r["win_prob"])

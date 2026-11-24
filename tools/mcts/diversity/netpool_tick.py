@@ -35,6 +35,8 @@ ap.add_argument("--no-enter", action="store_true"); ap.add_argument("--no-kick",
 ap.add_argument("--no-monitor-write", action="store_true", help="print the monitor table only (no log/status/state)")
 ap.add_argument("--kick-min-games", type=int, default=300); ap.add_argument("--kick-winprob", type=float, default=0.15); ap.add_argument("--kick-upper", type=float, default=0.20)
 ap.add_argument("--kick-err-factor", type=float, default=5.0); ap.add_argument("--kick-min-errors", type=int, default=10); ap.add_argument("--min-pool-nets", type=int, default=3)
+ap.add_argument("--rating", choices=["flat", "opponent-fit"], default=os.environ.get("NETPOOL_RATING", "flat"), help="rating behind the win_prob/se columns and status json (default flat = the old per-seat-game mean; the kick rule always uses flat)")
+ap.add_argument("--recency-halflife-games", type=float, default=float(os.environ.get("NETPOOL_RECENCY_HALFLIFE_GAMES", "0")), help="0 = off (default). Weights a game by 0.5**(age/H), age in pool games (file order); applies to --rating flat and opponent-fit")
 ap.add_argument("--stop-wait", type=int, default=600, help="seconds to wait for the generator to stop after SIGTERM")
 ap.add_argument("--launch-wait", type=int, default=90, help="seconds to wait before checking that the relaunched generator runs")
 ap.add_argument("--gen-cwd", default="/root/wt/core-mcts-hung-games-1"); ap.add_argument("--min-free-gb", type=float, default=30.5)
@@ -134,6 +136,22 @@ def stats(sel):
         res[n] = {"seat_games": k, "win_prob": m, "se": se, "mean_vp": sum(vps) / len(vps) if vps else float("nan"), "tables": s["tables"], "errors": s["errors"]}
     return res
 all_g = list(games.values()); S_all = stats(all_g)
+S_rate = S_all
+if a.rating != "flat" or a.recency_halflife_games > 0:
+    # docs/MCTS_LEAGUE_RATING.md: optional rating for the win_prob / se columns (kick rule stays on flat S_all); off by default = S_all unchanged
+    sys.path.insert(0, HERE); import league_weights as LW
+    good = [g for g in all_g if not g["bad"] and g["types"]]; gw = LW.game_weights(len(good), a.recency_halflife_games)
+    S_rate = {n: dict(v) for n, v in S_all.items()}
+    if a.rating == "opponent-fit":
+        ref = collections.Counter(n for m_, e_ in nets.items() for n in [m_] * len(e_["groups"]))
+        fit = LW.bt_fit([(g["types"], g["z"]) for g in good], gw, reference=dict(ref))
+        for n, v in fit.items(): S_rate.setdefault(n, {"seat_games": v["seat_games"], "mean_vp": float("nan"), "tables": 0, "errors": 0}).update(win_prob=v["win_prob"], se=v["se"])
+    else:
+        xs = collections.defaultdict(list); ww = collections.defaultdict(list)
+        for i, g in enumerate(good):
+            for p_, n in enumerate(g["types"]): xs[n].append(g["z"][p_]); ww[n].append(gw[i])
+        for n in xs:
+            _, m_, se_, _ = LW.weighted_mean_se(xs[n], ww[n]); S_rate[n].update(win_prob=m_, se=se_)
 S_24 = stats([g for g in all_g if w24_off is not None and g["off"] >= w24_off]) if w24_off is not None else {}
 # queued tables (unplayed, still in tables.jsonl)
 unplayed = []; ntab = 0
@@ -154,7 +172,7 @@ say(f"   {'net':28s} {'groups':14s} {'seat-g':>7s} {'win all':>8s} {'+-SE':>7s} 
 rows = []
 names = sorted(set(S_all) | {n for n, e in nets.items() if e["groups"]}, key=lambda n: (not nets.get(n, {}).get("groups"), -(S_all[n]["win_prob"] if S_all.get(n, {}).get("seat_games") else 0)))
 for n in names:
-    s = S_all.get(n, {"seat_games": 0, "win_prob": float("nan"), "se": float("nan"), "mean_vp": float("nan"), "tables": 0, "errors": 0}); s24 = S_24.get(n)
+    s = S_rate.get(n, {"seat_games": 0, "win_prob": float("nan"), "se": float("nan"), "mean_vp": float("nan"), "tables": 0, "errors": 0}); s24 = S_24.get(n)
     e = nets.get(n, {"groups": [], "retired": True}); tag = "KICKED" if n in kicked else ("retired" if not e["groups"] else "+".join(e["groups"]))
     er = s["errors"] / s["tables"] if s["tables"] else 0.0
     row = {"net": n, "newest": n == newest, "groups": e["groups"], "status": tag, "seat_games": s["seat_games"], "win_prob": s["win_prob"], "se": s["se"],
@@ -352,7 +370,7 @@ if not DRY and not a.no_monitor_write:
     state["marks"] = [m for m in marks if (NOW - datetime.datetime.fromisoformat(m["t"])).total_seconds() < 72 * 3600] + [{"t": NOW.isoformat(timespec="seconds"), "bytes": size}]
     state["last_tick"] = NOW.isoformat(timespec="seconds"); atomic(STATE, state)
     atomic(STATUS, {"at": NOW.isoformat(timespec="seconds"), "pool_games": n_pool, "error_games": n_bad, "tables": ntab, "unplayed_before_action": len(unplayed), "action": action, "new_tables": nnew if action else 0,
-                    "generator": {"down_at_tick": gen_down, "last_wrapper_seen": state.get("last_wrapper_seen")}, "window_24h_from": w24["t"] if w24 else None, "window_24h_full": w24_full, "newest": newest, "kicked": man.get("kicked", {}), "alerts": alerts,
+                    "generator": {"down_at_tick": gen_down, "last_wrapper_seen": state.get("last_wrapper_seen")}, "rating": {"kind": a.rating, "recency_halflife_games": a.recency_halflife_games}, "window_24h_from": w24["t"] if w24 else None, "window_24h_full": w24_full, "newest": newest, "kicked": man.get("kicked", {}), "alerts": alerts,
                     "nets": [{k: (None if isinstance(v, float) and v != v else v) for k, v in r.items()} for r in rows]})
     with open(LOG, "a") as f: f.write("\n".join(out_lines) + "\n")
     if alerts:
