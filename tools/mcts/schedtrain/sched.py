@@ -295,6 +295,7 @@ def train(lane, run, snap, counts, opts):
 
 # ---------------------------------------------------------------- warm-start init: current league leader
 LEAGUE_STATUS = os.environ.get("SCHED_LEAGUE_STATUS", f"{D}/nets/netpool-status.json")
+WARM_LEADER = "warm-leader"; WARM_SECOND = "warm-second"      # warm lanes alternate (user 2026-11-25): leader rule / own chain started from the best scratch net
 LEADER_MIN_GAMES = 1000; LEADER_MAX_AGE_H = 3.0
 def _pool_weights(name): return W5F if name.lower() == "w5f" else f"{D}/nets/{name}/weights.t4w"
 def init_compatible(path):
@@ -327,9 +328,58 @@ def resolve_warm_init(previous=None, status_path=None, compat=None, now=None):
             return dict(init=path, net=c["net"], reason=why, league=_lg(c), previous=previous, hysteresis_kept=kept and c is pick)
         slog(f"warm init {c['net']} refused: {r['why']}")
     return fb("candidate incompatible or missing")
-def previous_warm_init():
-    for r in reversed(runs_of("warm-start")):
-        if r.get("init_net") and not r.get("smoke"): return r["init_net"]
+def _warm_runs(path=None):
+    """All real (non-smoke, named) warm-start runs from runs.jsonl, any status, oldest first."""
+    out = []; p = Path(path) if path else ROOT / "runs.jsonl"
+    if p.exists():
+        for l in open(p):
+            try: r = json.loads(l)
+            except Exception: continue
+            if r.get("lane") == "warm-start" and r.get("name") and not r.get("smoke"): out.append(r)
+    return out
+def lineage_of(r): return r.get("lineage") or WARM_LEADER      # runs from before 2026-11-25 carry no tag: they were all the leader rule
+def previous_warm_init(runs=None):
+    """init net of the last COMPLETED leader-lineage run (hysteresis memory of lineage A only; second-lineage runs do not count)."""
+    for r in reversed(_warm_runs() if runs is None else runs):
+        if r.get("status") == "ok" and lineage_of(r) == WARM_LEADER and r.get("init_net"): return r["init_net"]
+def next_warm_lineage(runs=None):
+    """Alternate on the lineage tag of the last completed (status ok) warm run: leader -> second -> leader ...; no completed run -> leader."""
+    for r in reversed(_warm_runs() if runs is None else runs):
+        if r.get("status") == "ok": return WARM_SECOND if lineage_of(r) == WARM_LEADER else WARM_LEADER
+    return WARM_LEADER
+def best_scratch_net(status_path=None, now=None):
+    """Highest league win prob among scratch-* nets with >= 1000 seat games (same floors as the leader rule), else None. Returns the status row."""
+    try:
+        st = json.load(open(status_path or LEAGUE_STATUS)); age = ((now or now_berlin()) - dt.datetime.fromisoformat(st["at"])).total_seconds() / 3600
+    except Exception: return None, "status unreadable"
+    if age > LEADER_MAX_AGE_H: return None, f"status stale ({age:.1f} h old)"
+    c = [n for n in st["nets"] if n["net"].startswith("scratch-") and n["seat_games"] >= LEADER_MIN_GAMES and n["net"] not in (st.get("kicked") or {}) and n.get("status") != "kicked"]
+    return (max(c, key=lambda n: n["win_prob"]), None) if c else (None, "no scratch net with >= 1000 seat games")
+def resolve_second_init(runs=None, status_path=None, compat=None, now=None, weights_exist=os.path.exists):
+    """Second lineage: init = output of the previous second-lineage run (diverges from the leader chain); if there is none, or it failed / its weights are missing /
+    incompatible, the best scratch net by the league rating (W5f as the last resort). Same dict shape as resolve_warm_init."""
+    compat = compat or init_compatible; runs = _warm_runs() if runs is None else runs
+    prev = next((r for r in reversed(runs) if lineage_of(r) == WARM_SECOND), None)
+    why_scratch = "first second-lineage run" if prev is None else None
+    if prev is not None:
+        path = _pool_weights(prev["name"])
+        if prev.get("status") != "ok": why_scratch = f"previous second-lineage run {prev['name']} failed"
+        elif not weights_exist(path): why_scratch = f"previous second-lineage run {prev['name']} has no weights"
+        else:
+            r = compat(path)
+            if r["ok"]: return dict(init=path, net=prev["name"], reason=f"second lineage: previous second-lineage output {prev['name']}", league=None, previous=prev["name"], hysteresis_kept=False)
+            why_scratch = f"previous second-lineage output {prev['name']} refused ({r['why']})"
+    best, err = best_scratch_net(status_path, now)
+    if best is not None:
+        path = _pool_weights(best["net"]); r = compat(path) if weights_exist(path) else {"ok": False, "why": "weights file missing"}
+        if r["ok"]: return dict(init=path, net=best["net"], reason=f"second lineage: {why_scratch}; best scratch net {best['net']} {100*best['win_prob']:.1f} %", league=_lg(best), previous=prev["name"] if prev else None, hysteresis_kept=False)
+        err = f"{best['net']} refused: {r['why']}"
+    return dict(init=W5F, net="W5f", reason=f"fallback W5f: second lineage: {why_scratch}; no usable scratch net ({err})", league=None, previous=prev["name"] if prev else None, hysteresis_kept=False)
+def choose_warm_init(runs=None, status_path=None, compat=None, now=None):
+    """-> (lineage, init dict). Alternates the two warm lineages; see module notes."""
+    runs = _warm_runs() if runs is None else runs; lin = next_warm_lineage(runs)
+    if lin == WARM_SECOND: return lin, resolve_second_init(runs, status_path, compat, now)
+    return lin, resolve_warm_init(previous_warm_init(runs), status_path, compat, now)
 
 # ---------------------------------------------------------------- evaluation
 def held(lane, run, smoke):
@@ -564,7 +614,8 @@ def report(run, rec):
     L = [f"# {rec['name']} ({rec['lane']}){' SMOKE' if rec.get('smoke') else ''}", "",
          f"status {rec['status']}; {rec['started']} -> {rec.get('ended')}; wall {rec.get('wall_minutes')} min; load {rec.get('load_start')} -> {rec.get('load_end')}", "",
          f"* init: {tr.get('init', rec.get('init'))} ({rec.get('init_reason', 'W5f warm start')})",
-         *([f"* scratch lineage {rec['lineage']} (parent {rec.get('parent')}, init kind {rec.get('init_kind')})"] if rec.get('lineage') else []),
+         *([f"* scratch lineage {rec['lineage']} (parent {rec.get('parent')}, init kind {rec.get('init_kind')})"] if rec.get('lineage') and rec['lane'] == "scratch" else []),
+         *([f"* warm lineage {rec['lineage']} ({'alternates with warm-second: init = league leader by the opponent-fit rating' if rec['lineage'] == WARM_LEADER else 'alternates with warm-leader: init = previous warm-second output, first/failed -> best scratch net'}); init {rec.get('init_net')}"] if rec['lane'] == "warm-start" else []),
          *([f"* init net {rec['init_net']}: league win {100*rec['init_league']['win_prob']:.2f} % +- {100*rec['init_league']['se']:.2f}, {rec['init_league']['seat_games']} seat games; previous init {rec.get('init_previous')}; hysteresis kept previous: {rec.get('init_hysteresis_kept')}"] if rec.get('init_league') else
            ([f"* init net {rec['init_net']} (no league data); previous init {rec.get('init_previous')}"] if rec.get('init_net') else [])),
          "* comparison reference stays W5f (held deltas, prior-only pairing) whatever the init",
@@ -620,8 +671,8 @@ def do_run(lane, name, a):
             rec.update(init=init, init_reason=why, init_kind="random" if init.startswith("scratch:") else "continue", parent=parent, lineage=lineage,
                        budget_estimate=f"{(a.samples or s) / 1e6:.0f}M samples at {rate / 1e6:.2f}M samples/h -> {(a.samples or s) / rate:.1f} h training on 1 thread, safety stop {stop_min / 60:.1f} h")
         if lane == "warm-start":
-            wi = resolve_warm_init(previous_warm_init()); opts["warm_init"] = wi
-            rec.update(init=wi["init"], init_net=wi["net"], init_reason=wi["reason"], init_league=wi["league"], init_previous=wi["previous"], init_hysteresis_kept=wi["hysteresis_kept"])
+            lin, wi = choose_warm_init(); opts["warm_init"] = wi
+            rec.update(lineage=lin, init=wi["init"], init_net=wi["net"], init_reason=wi["reason"], init_league=wi["league"], init_previous=wi["previous"], init_hysteresis_kept=wi["hysteresis_kept"])
         if a.smoke: opts.update(samples=40_000 if lane == "warm-start" else 20_000, max_minutes=20)
         if a.samples:
             opts["samples"] = a.samples
@@ -742,7 +793,7 @@ def status():
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["tick", "launch", "run", "stop", "enable", "status"])
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["tick", "launch", "run", "stop", "enable", "status", "warm-init"])
     ap.add_argument("lane", nargs="?", choices=list(LANES)); ap.add_argument("name", nargs="?")
     ap.add_argument("--smoke", action="store_true"); ap.add_argument("--no-th-exclude", action="store_true")
     ap.add_argument("--sources", choices=["v5family", "v5d-only"], default="v5family"); ap.add_argument("--samples", type=int, default=0)
@@ -755,6 +806,7 @@ if __name__ == "__main__":
     if a.cmd == "tick": tick(a)
     elif a.cmd == "launch": launch(a.lane, a)
     elif a.cmd == "run": do_run(a.lane, a.name, a)
+    elif a.cmd == "warm-init": print(json.dumps(dict(zip(("lineage", "init"), choose_warm_init())), indent=1))   # read-only dry run: which lineage + init the next warm run would get
     elif a.cmd == "stop": stop()
     elif a.cmd == "enable": enable()
     else: status()

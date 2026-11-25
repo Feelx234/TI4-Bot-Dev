@@ -197,3 +197,11 @@ User decision 2026-11-22: up to two scratch runs may be alive together. The dail
 * **`tick --check`** now prints every lane as `alive N of LIMIT allowed: <all alive runs with pids>`, then the decision (`LAUNCH scratch-YYYYMMDD` or `SKIP: 2 of 2 scratch runs alive (...)`); it still writes nothing.
 * **Box load.** 16 cores. Planned: scratch 1 training thread each (2 total, nice 10), warm 2 threads (nice 10, 6-hourly, ~90 min), generator 14 workers = up to 18 busy threads on 16 cores, plus eval stages (1 worker per scratch run; the warm eval 2 workers) when they run. Load average was already 17.4 with one scratch + one warm + the generator + a Python job before this change. Everything training-side is nice 10, so the generator and the interactive work keep priority, and the cost is slower scratch/warm steps (the scratch rate may drop below 3.9M/h; 160M samples then needs more than 41 h and the 1.1 safety stop, about 45 h, is the cap). Rule of thumb: if the generator should stay at full speed, lower its workers by 2 while two scratch runs are alive.
 * **Calendar.** At about 41-47 h per run, a run started at 12:00 day D is finished around 05:00-11:00 on D+2, i.e. before the D+2 slot or only just: normally 1-2 runs alive and a launch every day. A SKIP (and a one-day gap) only happens if a run takes more than 48 h, which the safety stop makes unlikely (but not impossible: snapshot + eval come on top of the ~45 h cap).
+
+## Two alternating warm lineages (2026-11-25)
+
+Consecutive warm starts alternate on the lineage tag (`lineage` in runs.jsonl and report.md) of the last completed warm run (untagged older runs count as `warm-leader`):
+`warm-leader` = the league-leader init rule above (hysteresis memory only from leader runs); `warm-second` = its own chain: first init is the best `scratch-*` net by league
+win prob (same floors: >= 1000 seat games, not kicked, status < 3 h), afterwards the previous warm-second run's output; if that run failed / has no weights / is incompatible, back to the
+best scratch net (W5f as last resort). League entry, the "latest 4 warm" pool rule and the W5f comparison are unchanged. A failed run does not flip the parity. Dry run:
+`python3 tools/mcts/schedtrain/sched.py warm-init`; test: `python3 tools/mcts/tests/test_sched_warm_lineages.py`.
