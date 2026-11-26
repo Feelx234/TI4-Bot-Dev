@@ -52,11 +52,11 @@ BLOCK_SIZE = 2_000                  # per run: prior-only [0,480), 64/16 screen 
 OFF_PRIOR, OFF_SCREEN, OFF_FOUR = 0, 480, 1440
 BENCH_TRAIN_STAGES = ("screen-net", "screen-w5f", "four-net")   # screen stages: kept so OLD blocks stay in the training snapshot; prior-only (sims 1/1) games are recorded but not trained on: their policy target is the net's own prior
 PRIOR_SHARD_DAYS = 2                # prior-only shards are deleted this many days after the block finished (results + tables stay)
-BENCH_RECORD_MIN_FREE_GB = 33       # below this a stage plays unrecorded (logged)
+BENCH_RECORD_MIN_FREE_GB = 12       # below this a stage plays unrecorded (logged)
 FOUR_NET_GAMES = 240                # multiple of 24 (every net in every seat equally often)
 REC_ENV = dict(MCTS_RECORD_FEATURES="5", MCTS_RECORD_KINDS="22")
 KEEP_PER_LANE = 3
-DISK_MIN_GB = 30
+DISK_MIN_GB = 8
 
 
 def now_berlin(): return dt.datetime.now(BERLIN)
