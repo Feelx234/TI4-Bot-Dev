@@ -4,7 +4,7 @@
 #   H   : 30 held games at 1x (256/64) -> position set of part (a), reference targets (4096/1024 x 4 repeats), held-out set of the nets
 #   (a) : the same rows searched at 256/64, 512/128, 1024/256 (4 repeats each, salts 1-4) 2048/512 and 4096/1024 (4 repeats = reference)
 #   arms: W5f x2 + 2 rule bots v10, N=250 games at 1x, 2x (512/128), 4x (1024/256); then 750 more games at 1x (equal compute to 4x: 1000 games)
-#   nets: warm from W5f, 300k samples, same recipe (train_budget.sh); held CE vs the reference; prior-only 960-seed bench (net seat + 3 rule bots v10)
+#   nets: warm from W5f, 300k samples, same recipe (train_budget.sh); held CE vs the reference; prior-only 640-seed bench (net seat + 3 rule bots v10)
 set -u
 T=$(dirname "$(readlink -f "$0")"); B=/root/deploytmp/budget-targets; P=/root/mcts-venv/bin/python; PY=/root/deploytmp/reanalyse/py
 RA=$B/mcts_reanalyse; W=/root/deploytmp/reach/nets/reach-w5f/weights.t4w
@@ -49,13 +49,13 @@ train_arm() { # NAME SEEDS SRC
   stage reshard-$1 reshard $3 $2 $B/data/train-$1 t && stage train-$1 bash $T/train_budget.sh $1 $B/data/train-$1 300000; }
 bench_net() { # NAME NET
   local n=$1 net=$2
-  $P $T/mk_bench.py $B/bench/$n.tables.jsonl $n $net 960
+  $P $T/mk_bench.py $B/bench/$n.tables.jsonl $n $net 640
   TI4_MCTS_CARD_SET=te TI4_REACH_CACHE=1 nice -n 5 /root/deploytmp/diversity/bin-speed/mcts_tables --tables $B/bench/$n.tables.jsonl --out $B/bench/$n.jsonl --workers 4 \
     --bot-version 10 --no-support-trade --rule-leadership-multi --game-timeout 1200 --max-decisions 15000 2>> $B/bench/$n.log
 }
 heldeval() { # names...
   local specs=("$W:W5f"); for n in "$@"; do specs+=("$B/nets/$n/weights.t4w:$n"); done
-  TI4_PY=$PY TI4_FEATURE_VERSION=5 THREADS=4 nice -n 5 $P $T/../reanalyse/held_eval.py $B/eval/held-$(echo "$@" | tr ' ' '+').json $B/data/held-deep $B/data/held-orig "${specs[@]}" \
+  TI4_PY=$PY TI4_FEATURE_VERSION=5 THREADS=4 nice -n 5 $P $T/../reanalyse/held_eval.py $B/eval/held-$(echo "$@" | tr ' ' '+').json $B/data/held-deep $B/gen/H/shards "${specs[@]}" \
     > $B/eval/held-$(echo "$@" | tr ' ' '+').out 2>&1
 }
 

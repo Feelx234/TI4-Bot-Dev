@@ -36,6 +36,8 @@ def load(run):
 
 runs = {}
 for run in sorted(glob.glob(os.path.join(root, "b*-s*"))):
+    if not os.path.isdir(run):
+        continue
     b = int(os.path.basename(run)[1:].split("-")[0])
     runs.setdefault(b, []).append(load(run))
 for b in runs:
@@ -64,14 +66,14 @@ def stats(rep, ref_reps, loo):
                 ag.append(float(np.argmax(pis[i]) == np.argmax(m))); ms.append(float(m[np.argmax(pis[i])]))
             agree, mass = float(np.mean(ag)), float(np.mean(ms))
             tv = float(np.mean([0.5 * np.abs(norm(np.mean([p for j, p in enumerate(pis) if j != i], 0)) - pis[i]).sum() for i in range(len(pis))]))
-            vb = vm = 0.0
+            vb = vm = 0.0; tvs1 = tv; agm = agree
         else:
             m = norm(np.mean([norm(r[key][1]) for r in ref_reps], 0))
             agree = float(np.mean([np.argmax(p) == np.argmax(m) for p in pis])); mass = float(np.mean([m[np.argmax(p)] for p in pis]))
-            tv = float(0.5 * np.abs(norm(np.mean(pis, 0)) - m).sum())
+            tv = float(0.5 * np.abs(norm(np.mean(pis, 0)) - m).sum()); tvs1 = float(np.mean([0.5 * np.abs(p - m).sum() for p in pis])); agm = float(np.argmax(np.mean(pis, 0)) == np.argmax(m))
             rvm = np.mean([r[key][2] for r in ref_reps]); vb = float(vs.mean() - rvm); vm = abs(vb)
         sa = [float(np.argmax(a) == np.argmax(b)) for a, b in itertools.combinations(pis, 2)]
-        out_rows[key] = (kind, agree, mass, float(np.mean(sa)), tv, float(vs.std(ddof=1)) if len(vs) > 1 else 0.0, vb, vm)
+        out_rows[key] = (kind, agree, mass, float(np.mean(sa)), tv, float(vs.std(ddof=1)) if len(vs) > 1 else 0.0, vb, vm, tvs1, agm)
     summary = {}
     for g, kinds in GROUPS.items():
         sel = [v for v in out_rows.values() if kinds is None or v[0] in kinds]
@@ -79,7 +81,7 @@ def stats(rep, ref_reps, loo):
             continue
         a = np.array([v[1:] for v in sel])
         n = len(a)
-        summary[g] = {"n": n, **{name: [round(float(a[:, i].mean()), 4), round(float(a[:, i].std(ddof=1) / np.sqrt(n)), 4)] for i, name in enumerate(["agree_ref", "ref_mass", "self_agree", "tv_mean", "v_std", "v_bias", "v_mae"])}}
+        summary[g] = {"n": n, **{name: [round(float(a[:, i].mean()), 4), round(float(a[:, i].std(ddof=1) / np.sqrt(n)), 4)] for i, name in enumerate(["agree_ref", "ref_mass", "self_agree", "tv_mean", "v_std", "v_bias", "v_mae", "tv_single", "agree_mean"])}}
     return summary, out_rows
 
 
@@ -92,10 +94,10 @@ for b in budgets:
         continue
     res[str(b)], per_row[b] = stats(runs[b], ref_reps, False)
 json.dump(res, open(out, "w"), indent=1)
-print(f"{'budget':28} {'group':14} {'n':>4} {'agree_ref':>10} {'ref_mass':>10} {'self_agree':>11} {'tv_mean':>9} {'v_std':>9} {'v_bias':>9} {'v_mae':>9}")
+print(f"{'budget':28} {'group':14} {'n':>4} {'agree_ref':>10} {'ref_mass':>10} {'self_agree':>11} {'tv_mean':>9} {'v_std':>9} {'v_bias':>9} {'v_mae':>9} {'tv_single':>9} {'agree_mean':>10}")
 for name, summ in res.items():
     if not isinstance(summ, dict) or "all" not in summ:
         continue
     for g, s in summ.items():
         f = lambda k: f"{s[k][0]:.3f}+-{s[k][1]:.3f}"
-        print(f"{name:28} {g:14} {s['n']:4d} {f('agree_ref'):>10} {f('ref_mass'):>10} {f('self_agree'):>11} {f('tv_mean'):>9} {f('v_std'):>9} {f('v_bias'):>9} {f('v_mae'):>9}")
+        print(f"{name:28} {g:14} {s['n']:4d} {f('agree_ref'):>10} {f('ref_mass'):>10} {f('self_agree'):>11} {f('tv_mean'):>9} {f('v_std'):>9} {f('v_bias'):>9} {f('v_mae'):>9} {f('tv_single'):>9} {f('agree_mean'):>10}")
