@@ -40,7 +40,7 @@ ap.add_argument("--prior-sd", type=float, default=float(os.environ.get("NETPOOL_
 ap.add_argument("--recency-halflife-games", type=float, default=float(os.environ.get("NETPOOL_RECENCY_HALFLIFE_GAMES", "0")), help="0 = off (default). Weights a game by 0.5**(age/H), age in pool games (file order); applies to --rating flat and opponent-fit")
 ap.add_argument("--stop-wait", type=int, default=600, help="seconds to wait for the generator to stop after SIGTERM")
 ap.add_argument("--launch-wait", type=int, default=90, help="seconds to wait before checking that the relaunched generator runs")
-ap.add_argument("--gen-cwd", default="/root/wt/core-mcts-hung-games-1"); ap.add_argument("--min-free-gb", type=float, default=30.5)
+ap.add_argument("--gen-cwd", default="/root/wt/core-mcts-hung-games-1"); ap.add_argument("--min-free-gb", type=float, default=10.5)
 a = ap.parse_args()
 sys.path.insert(0, HERE); import league_weights as LW
 a.rating = a.rating or LW.default_rating(os.path.dirname(a.manifest))
@@ -292,7 +292,7 @@ def apply(action, nnew):
         if r.returncode: alert("make_netpool.py failed: " + r.stderr[-300:]); return
         say("batch: " + r.stderr.strip().splitlines()[0])
     tsz = os.path.getsize(a.tables) / 1e9
-    if free_gb() - 1.2 * tsz < a.min_free_gb: alert(f"disk: {free_gb():.1f} GB free, tables file {tsz * 1000:.0f} MB, generator stops below 30 GB: no tables rewrite this tick"); return
+    if free_gb() - 1.2 * tsz < a.min_free_gb: alert(f"disk: {free_gb():.1f} GB free, tables file {tsz * 1000:.0f} MB, generator stops below 10 GB: no tables rewrite this tick"); return
     # the live generator (only for the live tables path)
     gpid = None; env = {}; cwd = a.gen_cwd; binp = f"{D}/bin-speed/mcts_tables"
     if LIVE:
