@@ -35,6 +35,11 @@ name = "replay_extract"
 path = "src/bin/replay_extract.rs"
 
 [[bin]]
+name = "mcts_reanalyse"
+path = "src/bin/mcts_reanalyse.rs"
+required-features = ["tools"]
+
+[[bin]]
 name = "playlog"
 path = "src/bin/playlog.rs"
 
