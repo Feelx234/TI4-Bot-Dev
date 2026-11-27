@@ -9,7 +9,9 @@ sys.path.insert(0, "/root/deploytmp/reanalyse/py")
 from ti4mcts.stream import TREE_KINDS
 
 ev, rows = sys.argv[1], sys.argv[2]
-Z = [np.load(f"{ev}/rows-s{k}.npz") for k in range(3)]
+import os
+PFX = os.environ.get("PFX", "rows-s")  # rows8192-s: the uncapped reference
+Z = [np.load(f"{ev}/{PFX}{k}.npz") for k in range(3)]
 ARMS = ["1x-N", "2x-N", "4x-N", "1x-2N", "1x-4N"]
 nm = lambda a, k: a if k == 0 else f"{a}-s{k}"
 games = np.array([s for s, _ in sorted(tuple(map(int, l.split())) for l in open(rows) if l.strip())])

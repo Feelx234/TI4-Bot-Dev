@@ -42,5 +42,5 @@ stage bench-h2h-1x-4N bench_h2h 1x-4N $B/nets/1x-4N/weights.t4w
 for a in $ARMS; do stage bench-h2h-$a-s1 bench_h2h $a-s1 $B/nets/$a-s1/weights.t4w 1920; done
 stage build-nodes build_nodes
 stage deepref deepref
-for a in 1x-N 2x-N 4x-N; do stage bench-h2h-$a-s2 bench_h2h $a-s2 $B/nets/$a-s2/weights.t4w 1920; done
+bash $T/controls.sh
 log "phase3 finished"
