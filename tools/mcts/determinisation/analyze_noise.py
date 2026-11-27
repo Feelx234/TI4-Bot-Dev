@@ -71,6 +71,16 @@ def boot(per_row, sel, num_den=None):
     return m, float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))
 
 
+def rboot(num, den, sel):
+    """Ratio of means (sum num / sum den over sel rows) with a cluster bootstrap over games, as text."""
+    n_ = np.where(np.isnan(num), 0, num); d_ = np.where(np.isnan(den), 0, den)
+    sn = np.array([n_[IDX[x]][sel[IDX[x]]].sum() for x in games]); sd = np.array([d_[IDX[x]][sel[IDX[x]]].sum() for x in games])
+    bs = []
+    for _ in range(1000):
+        q = rng.integers(0, len(games), len(games)); bs.append(sn[q].sum() / sd[q].sum())
+    return f"{sn.sum()/sd.sum():.2f} [{np.percentile(bs,2.5):.2f},{np.percentile(bs,97.5):.2f}]"
+
+
 def stack(reps):
     """reps: list of run dicts -> P[n_rep][row] list of vectors, V[n_rep, row]."""
     P = [[r[k][1] for r in reps] for k in KEYS]  # per row: list of vectors
@@ -242,6 +252,30 @@ if len(O256) >= 4 and len(A256) >= 4:
         ags_s[i] = np.mean([np.argmax(A256[j][k][1]) == np.argmax(mean_pol([A256[x] for x in range(n2) if x != j], k)) for j in range(n2)])
     sel = gsel("all")
     lines.append("One search against the mean of the other searches of its own arm (256/64, all-else-varied): oracle TV %s agree %s ; sampled TV %s agree %s\n" % (fmt(boot(tvs, sel)), fmt(boot(ags, sel), True), fmt(boot(tvs_s, sel)), fmt(boot(ags_s, sel), True)))
+
+# Hidden-state BIAS: sampled-determinisation mean vs oracle mean, noise-corrected. For independent sets S (n_s searches) and O (n_o):
+# E||mean S - mean O||^2 = bias^2 + V_s/n_s + V_o/n_o (V = total policy variance of ONE search), so bias^2 = d2 - V_s/n_s - V_o/n_o.
+lines.append("\n## Hidden-state bias: mean policy of sampled determinisations vs mean policy of oracle (true hidden state) searches, noise-corrected\n")
+lines.append("| budget | n sampled / n oracle | single-search variance (sampled) | single-search variance (oracle) | squared distance of the two means | bias^2 (corrected) | bias^2 / single-search variance (sampled; ratio of means) | argmax agreement of the two means % |")
+lines.append("|---|---|---|---|---|---|---|---|")
+for b in (128, 256, 1024):
+    S = [r for i, r in runs_of("all-three-varied", b) if i >= 1]
+    O = [r for i, r in runs_of("oracle-hidden-state-all-else-varied", b) if i >= 1]
+    if len(S) < 4 or len(O) < 4:
+        continue
+    ns, no = len(S), len(O)
+    d2 = np.zeros(len(KEYS)); vs_ = d2.copy(); vo_ = d2.copy(); ag = d2.copy()
+    for i, k in enumerate(KEYS):
+        ps = np.array([r[k][1] for r in S]); po = np.array([r[k][1] for r in O])
+        vs_[i] = ((ps - ps.mean(0)) ** 2).sum() / (ns - 1); vo_[i] = ((po - po.mean(0)) ** 2).sum() / (no - 1)
+        d2[i] = ((ps.mean(0) - po.mean(0)) ** 2).sum(); ag[i] = float(np.argmax(ps.mean(0)) == np.argmax(po.mean(0)))
+    bias2 = d2 - vs_ / ns - vo_ / no
+    for g in GROUPS:
+        sel = gsel(g)
+        if g not in ("all", "menu+activate", "draft", "move", "closing", "secondary"):
+            continue
+        lines.append(f"| {b}/{b//4} {g} | {ns} / {no} | {fmt(boot(vs_, sel))} | {fmt(boot(vo_, sel))} | {fmt(boot(d2, sel))} | {fmt(boot(bias2, sel))} | {rboot(bias2, vs_, sel)} | {fmt(boot(ag, sel), True)} |")
+lines.append("")
 
 # equal total sims: K x (B/K)
 lines.append("\n### Equal total simulations (1024 per target): K determinisations x 1024/K sims each, mean policy vs the 8192 reference\n")
