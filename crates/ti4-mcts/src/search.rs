@@ -138,7 +138,8 @@ impl Default for Config {
             gumbel_scale: 1.0,
             non_root: NonRoot::Gumbel,
             chance_min_p: 0.01,
-            max_nodes: 2048,
+            // TI4_MAX_NODES (budget study, docs/MCTS_BUDGET_TARGETS.md): the tree cap; unset = 2048 as always. Sims beyond the cap are not expanded.
+            max_nodes: std::env::var("TI4_MAX_NODES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
             max_reuse_nodes: 1536,
             reuse: true,
             max_time: None,

@@ -11,4 +11,4 @@ cd $R/py
 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=3 TI4_FEATURE_VERSION=5 nice -n 5 /root/mcts-venv/bin/python -m ti4mcts.selfplay_train \
   --init $W --selfplay $TRAIN --held-selfplay $B/data/held-orig --imitation $F/data/v7-train --held-imitation $F/data/v7-held \
   --out $OUT --samples $SAMPLES --ratio 1000000000 --new-repeat 1 --lr 3e-4 --threads 3 --imit-search-frac 0.10 --imit-keep-frac 0.05 \
-  --im-held-records 0 --im-held-shards 2 --seed 0 --ckpt-minutes 12 --resume > $B/nets/$NAME.log 2>&1
+  --im-held-records 0 --im-held-shards 2 --seed ${SEED:-0} --ckpt-minutes 12 --resume > $B/nets/$NAME.log 2>&1
