@@ -58,6 +58,32 @@ impl Determinize for PerfectInformation {
     }
 }
 
+/// Study knobs (docs/MCTS_DETERMINISATION_NOISE.md), read once from the environment; unset = the unchanged default behaviour.
+///
+/// A search has three random streams: (a) the root determinisation (hidden decks redrawn), (b) the chance rolls and rule-bot seeds inside
+/// the tree (all derived from the root node key), (c) the Gumbel root noise. By default (a) and (c) are consecutive draws of one stream
+/// `SearchRng::at(seed, [decision, actor, root])` and (b) is keyed by `seed ^ decision` too, so one seed changes all three together.
+/// `TI4_NOISE_SPLIT=1` separates them: the base seed then drives nothing but the `full` draw, and `TI4_SALT_DET` / `TI4_SALT_GUMBEL` /
+/// `TI4_SALT_CHANCE` (u64, default 0) each select one stream independently. `TI4_ORACLE=1` determinises with the real hidden state
+/// ([`PerfectInformation`]: a cheat, for the study only).
+#[derive(Debug, Clone, Copy)]
+pub struct NoiseKnobs {
+    pub split: bool,
+    pub det: u64,
+    pub gumbel: u64,
+    pub chance: u64,
+    pub oracle: bool,
+}
+
+pub fn noise_knobs() -> &'static NoiseKnobs {
+    static K: std::sync::OnceLock<NoiseKnobs> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let g = |n: &str| std::env::var(n).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let mix = |x: u64| x.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        NoiseKnobs { split: g("TI4_NOISE_SPLIT") != 0, det: mix(g("TI4_SALT_DET")), gumbel: mix(g("TI4_SALT_GUMBEL")), chance: mix(g("TI4_SALT_CHANCE")), oracle: g("TI4_ORACLE") != 0 }
+    })
+}
+
 /// Counts of the agent's questions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -192,7 +218,18 @@ impl MctsAgent {
         let round_now = pos.round();
         let max_vp = pos.vp().iter().copied().max().unwrap_or(0);
         let budget = self.cfg.budget_at(kind, full, round_now, max_vp >= 7);
-        let mut root_pos = self.determinizer.root(pos, choice.actor, &mut rng);
+        let knobs = noise_knobs();
+        let mut root_pos = if knobs.oracle {
+            PerfectInformation.root(pos, choice.actor, &mut rng)
+        } else if knobs.split {
+            let mut det_rng = SearchRng::at(self.cfg.seed ^ knobs.det, &[decisions, u64::from(actor), 0x6465_7465]);
+            self.determinizer.root(pos, choice.actor, &mut det_rng)
+        } else {
+            self.determinizer.root(pos, choice.actor, &mut rng)
+        };
+        if knobs.split {
+            rng = SearchRng::at(self.cfg.seed ^ knobs.gumbel, &[decisions, u64::from(actor), 0x6775_6d62]);
+        }
         // A safety net: a determinised scoring question once refused options the game takes (about 2 searches per self-play game:
         // the redealt secrets made a seat the status window had skipped scoreable). Fixed in `determinize` (the draw is conditioned on
         // the stop's question, docs/L8_2_RESUME.md); still checked here on the candidates' picks and counted (`Counts::undetermined`).
@@ -244,7 +281,7 @@ impl MctsAgent {
             _ => self.eval.as_mut(),
         };
         let reused_n = reused.as_ref().map(|t| t.node(t.root).n);
-        let fresh_key = child_key(self.cfg.seed ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
+        let fresh_key = child_key(self.cfg.seed ^ if knobs.split { knobs.chance } else { 0 } ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
         let tree = match reused {
             Some(mut t) => {
                 stats.reused += 1;
