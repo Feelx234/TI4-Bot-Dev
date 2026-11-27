@@ -1,0 +1,30 @@
+{
+ "init": "/root/deploytmp/reach/nets/reach-w5f/weights.t4w",
+ "generations": [
+  "/root/deploytmp/budget-targets/data/train-1x-N"
+ ],
+ "train_shards": 13,
+ "held_selfplay": [
+  "/root/deploytmp/budget-targets/data/held-orig/e07600000",
+  "/root/deploytmp/budget-targets/data/held-orig/e07600021"
+ ],
+ "new_records": 23733,
+ "samples": 300000,
+ "steps": 1171,
+ "selfplay_samples": 239263,
+ "imitation_samples": 42634,
+ "lr": 0.0003,
+ "imit_frac": 0.25,
+ "imit_by_kind": {
+  "search_frac": 0.1,
+  "keep_frac": 0.05,
+  "keep_kinds": [
+   "move",
+   "closing"
+  ]
+ },
+ "train_loss": 1.892286724356074,
+ "train_policy": 0.99968011703988,
+ "train_value": 0.8895460483765215,
+ "seconds": 163.4
+}

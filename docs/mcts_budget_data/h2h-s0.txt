@@ -1,0 +1,5 @@
+h2h-1x-N.jsonl                       n= 3840 net-seat win share  49.6 % +- 1.6   VP diff +0.06 +- 0.09
+h2h-2x-N.jsonl                       n= 3840 net-seat win share  40.7 % +- 1.6   VP diff -0.75 +- 0.09
+h2h-4x-N.jsonl                       n= 3840 net-seat win share  45.3 % +- 1.6   VP diff -0.44 +- 0.09
+h2h-1x-2N.jsonl                      n= 3840 net-seat win share  46.5 % +- 1.6   VP diff -0.22 +- 0.09
+h2h-1x-4N.jsonl                      n= 3840 net-seat win share  46.7 % +- 1.6   VP diff -0.29 +- 0.09
