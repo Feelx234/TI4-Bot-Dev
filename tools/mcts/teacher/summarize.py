@@ -68,8 +68,8 @@ def shards_ok(d):
     return n, bad
 
 
-def pi_rows(d):
-    """Policy-target rows (sum of each row of pi over its mask) as a sanity check."""
+def pi_rows(d, stats=None):
+    """Policy-target rows (sum of each row of pi over its mask) as a sanity check; `stats` (a list) gets (entropy nats, max) per row."""
     sums = []
     for sd in glob.glob(os.path.join(d, "shards", "*")):
         f, o = os.path.join(sd, "pi.npy.gz"), os.path.join(sd, "opt_off.npy.gz")
@@ -77,12 +77,17 @@ def pi_rows(d):
             pi = np.load(io.BytesIO(gzip.decompress(open(f, "rb").read()))).astype(np.float64)
             off = np.load(io.BytesIO(gzip.decompress(open(o, "rb").read()))).astype(np.int64)
             sums.extend(np.add.reduceat(pi, off[:-1]).tolist() if len(off) > 1 else [])
+            if stats is not None:
+                for a, b in zip(off[:-1], off[1:]):
+                    p = pi[a:b]
+                    q = p[p > 0]
+                    stats.append((float(-(q * np.log(q)).sum()), float(p.max()) if len(p) else 1.0))
     return np.array(sums)
 
 
 def cost(dirs):
-    print("| arm | games | errors | finished | CPU-s/game | searched decisions/game | CPU-ms/searched decision | sims/searched decision | records | shard files (bad) | pi row sum min-max |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| arm | games | errors | finished | CPU-s/game | searched decisions/game | CPU-ms/searched decision | sims/searched decision | records | shard files (bad) | pi row sum min-max | target entropy (nats) | one-hot targets (max > 0.99) |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for d in dirs:
         r = results(d)
         g = len(r)
@@ -93,10 +98,13 @@ def cost(dirs):
         recs = sum(x.get("records", 0) for x in r.values())
         c = cpu(d)
         n, bad = shards_ok(d)
-        ps = pi_rows(d)
+        st = []
+        ps = pi_rows(d, st)
+        ent = np.mean([e for e, _ in st]) if st else float("nan")
+        oh = np.mean([m > 0.99 for _, m in st]) if st else float("nan")
         spd = f"{sum(sims) / searched:.0f}" if sims else "-"
         prange = f"{ps.min():.3f}-{ps.max():.3f}" if len(ps) else "-"
-        print(f"| {os.path.basename(d.rstrip('/'))} | {g} | {err} | {fin} | {c / g:.0f} | {searched / g:.0f} | {1000 * c / max(searched, 1):.0f} | {spd} | {recs} | {n} ({bad}) | {prange} |")
+        print(f"| {os.path.basename(d.rstrip('/'))} | {g} | {err} | {fin} | {c / g:.0f} | {searched / g:.0f} | {1000 * c / max(searched, 1):.0f} | {spd} | {recs} | {n} ({bad}) | {prange} | {ent:.3f} | {100 * oh:.1f} % |")
 
 
 if __name__ == "__main__":
