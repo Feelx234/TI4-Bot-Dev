@@ -35,6 +35,13 @@
 //! | `wmove` | `1`: drop "done moving" at the own seat's movement step while the activation would stay dead (`crate::waste::done_moving_dead`) | `0` |
 //! | `wdip` | `1`: drop the paid Diplomacy follow when the readied planets cannot be spent this round (`crate::waste::diplomacy_no_outlet`) | `0` |
 //! | `tokv` | leaf shaping: win share per tactical + strategy token the own seat holds at the leaf | `0` (off) |
+//! | `nodes` | the tree cap per search (overrides `TI4_MAX_NODES`) | `2048` |
+//! | `cvisit`, `cscale` | `sigma`'s constants of the improved policy (root pick, target, selection below the root) | `50`, `1` |
+//! | `kavg` | K-averaged search: K independent searches per searched decision, budget split K ways, averaged improved policy played and recorded ([`crate::kavg`]) | off |
+//! | `kmul` | per-search budget multiplier of `kavg` (`kavg=4,kmul=4`: four full-budget searches) | `1` |
+//! | `kavgk` | the kinds `kavg` averages (`menu+activate`, or `-draft`: every kind but draft) | all |
+//! | `kpick` | `sample` (Gumbel-max of the averaged policy over the visited candidates, scale `gumbel`) or `argmax` | `sample` |
+//! | `ens` | `PATH+PATH+..`: more nets of the same layout; priors (probability mean) and values averaged with `net=` ([`crate::eval::Ensemble`]) | off |
 //! | `mode` | `round`: the round-deep search ([`crate::round`]; its keys `k`, `c`, `temp`, `horizon`, `leaf`, `minor`, `chance` follow) | `default` |
 //!
 //! Nets are loaded once per path ([`NetCache`]) and shared between the seats and the worker threads.
@@ -250,6 +257,8 @@ pub struct MctsSpec {
     pub hgate: bool,
     /// `reach=1`: the recorder and greedy encoders of this seat write feature version 4 (the reach of all seats, `docs/MCTS_REACH_FEATURES.md`); a net seat's own version is its header's.
     pub reach: bool,
+    /// `ens=PATH+PATH`: more nets evaluated with the seat's `net=` at every node, averaged ([`crate::eval::Ensemble`]; empty: off).
+    pub ens: Vec<Arc<Net>>,
 }
 
 /// Who plays a seat.
@@ -343,6 +352,7 @@ impl SeatSpec {
         let mut hgate = false;
         let mut reach = false;
         let mut kinds_key: Option<usize> = None;
+        let mut ens: Vec<Arc<Net>> = Vec::new();
         let (mut diag, mut gleaf, mut endb, mut ctemp, mut wscale, mut gscale) = (false, false, 2.0f32, 1.0f32, 0.26f32, 0.0f32);
         let (mut greedy_net, mut from, mut early_rule, mut crit, mut top, mut maxc, mut dice, mut winnet, mut winw) = (None, 2u32, false, crate::greedy::Criterion::Mean, 5.5f32, 0usize, 1usize, None, 0.0f32);
         for part in rest.split(',').filter(|p| !p.is_empty()) {
@@ -467,6 +477,22 @@ impl SeatSpec {
                 },
                 "reach" => reach = v == "1",
                 "reuse" => cfg.reuse = v == "1",
+                "nodes" => cfg.max_nodes = v.parse().map_err(|e| bad(&e))?,
+                "cvisit" => cfg.c_visit = v.parse().map_err(|e| bad(&e))?,
+                "cscale" => cfg.c_scale = v.parse().map_err(|e| bad(&e))?,
+                "kavg" => cfg.kavg = v.parse().map_err(|e| bad(&e))?,
+                "kmul" => cfg.kavg_mul = v.parse().map_err(|e| bad(&e))?,
+                "kavgk" => cfg.kavg_kinds = crate::search::kinds_mask(v).map_err(|e| bad(&e))?,
+                "kpick" => cfg.kavg_argmax = match v {
+                    "argmax" => true,
+                    "sample" => false,
+                    _ => return Err(bad(&"want sample or argmax")),
+                },
+                "ens" => {
+                    for path in v.split('+').filter(|p| !p.is_empty()) {
+                        ens.push(nets.get(path)?);
+                    }
+                }
                 "kb" => cfg.kind_sims.push(crate::search::KindRule::parse(v).map_err(|e| bad(&e))?),
                 "ptop" => cfg.ptop = v.parse().map_err(|e| bad(&e))?,
                 "ptopn" => cfg.ptopn = v.parse().map_err(|e| bad(&e))?,
@@ -528,8 +554,18 @@ impl SeatSpec {
             Some(EvalSpec::Net(n) | EvalSpec::NetValue { net: n, .. }) => n.dims.kinds,
             _ => ti4_mcts_features::kind::BASE_KINDS,
         };
+        if !ens.is_empty() {
+            // The ensemble's members have the seat net's layout (checked here, loudly, not at the first evaluation).
+            let Some(EvalSpec::Net(n)) = &eval else {
+                return Err(format!("seat {text}: ens= needs net=PATH"));
+            };
+            crate::eval::Ensemble::new(std::iter::once(Arc::clone(n)).chain(ens.iter().cloned()).collect()).map_err(|e| format!("seat {text}: {e}"))?;
+        }
+        if cfg.kavg_mul <= 0.0 || !cfg.kavg_mul.is_finite() {
+            return Err(format!("seat {text}: kmul must be positive"));
+        }
         cfg.kinds = kinds_key.map_or(net_kinds, |k| k.min(net_kinds)).clamp(ti4_mcts_features::kind::BASE_KINDS, ti4_mcts_features::kind::TreeKind::ALL.len());
-        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale, w2: time_w2, ramp: time_ramp }), hgate, reach })))
+        Ok(Self::Mcts(Box::new(MctsSpec { cfg, eval: eval.unwrap_or(EvalSpec::RulePrior), peek, choose: ch, greedy, time: time_mode.map(|gamma_mode| crate::eval::TimeMix { w: time_w, gamma_mode, gamma: time_gamma, scale: time_scale, w2: time_w2, ramp: time_ramp }), hgate, reach, ens })))
     }
 
     #[must_use]
@@ -712,7 +748,10 @@ fn build_seat(spec: &SeatSpec, seat: u8, bonus: Option<&crate::goals::GoalSpec>,
             // Every encoder built for this seat (leaf net, greedy, chooser, recorder) takes the gate at construction.
             ti4_mcts_features::encode::set_home_gate(m.hgate);
             ti4_mcts_features::encode::set_reach(m.reach);
-            let built_eval = m.eval.build();
+            let built_eval: Box<dyn crate::eval::Evaluator> = match &m.eval {
+                EvalSpec::Net(n) if !m.ens.is_empty() => Box::new(crate::eval::Ensemble::new(std::iter::once(Arc::clone(n)).chain(m.ens.iter().cloned()).collect()).expect("checked at parse")),
+                e => e.build(),
+            };
             crate::eval::set_time_mix(None);
             let mut agent = MctsAgent::new(cfg, crate::goals::wrap_eval(bonus, seat, built_eval));
             if m.peek {

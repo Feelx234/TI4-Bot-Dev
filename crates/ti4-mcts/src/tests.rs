@@ -499,3 +499,135 @@ fn the_round_search_is_deterministic_and_policy_leaves_reach_the_horizon() {
     assert!(stats.rollout_major > 0);
     eprintln!("policy leaves: {:?}, {} greedy majors", stats.depth, stats.rollout_major);
 }
+
+/// The teacher knobs of docs/MCTS_GENERATION_TEACHER_KNOBS.md (`kavg`, `kmul`, `kavgk`, `kpick`, `ens`, `nodes`, `cvisit`, `cscale`).
+mod teacher_knobs {
+    use std::sync::Arc;
+
+    use super::tree_position;
+    use crate::agent::MctsAgent;
+    use crate::canon::candidates;
+    use crate::eval::{Ensemble, Evaluator, NetEvaluator};
+    use crate::search::{Config, kinds_mask};
+    use crate::seats::{NetCache, SeatSpec};
+    use ti4_mcts_features::kind::{TreeKind, tree_kind_of};
+
+    fn tiny() -> String {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ti4-mcts-net/tests/fixtures/tiny/weights.t4w").display().to_string()
+    }
+
+    fn net() -> Arc<ti4_mcts_net::Net> {
+        Arc::new(NetEvaluator::load(std::path::Path::new(&tiny())).unwrap())
+    }
+
+    #[test]
+    fn the_seat_keys_set_the_knobs_and_absent_keys_leave_the_defaults() {
+        let mut nets = NetCache::default();
+        let t = tiny();
+        let SeatSpec::Mcts(m) = SeatSpec::parse(&format!("mcts:net={t},kavg=3,kmul=2,kavgk=-draft,kpick=argmax,nodes=8192,cvisit=25,cscale=0.5,ens={t}+{t}"), &mut nets).unwrap() else { panic!() };
+        assert_eq!((m.cfg.kavg, m.cfg.kavg_mul, m.cfg.max_nodes, m.cfg.c_visit, m.cfg.c_scale, m.cfg.kavg_argmax, m.ens.len()), (3, 2.0, 8192, 25.0, 0.5, true, 2));
+        assert_eq!(m.cfg.kavg_kinds & (1 << TreeKind::Draft.index()), 0);
+        assert_ne!(m.cfg.kavg_kinds & (1 << TreeKind::Menu.index()), 0);
+        let SeatSpec::Mcts(d) = SeatSpec::parse(&format!("mcts:net={t}"), &mut nets).unwrap() else { panic!() };
+        let def = Config::default();
+        assert_eq!((d.cfg.kavg, d.cfg.kavg_mul, d.cfg.kavg_kinds, d.cfg.kavg_argmax, d.cfg.max_nodes, d.cfg.c_visit, d.cfg.c_scale, d.ens.len()), (0, 1.0, 0, false, def.max_nodes, 50.0, 1.0, 0));
+        assert!(SeatSpec::parse("mcts:eval=rule,ens=x.t4w", &mut nets).is_err());
+        assert!(SeatSpec::parse(&format!("mcts:eval=rule,ens={t}"), &mut nets).is_err(), "ens needs net=");
+        assert!(SeatSpec::parse(&format!("mcts:net={t},kmul=0"), &mut nets).is_err());
+        assert!(SeatSpec::parse(&format!("mcts:net={t},kpick=best"), &mut nets).is_err());
+        assert!(kinds_mask("nokind").is_err() && kinds_mask("-all").is_err());
+        assert_eq!(kinds_mask("menu+move").unwrap(), (1 << TreeKind::Menu.index()) | (1 << TreeKind::Move.index()));
+    }
+
+    #[test]
+    fn the_budget_split_rounds_up_with_a_floor_of_8() {
+        let c = Config { kavg: 2, ..Config::default() };
+        assert_eq!((c.kavg_budget(512, 2), c.kavg_budget(64, 2), c.kavg_budget(9, 2), c.kavg_budget(4, 2), c.kavg_budget(16, 4)), (256, 32, 8, 4, 8));
+        let c = Config { kavg: 4, kavg_mul: 4.0, ..Config::default() };
+        assert_eq!(c.kavg_budget(256, 4), 256);
+        assert_eq!(Config { kavg: 1, ..Config::default() }.kavg_for(TreeKind::Menu), None);
+        let c = Config { kavg: 2, kavg_kinds: kinds_mask("-draft").unwrap(), ..Config::default() };
+        assert_eq!((c.kavg_for(TreeKind::Draft), c.kavg_for(TreeKind::Menu)), (None, Some(2)));
+    }
+
+    /// `kavg=K`: one decision, K searches of budget / K, the averaged policy recorded; `kavg=1` (off) is the single search bit for bit.
+    #[test]
+    fn an_averaged_search_splits_the_budget_and_averages() {
+        let n = net();
+        for (seed, skip) in [(1u64, 2usize), (2, 15)] {
+            let pos = tree_position(seed, skip, 3);
+            let choice = pos.choice().unwrap().clone();
+            let cands = candidates(&pos, &choice, None);
+            let base = Config { sims_full: 64, sims_fast: 64, gumbel_scale: 1.0, half_kinds: false, ..Config::default() };
+            let mut one = MctsAgent::new(base.clone(), Box::new(NetEvaluator::new(Arc::clone(&n))));
+            let r1 = one.search(&pos, &choice, cands.clone(), None).unwrap();
+            let mut off = MctsAgent::new(Config { kavg: 1, kavg_mul: 3.0, ..base.clone() }, Box::new(NetEvaluator::new(Arc::clone(&n))));
+            let r0 = off.search(&pos, &choice, cands.clone(), None).unwrap();
+            assert_eq!((r0.option, r0.visits.clone(), r0.sims), (r1.option, r1.visits.clone(), r1.sims));
+            assert!(r0.policy.iter().zip(&r1.policy).all(|(a, b)| a.to_bits() == b.to_bits()));
+            let mut avg = MctsAgent::new(Config { kavg: 2, ..base.clone() }, Box::new(NetEvaluator::new(Arc::clone(&n))));
+            let r = avg.search(&pos, &choice, cands.clone(), None).unwrap();
+            assert_eq!((avg.counts.kavg, avg.counts.searched, avg.stats.searches), (1, 1, 2));
+            assert_eq!((r.budget, r.cands.clone()), (64, cands.clone()));
+            assert!(r.attempted <= 64 && r.sims > 0);
+            assert!((r.policy.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+            assert!(cands.contains(&r.option) && r.visits[r.chosen] > 0);
+            assert!(avg.kept_tree().is_none(), "an averaged search keeps no tree");
+            // Deterministic.
+            let mut again = MctsAgent::new(Config { kavg: 2, ..base.clone() }, Box::new(NetEvaluator::new(Arc::clone(&n))));
+            let r2 = again.search(&pos, &choice, cands.clone(), None).unwrap();
+            assert_eq!((r2.option, r2.visits.clone()), (r.option, r.visits.clone()));
+            // kmul=2: each of the two searches gets the full budget.
+            let mut big = MctsAgent::new(Config { kavg: 2, kavg_mul: 2.0, ..base.clone() }, Box::new(NetEvaluator::new(Arc::clone(&n))));
+            let rb = big.search(&pos, &choice, cands.clone(), None).unwrap();
+            assert_eq!(rb.budget, 128);
+            // kavgk without this kind: the single search.
+            let kind = tree_kind_of(&choice).unwrap();
+            let other = if kind == TreeKind::Draft { "menu" } else { "draft" };
+            let mut skip_k = MctsAgent::new(Config { kavg: 2, kavg_kinds: kinds_mask(other).unwrap(), ..base.clone() }, Box::new(NetEvaluator::new(Arc::clone(&n))));
+            let rs = skip_k.search(&pos, &choice, cands.clone(), None).unwrap();
+            assert_eq!((skip_k.counts.kavg, rs.visits.clone()), (0, r1.visits.clone()));
+        }
+    }
+
+    /// `ens=`: an ensemble of one net twice is that net (the same probabilities and values), and its members must share a layout.
+    #[test]
+    fn an_ensemble_of_copies_is_the_net() {
+        let n = net();
+        let pos = tree_position(3, 4, 2);
+        let choice = pos.choice().unwrap().clone();
+        let cands = candidates(&pos, &choice, None);
+        let single = NetEvaluator::new(Arc::clone(&n)).evaluate(&pos, &choice, &cands, 1).unwrap();
+        let mut ens = Ensemble::new(vec![Arc::clone(&n), Arc::clone(&n)]).unwrap();
+        let e = ens.evaluate(&pos, &choice, &cands, 1).unwrap();
+        let (p, q) = (crate::gumbel::softmax(&single.logits), crate::gumbel::softmax(&e.logits));
+        assert!(p.iter().zip(&q).all(|(a, b)| (a - b).abs() < 1e-5), "{p:?} {q:?}");
+        assert!(single.value.iter().zip(&e.value).all(|(a, b)| (a - b).abs() < 1e-6));
+        let mut other = (*n).clone();
+        other.dims.feature_version += 1;
+        assert!(Ensemble::new(vec![Arc::clone(&n), Arc::new(other)]).is_err());
+    }
+
+    /// The knobs in whole games (a short table): no error, every searched decision of a `kavg` seat averaged.
+    #[test]
+    fn games_with_the_knobs_run() {
+        let mut nets = NetCache::default();
+        let t = tiny();
+        let specs: Vec<SeatSpec> = [
+            format!("mcts:net={t},sims=16/8,gumbel=1,kavg=2"),
+            "rule".to_owned(),
+            format!("mcts:net={t},sims=16/8,gumbel=1,ens={t},nodes=64,cvisit=30,cscale=0.8"),
+            format!("mcts:net={t},sims=16/8,gumbel=1,kavg=2,kmul=2,kavgk=-draft,kpick=argmax"),
+        ]
+        .iter()
+        .map(|s| SeatSpec::parse(s, &mut nets).unwrap())
+        .collect();
+        let g = crate::seats::play_table(7, &specs, ti4_engine_search::driver::Limits { max_steps: 3_000, max_rounds: 2 }, Some(0)).unwrap();
+        assert!(g.error.is_none(), "{:?}", g.error);
+        let s0 = &g.seats[0];
+        assert!(s0.counts.searched > 0 && s0.counts.kavg == s0.counts.searched, "{:?}", s0.counts);
+        assert_eq!(g.seats[2].counts.kavg, 0);
+        assert!(g.seats[3].counts.kavg > 0 && g.seats[3].counts.kavg <= g.seats[3].counts.searched);
+        assert!(g.recorders.iter().any(|(s, _)| *s == 0));
+    }
+}
