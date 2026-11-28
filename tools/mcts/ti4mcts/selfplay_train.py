@@ -57,6 +57,9 @@ def selfplay_shards(gen_dirs: list[str | Path]) -> list[list[Path]]:
 def load_sp(path: Path, per_game: float) -> Shard:
     s = Shard(path)
     s.w_value = value_weights(s, per_game)
+    if "zo" in s.a:   # selected / grouped shard (docs/MCTS_STRONGDATA.md): the outcome rows travel with the selection
+        s.zo = s.a["zo"]
+        return s
     zo = path / "zo.npy"
     s.zo = read_array(path / "zo") if (zo.exists() or Path(str(zo) + ".gz").exists()) else None
     return s
@@ -79,6 +82,21 @@ def adapt_mask(s: Shard, rows: np.ndarray):
     seeds = s.meta("seed").astype(np.int64)[rows]
     kinds = s.meta("tree_kind").astype(np.int64)[rows]
     return np.isin(seeds, _ADAPT[1]) & np.isin(kinds, minor)
+
+
+_KEEP = None
+
+
+def keep_rows(s: Shard) -> np.ndarray:
+    """docs/MCTS_SHORTGAMES.md: the training rows of a self-play shard whose game seed is listed in the file `TI4_KEEP_SEEDS` (whole games kept or
+    dropped; held-out shards are not filtered). All rows when the variable is unset (default)."""
+    global _KEEP
+    path = os.environ.get("TI4_KEEP_SEEDS")
+    if not path:
+        return np.arange(len(s))
+    if _KEEP is None or _KEEP[0] != path:
+        _KEEP = (path, np.array(sorted({int(x) for x in open(path).read().split()}), dtype=np.int64))
+    return np.flatnonzero(np.isin(s.meta("seed").astype(np.int64), _KEEP[1]))
 
 
 def batch_of(s: Shard, rows: np.ndarray, w_policy: float) -> dict:
@@ -262,10 +280,11 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
             net.train()
             sps = [load_sp(p, value_per_game) for p in order[lo:lo + pool]]
             plan = []
+            n_sp = 0
             for s in sps:
-                rows = rng.permutation(len(s))
+                rows = rng.permutation(keep_rows(s))
+                n_sp += len(rows)
                 plan += [(s, rows[i:i + batch], 1.0) for i in range(0, len(rows), batch)]
-            n_sp = sum(len(s) for s in sps)
             if im_train and not by_kind:
                 im = load_sp(im_train[int(rng.integers(len(im_train)))], imit_value_per_game)
                 k = min(len(im), int(n_sp * imit_frac / max(1e-9, 1 - imit_frac)))

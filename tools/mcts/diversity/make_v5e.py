@@ -17,7 +17,8 @@ usage: make_v5e.py OUT.jsonl N FIRST_SEED [--teacher-name ck10k22] [--teacher-pa
                    [--alt-share 0.40] [--alt-net PATH] [--alt-tag strong-weighted-v5-only] [--id-prefix dve]
 With both shares 0 and --id-prefix dvu the rows equal make_v5d.py's (u256) for the same seeds (checked in the doc).
 Every line carries: teacher, layout, sched, budget, net_tag (alt tag or the teacher name), alt_seats (seats switched to the alt net),
-th_seat (index of the turn-horizon seat or null), th_record, recorded (per seat: whether the generator writes training records).
+th_seat (index of the turn-horizon seat or null), th_record, th_recorded (a turn-horizon seat that writes records: exclude it with
+tools/mcts/diversity/th_exclude.py, docs/MCTS_TURNHORIZON_RECORD.md), recorded (per seat: whether the generator writes training records).
 """
 import argparse, collections, json, os, random, re, subprocess, sys
 
@@ -128,6 +129,7 @@ for i, t in enumerate(rows):
         t["xp"][p] = {"tally": True, "knobs": "leadership_multi=true"}
         t["waste"][p] = False; t["hgate"][p] = True; t["th_seat"] = p; t["est"] = round(t["est"] + TH_COST, 1)
     t["recorded"] = [recorded(s) for s in t["seats"]]
+    t["th_recorded"] = t["th_seat"] is not None and bool(a.th_record)  # docs/MCTS_TURNHORIZON_RECORD.md: the exclusion marker
     assert t["th_seat"] is None or t["recorded"][t["th_seat"]] == bool(a.th_record)
 
 open(a.out, "w").writelines(json.dumps(t) + "\n" for t in rows)

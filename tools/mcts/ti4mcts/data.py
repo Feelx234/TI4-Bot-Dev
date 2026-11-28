@@ -106,6 +106,19 @@ class Shard:
 
     def __init__(self, root: str | Path):
         self.root = Path(root)
+        from . import sdselect
+
+        if (self.root / "group.json").exists():
+            # docs/MCTS_STRONGDATA.md: a group of source shards read in place (each selected by TI4_SD_SELECT), concatenated
+            sdselect.load_group(self, self.root)
+            return
+        self._load()
+        if sdselect.spec() is not None:
+            zo = self.root / "zo.npy"
+            self.a["zo"] = read_array(self.root / "zo") if (zo.exists() or Path(str(zo) + ".gz").exists()) else None
+            sdselect.apply(self)
+
+    def _load(self) -> None:
         self.schema = Schema.load(self.root)
         if os.environ.get("TI4_DROP_GROUPS"):
             from . import v3
@@ -127,6 +140,10 @@ class Shard:
             if tuple(self.a[name].shape) != shape:
                 raise ValueError(f"{self.root}: {name} has shape {self.a[name].shape}, expected {shape}")
         self.n = n
+        # docs/MCTS_TURNHORIZON_RECORD.md: TI4_SD_EXCLUDE drops the records of listed (seed, seat) pairs (the recorded turn-horizon seats)
+        from . import thexclude
+
+        thexclude.apply(self)
 
     def __len__(self) -> int:
         return self.n
