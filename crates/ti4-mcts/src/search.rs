@@ -22,7 +22,7 @@ use ti4_mcts_features::kind::{TreeKind, tree_kind_of};
 
 use crate::canon::{MoveKey, after_pick, candidates};
 use crate::eval::Evaluator;
-use crate::gumbel::{completed_q, gumbel, halving_plan, improved_policy, softmax};
+use crate::gumbel::{completed_q, completed_q_floor, gumbel, halving_plan, improved_policy, softmax};
 use crate::tree::{Body, Ch, Dec, Node, NodeId, Tree, child_key};
 use crate::value::{SEATS, Value, outcome_value, to_absolute};
 
@@ -114,6 +114,12 @@ pub struct Config {
     /// `kpick=argmax`: play the argmax of the averaged improved policy (default `sample`: Gumbel-max sample of it, scaled by
     /// `gumbel_scale`, over the candidates some search visited: the single search's rule).
     pub kavg_argmax: bool,
+    /// `qnorm=floorEPS`: the completed-Q rescale divides by `max(max - min, EPS)` (0: the plain min-max rescale; `qnorm=none` clears
+    /// `rescale_q` instead). Everywhere the rescale is used (root ranking, played move, target, selection below the root).
+    pub qfloor: f32,
+    /// `tcscale=F` (not `tscale`: that key is the solo time head's): the `c_scale` of the RECORDED policy target only (`SearchResult::policy`); the root ranking, the played move and the
+    /// selection keep `c_scale` (`None`: the target uses `c_scale`).
+    pub target_c_scale: Option<f32>,
 }
 
 /// The default budget of a new kind (docs/MCTS_NEWKINDS.md) that no `kb=` rule names: `None` is the seat's plain budget.
@@ -172,6 +178,8 @@ impl Default for Config {
             kavg_mul: 1.0,
             kavg_kinds: 0,
             kavg_argmax: false,
+            qfloor: 0.0,
+            target_c_scale: None,
         }
     }
 }
@@ -498,6 +506,8 @@ pub struct SearchResult {
     pub cands: Vec<usize>,
     /// The completed-Q improved policy over `cands` (the training target).
     pub policy: Vec<f32>,
+    /// With `tcscale=` only: the improved policy at the play `c_scale` (the target `policy` is then the softer one); `None`: `policy`.
+    pub play_policy: Option<Vec<f32>>,
     /// The root's prior (softmax of the logits), visits and Q (the actor's; `NaN` unvisited) per candidate.
     pub prior: Vec<f32>,
     pub visits: Vec<u32>,
@@ -1096,7 +1106,7 @@ impl<'a> Searcher<'a> {
             let raw = completed_q(&prior, &n, &q, d.v_hat[actor], false);
             return r.select(&d.logits, &n, &raw, &d.dead);
         }
-        let cq = completed_q(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q);
+        let cq = completed_q_floor(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q, self.cfg.qfloor);
         let score: Vec<f32> = match self.cfg.non_root {
             NonRoot::Gumbel => {
                 let max_n = n.iter().copied().max().unwrap_or(0);
@@ -1373,7 +1383,7 @@ impl<'a> Searcher<'a> {
         let actor = usize::from(d.actor) % SEATS;
         let (n, q) = self.child_stats(d, actor);
         let prior = softmax(&d.logits);
-        let cq = completed_q(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q);
+        let cq = completed_q_floor(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q, self.cfg.qfloor);
         let max_n = n.iter().copied().max().unwrap_or(0);
         (0..n.len()).map(|a| g[a] + d.logits[a] + crate::gumbel::sigma(cq[a], max_n, self.cfg.c_visit, self.cfg.c_scale)).collect()
     }
@@ -1506,9 +1516,14 @@ impl<'a> Searcher<'a> {
             }
             self.stats.fake.searches += 1;
         }
-        let cq = completed_q(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q);
+        let cq = completed_q_floor(&prior, &n, &q, d.v_hat[actor], self.cfg.rescale_q, self.cfg.qfloor);
         let max_n = n.iter().copied().max().unwrap_or(0);
         let policy = improved_policy(&d.logits, &cq, max_n, self.cfg.c_visit, self.cfg.c_scale);
+        // `tcscale=`: the recorded target with its own c_scale; the policy above stays the play policy (kavg's pick).
+        let (policy, play_policy) = match self.cfg.target_c_scale {
+            Some(t) => (improved_policy(&d.logits, &cq, max_n, self.cfg.c_visit, t), Some(policy)),
+            None => (policy, None),
+        };
         let rn = self.tree.node(root);
         let mut root_value = [0.0f32; SEATS];
         for (s, x) in root_value.iter_mut().enumerate() {
@@ -1551,6 +1566,7 @@ impl<'a> Searcher<'a> {
             kind: d.kind,
             cands: d.cands.clone(),
             policy,
+            play_policy,
             prior,
             visits: n.clone(),
             q: (0..n.len()).map(|a| if n[a] > 0 { q[a] } else { f32::NAN }).collect(),
@@ -1787,7 +1803,7 @@ impl Searcher<'_> {
                 q[a] = m;
             }
         }
-        let cq = completed_q(prior, &n, &q, v_hat, self.cfg.rescale_q);
+        let cq = completed_q_floor(prior, &n, &q, v_hat, self.cfg.rescale_q, self.cfg.qfloor);
         let max_n = n.iter().copied().max().unwrap_or(0);
         (0..k).map(|a| if surv.contains(&a) { g[a] + logits[a] + crate::gumbel::sigma(cq[a], max_n, self.cfg.c_visit, self.cfg.c_scale) } else { f32::NEG_INFINITY }).collect()
     }

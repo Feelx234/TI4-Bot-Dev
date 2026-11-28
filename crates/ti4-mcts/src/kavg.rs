@@ -37,6 +37,8 @@ pub fn average(mut rs: Vec<SearchResult>, choice: &Choice, rng: &mut SearchRng, 
     let k = rs[0].cands.len();
     let n = rs.len() as f32;
     let mut policy = vec![0.0f32; k];
+    // `tcscale=`: the play policies averaged too (the pick follows them, the target is `policy`).
+    let mut play = rs.iter().all(|r| r.play_policy.is_some()).then(|| vec![0.0f32; k]);
     let mut prior = vec![0.0f32; k];
     let mut visits = vec![0u32; k];
     let mut qw = vec![0.0f64; k];
@@ -49,6 +51,9 @@ pub fn average(mut rs: Vec<SearchResult>, choice: &Choice, rng: &mut SearchRng, 
     for r in &rs {
         for a in 0..k {
             policy[a] += r.policy[a] / n;
+            if let (Some(p), Some(rp)) = (play.as_mut(), r.play_policy.as_ref()) {
+                p[a] += rp[a] / n;
+            }
             prior[a] += r.prior[a] / n;
             visits[a] += r.visits[a];
             if r.visits[a] > 0 {
@@ -67,13 +72,15 @@ pub fn average(mut rs: Vec<SearchResult>, choice: &Choice, rng: &mut SearchRng, 
     let g: Vec<f32> = (0..k).map(|_| crate::gumbel::gumbel(rng) * gumbel_scale).collect();
     let visited: Vec<usize> = (0..k).filter(|a| visits[*a] > 0).collect();
     let pool = if visited.is_empty() { (0..k).collect() } else { visited };
-    let score = |a: usize| policy[a].max(1e-30).ln() + if argmax { 0.0 } else { g[a] };
+    let pp = play.as_ref().unwrap_or(&policy);
+    let score = |a: usize| pp[a].max(1e-30).ln() + if argmax { 0.0 } else { g[a] };
     let chosen = pool.iter().copied().max_by(|a, b| score(*a).total_cmp(&score(*b)).then(b.cmp(a))).unwrap_or(0);
     out.chosen = chosen;
     out.option = out.cands[chosen];
     out.pick = choice.pick(out.option).ok_or("kavg: the chosen option has no pick")?;
     out.second = out.fused.as_ref().and_then(|f| f.second(chosen));
     out.policy = policy;
+    out.play_policy = play;
     out.prior = prior;
     out.visits = visits;
     out.q = q;
@@ -99,6 +106,7 @@ mod tests {
             kind: tree_kind_of(choice).unwrap_or(TreeKind::Menu),
             cands: cands.to_vec(),
             policy: policy.to_vec(),
+            play_policy: None,
             prior: vec![1.0 / cands.len() as f32; cands.len()],
             visits: visits.to_vec(),
             q: q.to_vec(),

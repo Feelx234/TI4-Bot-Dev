@@ -72,10 +72,11 @@ def pi_rows(d):
     """Policy-target rows (sum of each row of pi over its mask) as a sanity check."""
     sums = []
     for sd in glob.glob(os.path.join(d, "shards", "*")):
-        f = os.path.join(sd, "pi.npy.gz")
-        if os.path.exists(f):
+        f, o = os.path.join(sd, "pi.npy.gz"), os.path.join(sd, "opt_off.npy.gz")
+        if os.path.exists(f) and os.path.exists(o):
             pi = np.load(io.BytesIO(gzip.decompress(open(f, "rb").read()))).astype(np.float64)
-            sums.extend(pi.reshape(pi.shape[0], -1).sum(axis=1).tolist())
+            off = np.load(io.BytesIO(gzip.decompress(open(o, "rb").read()))).astype(np.int64)
+            sums.extend(np.add.reduceat(pi, off[:-1]).tolist() if len(off) > 1 else [])
     return np.array(sums)
 
 

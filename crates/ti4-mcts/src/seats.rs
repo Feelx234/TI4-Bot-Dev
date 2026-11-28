@@ -37,6 +37,8 @@
 //! | `tokv` | leaf shaping: win share per tactical + strategy token the own seat holds at the leaf | `0` (off) |
 //! | `nodes` | the tree cap per search (overrides `TI4_MAX_NODES`) | `2048` |
 //! | `cvisit`, `cscale` | `sigma`'s constants of the improved policy (root pick, target, selection below the root) | `50`, `1` |
+//! | `qnorm` | completed-Q normalisation: `minmax` (per node to [0,1]), `none` (raw win probability), `floorEPS` (divide by max(spread, EPS)) | `minmax` |
+//! | `tcscale` | `c_scale` of the recorded policy target only (play keeps `cscale`) | `cscale` |
 //! | `kavg` | K-averaged search: K independent searches per searched decision, budget split K ways, averaged improved policy played and recorded ([`crate::kavg`]) | off |
 //! | `kmul` | per-search budget multiplier of `kavg` (`kavg=4,kmul=4`: four full-budget searches) | `1` |
 //! | `kavgk` | the kinds `kavg` averages (`menu+activate`, or `-draft`: every kind but draft) | all |
@@ -480,6 +482,22 @@ impl SeatSpec {
                 "nodes" => cfg.max_nodes = v.parse().map_err(|e| bad(&e))?,
                 "cvisit" => cfg.c_visit = v.parse().map_err(|e| bad(&e))?,
                 "cscale" => cfg.c_scale = v.parse().map_err(|e| bad(&e))?,
+                "qnorm" => match v {
+                    "minmax" => {
+                        cfg.rescale_q = true;
+                        cfg.qfloor = 0.0;
+                    }
+                    "none" => cfg.rescale_q = false,
+                    _ => {
+                        let eps: f32 = v.strip_prefix("floor").ok_or_else(|| bad(&"want minmax, none or floorEPS"))?.parse().map_err(|e| bad(&e))?;
+                        if !(eps > 0.0 && eps.is_finite()) {
+                            return Err(bad(&"floorEPS wants EPS > 0"));
+                        }
+                        cfg.rescale_q = true;
+                        cfg.qfloor = eps;
+                    }
+                },
+                "tcscale" => cfg.target_c_scale = Some(v.parse().map_err(|e| bad(&e))?),
                 "kavg" => cfg.kavg = v.parse().map_err(|e| bad(&e))?,
                 "kmul" => cfg.kavg_mul = v.parse().map_err(|e| bad(&e))?,
                 "kavgk" => cfg.kavg_kinds = crate::search::kinds_mask(v).map_err(|e| bad(&e))?,

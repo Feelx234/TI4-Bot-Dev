@@ -17,6 +17,12 @@ ARMS = {
     "kavg4-equal-cost-256": ("256/64", ",kavg=4"),
     "ensemble3-256": ("256/64", ",ens={ens}"),
     "nodes8192-1024": ("1024/256", ",nodes=8192"),
+    "default-cap-1024": ("1024/256", ""),
+    "profile-baseline-256": ("256/64", ""),
+    "cscale0.1-256": ("256/64", ",cscale=0.1"),
+    "cscale0.3-256": ("256/64", ",cscale=0.3"),
+    "qnorm-floor0.05-256": ("256/64", ",qnorm=floor0.05"),
+    "target-only-cscale0.1-256": ("256/64", ",tcscale=0.1"),
 }
 
 

@@ -535,6 +535,12 @@ mod teacher_knobs {
         assert!(SeatSpec::parse(&format!("mcts:eval=rule,ens={t}"), &mut nets).is_err(), "ens needs net=");
         assert!(SeatSpec::parse(&format!("mcts:net={t},kmul=0"), &mut nets).is_err());
         assert!(SeatSpec::parse(&format!("mcts:net={t},kpick=best"), &mut nets).is_err());
+        let SeatSpec::Mcts(q) = SeatSpec::parse(&format!("mcts:net={t},qnorm=floor0.05,tcscale=0.1"), &mut nets).unwrap() else { panic!() };
+        assert_eq!((q.cfg.rescale_q, q.cfg.qfloor, q.cfg.target_c_scale, q.cfg.c_scale), (true, 0.05, Some(0.1), 1.0));
+        let SeatSpec::Mcts(q) = SeatSpec::parse(&format!("mcts:net={t},qnorm=none"), &mut nets).unwrap() else { panic!() };
+        assert!(!q.cfg.rescale_q);
+        assert_eq!((d.cfg.rescale_q, d.cfg.qfloor, d.cfg.target_c_scale), (true, 0.0, None));
+        assert!(SeatSpec::parse(&format!("mcts:net={t},qnorm=floor0"), &mut nets).is_err() && SeatSpec::parse(&format!("mcts:net={t},qnorm=max"), &mut nets).is_err());
         assert!(kinds_mask("nokind").is_err() && kinds_mask("-all").is_err());
         assert_eq!(kinds_mask("menu+move").unwrap(), (1 << TreeKind::Menu.index()) | (1 << TreeKind::Move.index()));
     }
@@ -590,6 +596,22 @@ mod teacher_knobs {
         }
     }
 
+    /// `tscale=`: the same search and played move as without it (play keeps c_scale), only the recorded target differs (softer).
+    #[test]
+    fn tscale_changes_only_the_target() {
+        let n = net();
+        let pos = tree_position(2, 15, 3);
+        let choice = pos.choice().unwrap().clone();
+        let cands = candidates(&pos, &choice, None);
+        let base = Config { sims_full: 64, sims_fast: 64, gumbel_scale: 1.0, half_kinds: false, ..Config::default() };
+        let r1 = MctsAgent::new(base.clone(), Box::new(NetEvaluator::new(Arc::clone(&n)))).search(&pos, &choice, cands.clone(), None).unwrap();
+        let r2 = MctsAgent::new(Config { target_c_scale: Some(0.1), ..base.clone() }, Box::new(NetEvaluator::new(Arc::clone(&n)))).search(&pos, &choice, cands.clone(), None).unwrap();
+        assert_eq!((r1.option, r1.visits.clone()), (r2.option, r2.visits.clone()));
+        assert!(r2.play_policy.as_ref().unwrap().iter().zip(&r1.policy).all(|(a, b)| a.to_bits() == b.to_bits()));
+        let ent = |p: &[f32]| -p.iter().filter(|x| **x > 0.0).map(|x| x * x.ln()).sum::<f32>();
+        assert!(ent(&r2.policy) >= ent(&r1.policy) - 1e-6, "{:?} {:?}", r1.policy, r2.policy);
+    }
+
     /// `ens=`: an ensemble of one net twice is that net (the same probabilities and values), and its members must share a layout.
     #[test]
     fn an_ensemble_of_copies_is_the_net() {
@@ -617,7 +639,7 @@ mod teacher_knobs {
             format!("mcts:net={t},sims=16/8,gumbel=1,kavg=2"),
             "rule".to_owned(),
             format!("mcts:net={t},sims=16/8,gumbel=1,ens={t},nodes=64,cvisit=30,cscale=0.8"),
-            format!("mcts:net={t},sims=16/8,gumbel=1,kavg=2,kmul=2,kavgk=-draft,kpick=argmax"),
+            format!("mcts:net={t},sims=16/8,gumbel=1,kavg=2,kmul=2,kavgk=-draft,kpick=argmax,qnorm=floor0.05,tcscale=0.3"),
         ]
         .iter()
         .map(|s| SeatSpec::parse(s, &mut nets).unwrap())
