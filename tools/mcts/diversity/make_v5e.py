@@ -14,6 +14,7 @@ plus two independent options, each on a fixed share of the tables:
 
 usage: make_v5e.py OUT.jsonl N FIRST_SEED [--teacher-name ck10k22] [--teacher-path /root/deploytmp/tokensplit/ck10-k22.t4w]
                    [--th-share 0.15] [--th-net W5F] [--th-sims 128/32] [--th-record 0]
+                   [--warm-share 0] [--warm-nets NAME=PATH,...] [--warm-netvsnet 0.4]
                    [--alt-share 0.40] [--alt-net PATH] [--alt-tag strong-weighted-v5-only] [--id-prefix dve]
 With both shares 0 and --id-prefix dvu the rows equal make_v5d.py's (u256) for the same seeds (checked in the doc).
 Every line carries: teacher, layout, sched, budget, net_tag (alt tag or the teacher name), alt_seats (seats switched to the alt net),
@@ -33,8 +34,14 @@ ap.add_argument("--alt-share", type=float, default=0.40)
 ap.add_argument("--alt-net", default="/root/deploytmp/nextcp-target/nets/strong-weighted-v5-only/weights.t4w")
 ap.add_argument("--alt-tag", default="strong-weighted-v5-only")
 ap.add_argument("--id-prefix", default="dve")
+# warm-start nets as seats (docs/MCTS_GENERATOR_WARM_NETS.md); default off (--warm-share 0): the seats are then identical to the version without these options
+ap.add_argument("--warm-share", type=float, default=0.0, help="share of ALL tables that get warm-net seats (0 = off)")
+ap.add_argument("--warm-nets", default="warm-start-20261120-1800=/root/deploytmp/diversity/nets/warm-start-20261120-1800/weights.t4w,"
+                "warm-start-20261120-1200=/root/deploytmp/diversity/nets/warm-start-20261120-1200/weights.t4w", help="NAME=PATH,NAME=PATH (used alternately)")
+ap.add_argument("--warm-netvsnet", type=float, default=0.4, help="share of the warm tables that are net-vs-net (all-net tables, two seats on two different warm nets); the rest are searching-seat tables")
 a = ap.parse_args()
-for p in (a.teacher_path, a.th_net) + ((a.alt_net,) if a.alt_share > 0 else ()):
+WARM = [tuple(x.split("=", 1)) for x in a.warm_nets.split(",") if x]
+for p in (a.teacher_path, a.th_net) + ((a.alt_net,) if a.alt_share > 0 else ()) + (tuple(pth for _, pth in WARM) if a.warm_share > 0 else ()):
     assert os.path.exists(p), p
 
 D = "/root/deploytmp/diversity"; T = os.path.dirname(os.path.abspath(__file__))
@@ -132,10 +139,46 @@ for i, t in enumerate(rows):
     t["th_recorded"] = t["th_seat"] is not None and bool(a.th_record)  # docs/MCTS_TURNHORIZON_RECORD.md: the exclusion marker
     assert t["th_seat"] is None or t["recorded"][t["th_seat"]] == bool(a.th_record)
 
+# ---- warm-start nets as seats. Searching-seat tables: ONE plain net seat of a non-all-net table (rule-bot opponents stay) plays a warm net.
+# Net-vs-net tables: TWO plain net seats of an all-net table play the two different warm nets (the other seats stay: older nets, greedy hybrids).
+# A seat is "plain" when it is an `mcts:net=` seat (no goal wrapper, no greedy= key, no fake-opponent key) and not the turn-horizon seat. The seat keeps all its
+# other keys (sims, kb=, waste, wmove, full, gumbel); hgate=1 and reach=1 are forced (the warm nets are W5f-layout reach nets, as the net bench's seat spec). ----
+def plain_net(t, j):
+    s = t["seats"][j]
+    return s.startswith("mcts:net=") and "greedy=" not in s and "fakeopp" not in s and j != t["th_seat"]
+def warm_spec(s, path):
+    s = re.sub(r"net=[^,]+", "net=" + path, s, count=1)
+    for k in ("hgate", "reach"):
+        s = re.sub(r",%s=\w+" % k, ",%s=1" % k, s) if re.search(",%s=" % k, s) else s + ",%s=1" % k
+    return s
+warm_n = {"search": 0, "netvsnet": 0}
+if a.warm_share > 0:
+    assert len(WARM) >= 1
+    nb = round(a.warm_share * len(rows) * a.warm_netvsnet) if len(WARM) >= 2 else 0
+    ns = round(a.warm_share * len(rows)) - nb
+    nv_ok = [i for i, t in enumerate(rows) if t["type"] == "allnet" and i not in alt and sum(plain_net(t, j) for j in range(4)) >= 2]
+    s_ok = [i for i, t in enumerate(rows) if t["type"] != "allnet" and i not in alt and any(plain_net(t, j) for j in range(4))]
+    nv = rng.sample(nv_ok, min(nb, len(nv_ok))); sr = rng.sample(s_ok, min(ns, len(s_ok)))
+    if len(nv) < nb or len(sr) < ns: print("warm: wanted %d net-vs-net / %d searching tables, eligible %d / %d" % (nb, ns, len(nv_ok), len(s_ok)), file=sys.stderr)
+    for mode, idx in (("netvsnet", nv), ("search", sr)):
+        for k, i in enumerate(idx):
+            t = rows[i]; cand = [j for j in range(4) if plain_net(t, j)]
+            seats = rng.sample(cand, 2 if mode == "netvsnet" else 1)
+            order = [WARM[(k + m) % len(WARM)] for m in range(len(seats))]  # alternate which warm net comes first; net-vs-net uses two different ones
+            for j, (nm, pth) in zip(seats, order):
+                sims = re.search(r"sims=(\d+/\d+)", t["seats"][j]); sims = sims.group(1) if sims else "?"
+                t["seats"][j] = warm_spec(t["seats"][j], pth); t["hgate"][j] = True; t["cells"][j] = "%s:%s" % (nm, sims)
+                t["recorded"][j] = recorded(t["seats"][j])
+            t["warm_mode"], t["warm_seats"], t["warm_nets"] = mode, sorted(seats), [nm for nm, _ in order]
+            warm_n[mode] += 1
+for t in rows:
+    t.setdefault("warm_mode", None); t.setdefault("warm_seats", []); t.setdefault("warm_nets", [])
+
 open(a.out, "w").writelines(json.dumps(t) + "\n" for t in rows)
 by = collections.Counter((t["type"], t["sub"], t["th_seat"] is not None, t["net_tag"]) for t in rows)
 for k, v in sorted(by.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3])):
     print("%-8s %-7s th=%-5s net=%-24s %6d (%5.1f %%)" % (k[0], k[1], k[2], k[3], v, 100 * v / len(rows)), file=sys.stderr)
+print("warm tables: searching-seat %d, net-vs-net %d (%.1f %% of all tables)" % (warm_n["search"], warm_n["netvsnet"], 100 * sum(warm_n.values()) / len(rows)), file=sys.stderr)
 print("tables %d: turn-horizon %d (%.1f %%; replaced %s), alt net %d (%.1f %%; eligible %d), mean recorded seats %.2f" % (
     len(rows), len(th), 100 * len(th) / len(rows), dict(collections.Counter(t["th_replaced"].split(":")[0] for t in rows if t["th_seat"] is not None)),
     len(alt), 100 * len(alt) / len(rows), len(alt_ok), sum(sum(t["recorded"]) for t in rows) / len(rows)), file=sys.stderr)
