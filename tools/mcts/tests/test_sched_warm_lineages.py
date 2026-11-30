@@ -53,11 +53,18 @@ def test_leader_hysteresis_ignores_second_runs():
 def test_no_runs_is_leader():
     assert S.next_warm_lineage([]) == "warm-leader"
 
-def test_default_no_chaining_always_leader():
-    # user 2026-11-30: no chaining: after a leader run, after a second run and with no history the init is the league leader, never a warm output
-    for runs in ([], [run("a", "warm-leader")], [run("a", "warm-leader"), run("warm-start-20261125-1200", "warm-second")]):
+def test_default_no_chaining_best_scratch_net():
+    # user 2026-11-30: no chaining: the init is the best scratch-* net by league rating (warm-start-X rates higher but is a lane output), whatever the history
+    for runs in ([], [run("a", "warm-leader")], [run("a", "warm-leader", init_net="warm-start-X"), run("warm-start-20261125-1200", "warm-second")]):
         lin, wi = choose_default(runs)
-        assert lin == "warm-leader" and wi["net"] == "warm-start-X", (runs, lin, wi)
+        assert lin == "warm-leader" and wi["net"] == "scratch-20261122", (runs, lin, wi)
+def test_scratch_prefix_floor_and_fallback():
+    # scratch-small (200 seat games) is below the floor even though it rates highest; no scratch net at all -> W5f fallback
+    assert choose_default([])[1]["net"] == "scratch-20261122"
+    with tempfile.TemporaryDirectory() as d:
+        sp = Path(d) / "st.json"; sp.write_text(json.dumps(dict(STATUS, nets=[net("warm-start-X", 0.27)])))
+        wi = S.resolve_warm_init(None, status_path=str(sp), compat=OK, now=NOW)
+    assert wi["net"] == "W5f" and "scratch-*" in wi["reason"]
 
 
 # ---------------------------------------------------------------- warm-start data mix: pool window (synthetic games, no files)

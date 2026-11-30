@@ -358,6 +358,7 @@ def train(lane, run, snap, counts, opts):
 LEAGUE_STATUS = os.environ.get("SCHED_LEAGUE_STATUS", f"{D}/nets/netpool-status.json")
 WARM_LEADER = "warm-leader"; WARM_SECOND = "warm-second"      # warm lanes alternate (user 2026-11-25): leader rule / own chain started from the best scratch net
 LEADER_MIN_GAMES = 1000; LEADER_MAX_AGE_H = 3.0
+WARM_INIT_PREFIX = "scratch-"   # user intent 2026-11-30 (no chaining): the leader rule picks only among scratch-* nets (never a lane/warm output); "" = any net
 WARM_ALTERNATE = False      # user 2026-11-30: NO chaining: every warm run inits from the league leader (warm-second lineage off; code kept, alternate=True)
 def _pool_weights(name): return W5F if name.lower() == "w5f" else f"{D}/nets/{name}/weights.t4w"
 def init_compatible(path):
@@ -366,7 +367,7 @@ def init_compatible(path):
         return json.loads(r.stdout.strip().splitlines()[-1])
     except Exception as e: return {"ok": False, "why": f"check failed: {type(e).__name__}: {e}"}
 def _lg(n): return {"win_prob": round(n["win_prob"], 4), "seat_games": n["seat_games"], "se": round(n["se"], 4)}
-def resolve_warm_init(previous=None, status_path=None, compat=None, now=None):
+def resolve_warm_init(previous=None, status_path=None, compat=None, now=None, prefix=None):
     """-> dict(init=path, net=name, reason=..., league={win_prob,seat_games,se}|None, previous=name|None, hysteresis_kept=bool).
     Leader = highest win prob among status nets with >= 1000 seat games and not kicked (retired nets count). Switch from `previous` (name of the last warm run's
     init) only if the leader beats it by > 1 combined SE; no previous -> plain argmax. Fallback W5f: status missing / older than 3 h / nobody qualifies / incompatible."""
@@ -377,8 +378,10 @@ def resolve_warm_init(previous=None, status_path=None, compat=None, now=None):
         age = ((now or now_berlin()) - dt.datetime.fromisoformat(st["at"])).total_seconds() / 3600
     except Exception as e: return fb(f"status unreadable ({type(e).__name__})")
     if age > LEADER_MAX_AGE_H: return fb(f"status stale ({age:.1f} h old)")
-    nets = {n["net"]: n for n in st["nets"] if n["seat_games"] >= LEADER_MIN_GAMES and n["net"] not in (st.get("kicked") or {}) and n.get("status") != "kicked"}
-    if not nets: return fb("no net with >= 1000 seat games")
+    prefix = WARM_INIT_PREFIX if prefix is None else prefix
+    nets = {n["net"]: n for n in st["nets"] if n["seat_games"] >= LEADER_MIN_GAMES and n["net"] not in (st.get("kicked") or {}) and n.get("status") != "kicked"
+            and n["net"].startswith(prefix) and n.get("win_prob") is not None}
+    if not nets: return fb(f"no {prefix or ''}* net with >= 1000 seat games")
     lead = max(nets.values(), key=lambda n: n["win_prob"]); pick, kept = lead, False
     p = nets.get(previous) if previous else None
     if p is not None and lead["net"] != p["net"] and lead["win_prob"] - p["win_prob"] <= math.hypot(lead["se"], p["se"]): pick, kept = p, True
@@ -442,7 +445,7 @@ def choose_warm_init(runs=None, status_path=None, compat=None, now=None, alterna
     runs = _warm_runs() if runs is None else runs
     lin = next_warm_lineage(runs) if (WARM_ALTERNATE if alternate is None else alternate) else WARM_LEADER
     if lin == WARM_SECOND: return lin, resolve_second_init(runs, status_path, compat, now)
-    return lin, resolve_warm_init(previous_warm_init(runs), status_path, compat, now)
+    return lin, resolve_warm_init(previous_warm_init(runs), status_path, compat, now, prefix=None if not (WARM_ALTERNATE if alternate is None else alternate) else "")
 
 # ---------------------------------------------------------------- evaluation
 def held(lane, run, smoke):
