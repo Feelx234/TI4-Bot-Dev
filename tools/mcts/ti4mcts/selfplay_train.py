@@ -230,7 +230,12 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
         for p in im_held[:im_held_shards]:
             s = Shard(p)
             held_im.append((s, np.arange(len(s))))
-    if str(init).startswith("scratch:"):
+    if str(init).startswith("scratch-cfg:"):
+        # docs/MCTS_GENERATION_STUDENT_SCALING.md: random init in an explicit architecture (JSON file with model.Config fields), e.g. a wider net.
+        from .model import Config, Net
+
+        net = Net(schema, Config.from_dict(json.load(open(str(init)[len("scratch-cfg:"):]))))
+    elif str(init).startswith("scratch:"):
         # Random init in the architecture of the net `scratch:WEIGHTS.t4w` (its header config), on the target feature version.
         from .export import read_weights
         from .model import Config, Net
@@ -249,8 +254,14 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
     else:
         before = held_report(net, held_sp, held_im, keep_kinds=keep_kinds)
         log(json.dumps({"before": before}))
-    new_records = sum(len(Shard(p)) for p in newest if p not in held_sp_paths)
-    total = int(min(samples, max(ratio * new_records, new_records)))
+    if os.environ.get("TI4_SKIP_NEW_COUNT"):
+        # docs/MCTS_GENERATION_STUDENT_SCALING.md: the newest dir is a large group dir; counting it (loading it whole) is skipped, the budget is --samples.
+        new_records, total = -1, int(samples)
+    else:
+        new_records = sum(len(Shard(p)) for p in newest if p not in held_sp_paths)
+        total = int(min(samples, max(ratio * new_records, new_records)))
+    curve_every = int(os.environ.get("TI4_CURVE_EVERY", "0") or 0)   # samples between learning-curve snapshots (out/curve/s<samples>.pt, model.pt format); 0: off
+    next_curve = curve_every
     steps = max(1, total // batch)
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=weight_decay)
     warm = min(100, steps // 10 + 1)
@@ -320,6 +331,13 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
                 run["policy"] += float(l.policy.detach())
                 run["value"] += float(l.value.detach())
                 run["n"] += 1
+                if curve_every and step * batch >= next_curve:
+                    (out / "curve").mkdir(exist_ok=True)
+                    torch.save({"state": net.state_dict(), "config": net.cfg.to_dict(), "dims": schema.dims(), "step": step, "samples": step * batch,
+                                "train_loss_cum": run["loss"] / run["n"], "train_policy_cum": run["policy"] / run["n"], "train_value_cum": run["value"] / run["n"]},
+                               out / "curve" / f"s{next_curve:09d}.pt")
+                    next_curve += curve_every
+                    net.train()
                 if step >= steps or (max_minutes is not None and time.time() - started > max_minutes * 60):
                     stop = True
                     break

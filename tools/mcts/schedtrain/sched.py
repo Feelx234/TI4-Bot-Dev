@@ -34,12 +34,20 @@ D = "/root/deploytmp/diversity"; V = f"{D}/v5d"; R = "/root/deploytmp/reach"; F 
 W5F = f"{R}/nets/reach-w5f/weights.t4w"; CK9 = f"{D}/nets/ck9/weights.t4w"
 STATIC = {"v5all": f"{D}/data/v5all-train", "v5call": f"{D}/data/v5call-train", "v5dall": f"{D}/data/v5dall-train", "U": "/root/deploytmp/u256gen/data/U-train"}
 STATIC_COUNTS = "/root/deploytmp/nextcp-target/counts.json"      # those four dirs are frozen (no loop reshard since 2026-11-16)
+# Warm-start data mix (user 2026-11-30, docs/MCTS_GENERATION_RECENCY_WINDOW.md): ONLY pool-period games (four-net pool tables, source netpool-4net, from
+# 2026-11-21 07:23 on), the most recent window. Candidates = the newest POOL_WINDOW["candidates"] finished pool games of the snapshot (by shard-dir mtime;
+# 51,017 = every pool game of 11-27 00:00 .. 11-28 20:47, the recency-window arm window-11-27-to-11-28-newest), then POOL_WINDOW["games"] drawn as that arm
+# drew them: plain (sched base) and adaptive halves sorted by seed, permuted by one numpy default_rng(select_seed) (plain first), half from each; a half
+# that is short is taken whole and the other half fills up. Pre-pool v5d tables, the static dirs (v5all/v5call/v5dall/U) and bench data stay on disk, out
+# of the mix. While generation was paused this reproduces the arm's 28,788 games exactly; with new games the window rolls forward.
+POOL_SOURCES = ("netpool-4net",)
+POOL_WINDOW = dict(games=28_788, candidates=51_017, select_seed=20261130)
 W5F_HELD = ("/root/deploytmp/nextcp-target/held.json", "W5f")
 BERLIN = ZoneInfo("Europe/Berlin")
 CRON_TAG = "# ti4-scheduled-training"
 LANES = {
-    "warm-start": dict(hours=(0, 6, 12, 18), threads=2, eval_threads=2, samples=4_000_000, imit=(0.03, 0.02), strong_extra=2),
-    "scratch": dict(hours=(12,), threads=1, eval_threads=1, imit=(0.07, 0.03), strong_extra=0),
+    "warm-start": dict(hours=(0, 6, 12, 18), threads=2, eval_threads=2, samples=4_000_000, imit=(0.03, 0.02), strong_extra=2, sources="pool-window"),
+    "scratch": dict(hours=(12,), threads=1, eval_threads=1, imit=(0.07, 0.03), strong_extra=0, sources="v5family"),
 }
 SCRATCH_SAMPLES = 160_000_000       # user 2026-11-22: true from-scratch net, longer training (override per run with --samples)
 SCRATCH_MAX_CONCURRENT = 2          # user 2026-11-22: up to two scratch runs alive at the same time (own name, pid file, output dir, bench block each)
@@ -159,20 +167,59 @@ def bench_train_games(smoke, current_block=None):
     return games, st
 
 
-def snapshot(run, sources, smoke, exclude_th, threads, bench_data=True, current_block=None):
-    """Finished v5d games now (deduped, no bench seeds, not in the frozen loop reshard), as group shards read in place."""
-    t0 = time.time(); done_loop = set(json.load(open(f"{D}/data/v5dall-done.json")))
-    by_id, dups, errors, lines = {}, [], 0, 0
+def scan_results(max_lines=None):
+    """One pass over v5d/results.jsonl: (by_id {id: seed}, duplicate ids, error lines, lines read, info {seed: (finished, source, sched)} of the first line per id)."""
+    by_id, dups, errors, lines, info = {}, [], 0, 0, {}
     with open(f"{V}/results.jsonl") as f:
         for l in f:
             if not l.endswith("\n"): break                      # a line being written right now: not part of the snapshot
+            if max_lines is not None and lines >= max_lines: break
             lines += 1
             try: r = json.loads(l)
             except Exception: continue
             if r.get("error"): errors += 1; continue
             i = r["id"]
             if i in by_id: dups.append(i); continue           # duplicate result id: the first line counts
-            by_id[i] = int(r["seed"])
+            by_id[i] = int(r["seed"]); info.setdefault(int(r["seed"]), (bool(r.get("finished")), r.get("source"), r.get("sched")))
+    return by_id, dups, errors, lines, info
+
+
+def pool_window(train, info, games=None, candidates=None, select_seed=None, mtime=None):
+    """The warm-start window (see POOL_WINDOW): -> (selected (seed, id, shard dir) sorted by seed, stats). train = snapshot train list."""
+    import numpy as np
+    games = games or POOL_WINDOW["games"]; candidates = candidates or POOL_WINDOW["candidates"]
+    select_seed = POOL_WINDOW["select_seed"] if select_seed is None else select_seed
+    mtime = mtime or (lambda p: os.stat(p).st_mtime)
+    src = {"pool": 0, "pre-pool-or-other-v5d": 0, "pool-unfinished": 0}
+    pool = []
+    for g in train:
+        fin, so, sch = info.get(g[0], (False, None, None))
+        if so not in POOL_SOURCES: src["pre-pool-or-other-v5d"] += 1; continue
+        if not fin: src["pool-unfinished"] += 1; continue
+        src["pool"] += 1; pool.append((mtime(g[2]), g, sch))
+    pool.sort(key=lambda x: (x[0], x[1][0]), reverse=True)
+    cand = pool[:candidates]
+    base = sorted(x[1] for x in cand if x[2] == "base"); adap = sorted(x[1] for x in cand if x[2] == "adaptive")
+    rng = np.random.default_rng(select_seed)
+    pb = [base[i] for i in rng.permutation(len(base))]; pa = [adap[i] for i in rng.permutation(len(adap))]
+    h = games // 2
+    nb = h if len(pa) >= h else games - len(pa); nb = min(nb, len(pb)); na = min(games - nb, len(pa))
+    sel = sorted(pb[:nb] + pa[:na])
+    tz = lambda t: dt.datetime.fromtimestamp(t, BERLIN).strftime("%Y-%m-%d %H:%M")
+    ts = {x[1][0]: x[0] for x in cand}
+    days = {}
+    for g in sel: d = tz(ts[g[0]])[:10]; days[d] = days.get(d, 0) + 1
+    st = {"universe_train_games": len(train), "by_source": src, "candidates": len(cand), "candidates_plain": len(base), "candidates_adaptive": len(adap),
+          "candidates_other_sched": len(cand) - len(base) - len(adap), "selected": len(sel), "selected_plain": nb, "selected_adaptive": na,
+          "first": tz(cand[-1][0]) if cand else None, "last": tz(cand[0][0]) if cand else None, "selected_days": dict(sorted(days.items())),
+          "select_seed": select_seed, "window_games": games, "window_candidates": candidates}
+    return sel, st
+
+
+def snapshot_games(max_lines=None):
+    """-> (train, held, stats, lines, by_id, dups, errors, info): finished-or-not, deduped, non-bench v5d games outside the frozen loop reshard."""
+    done_loop = set(json.load(open(f"{D}/data/v5dall-done.json")))
+    by_id, dups, errors, lines, info = scan_results(max_lines)
     shard_dirs = {}
     for x in sorted(os.listdir(f"{V}/shards")):
         if not x.startswith("s") or not os.path.exists(f"{V}/shards/{x}/schema.json"): continue
@@ -189,13 +236,26 @@ def snapshot(run, sources, smoke, exclude_th, threads, bench_data=True, current_
         if len(ds) > 1: stats["multi_shard_seeds"] += 1          # the duplicate ids played twice: keep one shard (sorted first)
         (held if sd % 20 == 19 else train).append((sd, i, ds[0]))
     train.sort(); held.sort()
+    return train, held, stats, lines, by_id, dups, errors, info
+
+
+def snapshot(run, sources, smoke, exclude_th, threads, bench_data=True, current_block=None):
+    """Finished v5d games now (deduped, no bench seeds, not in the frozen loop reshard), as group shards read in place.
+    sources pool-window: only the warm-start pool window (POOL_WINDOW) of those games; no static dirs, no bench data."""
+    t0 = time.time()
+    train, held, stats, lines, by_id, dups, errors, info = snapshot_games()
+    window = None; snapshot_train = None
+    if sources == "pool-window":
+        snapshot_train = train; train, window = pool_window(train, info); bench_data = False
+        if not train: raise RuntimeError("pool window is empty")
     if smoke: train = train[:200]
     bgames, bstats = bench_train_games(smoke, current_block) if bench_data else ([], dict(blocks=0, games=0, disabled=True))
     data = run / "data" / "v5dsnap-train"; data.mkdir(parents=True, exist_ok=True)
     for lo in range(0, len(train), 20):
         c = train[lo:lo + 20]; g = data / f"g{c[0][0]:08d}"; g.mkdir(exist_ok=True)
         json.dump({"sources": [x[2] for x in c]}, open(g / "group.json", "w"))
-    json.dump({"results_lines": lines, "train": train, "held": held, "bench_train": bgames}, open(run / "games.json", "w"))
+    json.dump({"results_lines": lines, "train": train, "held": held, "bench_train": bgames, **({"snapshot_train": snapshot_train} if snapshot_train is not None else {})},
+              open(run / "games.json", "w"))     # train = the games in data/v5dsnap-train (pool-window: the window; snapshot_train = the whole snapshot)
     bdata = run / "data" / "benchsnap-train"
     if bgames:
         bdata.mkdir(parents=True, exist_ok=True)
@@ -213,7 +273,7 @@ def snapshot(run, sources, smoke, exclude_th, threads, bench_data=True, current_
     elif sources == "v5d-only" and not smoke: dirs = {"v5dall": STATIC["v5dall"], "v5dsnap": str(data)}
     if bgames: dirs["benchsnap"] = str(bdata)
     snap = {"taken": now_berlin().isoformat(), "results_lines": lines, "result_ids": len(by_id), "duplicate_ids": sorted(set(dups)),
-            "errors_skipped": errors, "train_games": len(train), "held_games_left_out": len(held), **stats,
+            "errors_skipped": errors, "train_games": len(train), "held_games_left_out": len(held), **stats, **({"pool_window": window} if window else {}),
             "bench_data": bstats, "seed_range": [train[0][0], train[-1][0]] if train else None, "sources": sources, "dirs": dirs, "th": th,
             "seconds": round(time.time() - t0, 1)}
     json.dump(snap, open(run / "snapshot.json", "w"), indent=1)
@@ -277,15 +337,16 @@ def train(lane, run, snap, counts, opts):
     spec = run / "select.spec.json"
     json.dump({"seatmap": str(run / "seatmap.npz"), "kinds": 13, "rules": rules}, open(spec, "w"), indent=1)
     th = str(L["threads"]); env = dict(os.environ, PYTHONUNBUFFERED="1", OMP_NUM_THREADS=th, MKL_NUM_THREADS=th, TI4_FEATURE_VERSION="5", TI4_SD_SELECT=str(spec))
-    for k in ("TI4_TARGET_KINDS", "TI4_ADAPT_SEEDS", "TI4_KEEP_SEEDS", "TI4_SD_EXCLUDE"): env.pop(k, None)
+    for k in ("TI4_TARGET_KINDS", "TI4_ADAPT_SEEDS", "TI4_KEEP_SEEDS", "TI4_SD_EXCLUDE", "TI4_SKIP_NEW_COUNT", "TI4_CURVE_EVERY"): env.pop(k, None)
     if snap["th"]["exclude"]: env["TI4_SD_EXCLUDE"] = str(run / "th_recorded_games.txt")
+    if snap.get("sources") == "pool-window": env["TI4_SKIP_NEW_COUNT"] = "1"   # one large group dir (the window), budget = --samples: as the recency-window arms
     out = run / "net"
     cmd = ["nice", "-n", "10", PY, "-m", "ti4mcts.selfplay_train", "--init", init, "--selfplay", *sp, "--held-selfplay", f"{R}/data/v5-held",
            "--imitation", f"{F}/data/v7-train", "--held-imitation", f"{F}/data/v7-held", "--out", str(out), "--samples", str(samples),
            "--ratio", "1000000000", "--new-repeat", "1", "--lr", "3e-4", "--threads", th, "--imit-search-frac", str(L["imit"][0]),
            "--imit-keep-frac", str(L["imit"][1]), "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0", "--ckpt-minutes", "0",
            "--max-minutes", str(opts["max_minutes"])]
-    open(run / "train.cmd", "w").write(f"TI4_SD_SELECT={spec} TI4_SD_EXCLUDE={env.get('TI4_SD_EXCLUDE', '')} " + " ".join(cmd) + "\n")
+    open(run / "train.cmd", "w").write(f"TI4_SD_SELECT={spec} TI4_SD_EXCLUDE={env.get('TI4_SD_EXCLUDE', '')} TI4_SKIP_NEW_COUNT={env.get('TI4_SKIP_NEW_COUNT', '')} " + " ".join(cmd) + "\n")
     rc = run_child(lane, cmd, run / "train.log", env=env, cwd=T)
     if rc != 0 or not (out / "weights.t4w").exists(): raise RuntimeError(f"trainer rc={rc}")
     return {"init": init, "samples_budget": samples, "strong_share_per_pass": round(share, 4), "dirs": len(sp), **{k: v for k, v in json.load(open(out / "train.json")).items()
@@ -297,6 +358,7 @@ def train(lane, run, snap, counts, opts):
 LEAGUE_STATUS = os.environ.get("SCHED_LEAGUE_STATUS", f"{D}/nets/netpool-status.json")
 WARM_LEADER = "warm-leader"; WARM_SECOND = "warm-second"      # warm lanes alternate (user 2026-11-25): leader rule / own chain started from the best scratch net
 LEADER_MIN_GAMES = 1000; LEADER_MAX_AGE_H = 3.0
+WARM_ALTERNATE = False      # user 2026-11-30: NO chaining: every warm run inits from the league leader (warm-second lineage off; code kept, alternate=True)
 def _pool_weights(name): return W5F if name.lower() == "w5f" else f"{D}/nets/{name}/weights.t4w"
 def init_compatible(path):
     try:
@@ -375,9 +437,10 @@ def resolve_second_init(runs=None, status_path=None, compat=None, now=None, weig
         if r["ok"]: return dict(init=path, net=best["net"], reason=f"second lineage: {why_scratch}; best scratch net {best['net']} {100*best['win_prob']:.1f} %", league=_lg(best), previous=prev["name"] if prev else None, hysteresis_kept=False)
         err = f"{best['net']} refused: {r['why']}"
     return dict(init=W5F, net="W5f", reason=f"fallback W5f: second lineage: {why_scratch}; no usable scratch net ({err})", league=None, previous=prev["name"] if prev else None, hysteresis_kept=False)
-def choose_warm_init(runs=None, status_path=None, compat=None, now=None):
-    """-> (lineage, init dict). Alternates the two warm lineages; see module notes."""
-    runs = _warm_runs() if runs is None else runs; lin = next_warm_lineage(runs)
+def choose_warm_init(runs=None, status_path=None, compat=None, now=None, alternate=None):
+    """-> (lineage, init dict). Default (WARM_ALTERNATE False): always the leader lineage. alternate=True: the old alternation of the two warm lineages."""
+    runs = _warm_runs() if runs is None else runs
+    lin = next_warm_lineage(runs) if (WARM_ALTERNATE if alternate is None else alternate) else WARM_LEADER
     if lin == WARM_SECOND: return lin, resolve_second_init(runs, status_path, compat, now)
     return lin, resolve_warm_init(previous_warm_init(runs), status_path, compat, now)
 
@@ -654,7 +717,7 @@ def _on_term(sig, frame): raise Stopped("SIGTERM (sched.py stop)")
 
 def do_run(lane, name, a):
     global RUN_NAME
-    RUN_NAME = name
+    RUN_NAME = name; a.sources = a.sources or LANES[lane]["sources"]
     signal.signal(signal.SIGTERM, _on_term)
     run = ROOT / name; run.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -727,7 +790,7 @@ def launch(lane, a, reason="manual"):
         try: d = json.load(open(old))
         except Exception: continue
         if d.get("name") not in [r["name"] for r in lane_runs(d.get("lane"))]: old.unlink(missing_ok=True)
-    args = [sys.executable, str(HERE / "sched.py"), "run", lane, name, "--sources", a.sources] + (["--smoke"] if a.smoke else []) + \
+    args = [sys.executable, str(HERE / "sched.py"), "run", lane, name, "--sources", a.sources or LANES[lane]["sources"]] + (["--smoke"] if a.smoke else []) + \
            (["--no-th-exclude"] if a.no_th_exclude else []) + (["--samples", str(a.samples)] if a.samples else []) + \
            (["--no-bench-data"] if a.no_bench_data else []) + (["--scratch-init", a.scratch_init] if a.scratch_init != "random" else []) + (["--four-net", str(a.four_net)] if a.four_net is not None else [])
     p = subprocess.Popen(args, cwd=T, stdin=subprocess.DEVNULL, stdout=open(ROOT / name / "run.out", "a"), stderr=subprocess.STDOUT, start_new_session=True)
@@ -756,6 +819,19 @@ def tick_check(a):
         why = launch_blocker(lane)
         print("    " + (f"SKIP: {why}" if why else f"LAUNCH {lane}-{t:%Y%m%d}" if lane == "scratch" else "LAUNCH"))
     if a.at: print("  (alive state is the current one, not a forecast)")
+
+
+def pool_window_check(a):
+    """Read-only dry run of the warm-start data mix: which games the next warm run would train on, counted per source. Writes nothing."""
+    t0 = time.time(); train, held, stats, lines, by_id, dups, errors, info = snapshot_games(a.max_lines)
+    sel, st = pool_window(train, info)
+    print(json.dumps({"results_lines": lines, "snapshot_train_games": len(train), "held_left_out": len(held), **stats, "pool_window": st,
+                      "warm_mix_dirs": {"v5dsnap (pool window)": len(sel), "pre-pool v5d": 0, "v5all": 0, "v5call": 0, "v5dall": 0, "U": 0, "bench data": 0},
+                      "seconds": round(time.time() - t0, 1)}, indent=1))
+    if a.compare:
+        ref = sorted(tuple(x) for x in json.load(open(a.compare))); mine = sorted(tuple(x) for x in sel)
+        print(f"compare with {a.compare}: {len(ref)} reference games, {len(mine)} selected, identical={ref == mine}, "
+              f"common seeds {len({x[0] for x in ref} & {x[0] for x in mine})}")
 
 
 def stop():
@@ -793,10 +869,12 @@ def status():
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["tick", "launch", "run", "stop", "enable", "status", "warm-init"])
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["tick", "launch", "run", "stop", "enable", "status", "warm-init", "pool-window-check"])
     ap.add_argument("lane", nargs="?", choices=list(LANES)); ap.add_argument("name", nargs="?")
     ap.add_argument("--smoke", action="store_true"); ap.add_argument("--no-th-exclude", action="store_true")
-    ap.add_argument("--sources", choices=["v5family", "v5d-only"], default="v5family"); ap.add_argument("--samples", type=int, default=0)
+    ap.add_argument("--sources", choices=["v5family", "v5d-only", "pool-window"], default=None, help="default per lane: warm-start pool-window, scratch v5family")
+    ap.add_argument("--max-lines", type=int, default=None, help="pool-window-check: read only the first N results lines (e.g. 333764 = the paused state)")
+    ap.add_argument("--compare", default=None, help="pool-window-check: games.json of a recency-window view to compare the selection with"); ap.add_argument("--samples", type=int, default=0)
     ap.add_argument("--no-bench-data", action="store_true", help="do not add earlier bench blocks / netbench-v5 to the training snapshot")
     ap.add_argument("--check", action="store_true", help="tick only: dry run of the launch decision, no launch")
     ap.add_argument("--at", default=None, help="with tick --check: Berlin time 'YYYY-MM-DD HH:MM' (default now)")
@@ -807,6 +885,7 @@ if __name__ == "__main__":
     elif a.cmd == "launch": launch(a.lane, a)
     elif a.cmd == "run": do_run(a.lane, a.name, a)
     elif a.cmd == "warm-init": print(json.dumps(dict(zip(("lineage", "init"), choose_warm_init())), indent=1))   # read-only dry run: which lineage + init the next warm run would get
+    elif a.cmd == "pool-window-check": pool_window_check(a)
     elif a.cmd == "stop": stop()
     elif a.cmd == "enable": enable()
     else: status()
