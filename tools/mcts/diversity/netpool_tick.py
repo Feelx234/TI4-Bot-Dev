@@ -13,7 +13,8 @@ One tick = ENTER -> MONITOR -> KICK -> TOP-UP, and at most ONE generator restart
  3 KICK     a net in the pool is kicked (groups [], manifest key "kicked": {name: reason/date/numbers}; weights stay on disk) when, with >= 300 seat-games,
             win probability < 15 % and its 95 % upper bound < 20 %, or its error rate >= 5x the error rate of the pool tables WITHOUT it (floor: 1 error per pool table
             count) with >= 10 errors. Loud log lines + netpool-ALERT.txt. The pool never goes below 3 distinct nets by kicks.
- 4 TOP-UP   unplayed = table ids without a result line. (a) manifest changed: total-variation distance between the seat shares of the unplayed tail and the current
+ 4 TOP-UP   (--schedule plain, the default since 2026-11-30: new tables via make_netpool.py --uniform, plain 256/64 key, and an unplayed tail with any
+            other schedule is replaced first.) unplayed = table ids without a result line. (a) manifest changed: total-variation distance between the seat shares of the unplayed tail and the current
             slots >= --tv (default 0.05) -> REPLACE: drop every unplayed table, append a fresh --replace-batch; (b) else unplayed < --min-unplayed -> append --batch tables;
             (c) else nothing, and NO restart. A change is applied as: make the batch (make_netpool.py --after) -> stop the generator (kill ONLY the python gen_v5d.py pid,
             pkill -TERM the mcts_tables binary, wait) -> replace_tail.py logic on the FINAL results -> hard-link backup tables.bak-tick-<time> (old backup deleted) ->
@@ -29,6 +30,9 @@ ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--manifest",
 ap.add_argument("--tables", default=f"{V}/tables.jsonl"); ap.add_argument("--results", default=f"{V}/results.jsonl")
 ap.add_argument("--min-unplayed", type=int, default=3000, help="append when fewer tables are unplayed (about 2.5 h of work at 1,100-1,300 games/h)")
 ap.add_argument("--batch", type=int, default=2000)
+ap.add_argument("--schedule", choices=["plain", "adaptive-even-seeds"], default="plain",
+                help="search schedule of new tables. plain (user 2026-11-30): every table and kind at 256/64, no kb= suffix (make_netpool.py --uniform); "
+                     "adaptive-even-seeds: the old mix (even seeds kb=...@16/4 minor kinds). An unplayed tail with the other schedule is replaced")
 ap.add_argument("--replace-batch", type=int, default=2000, help="never below 1,500 (a replace leaves only the new batch unplayed)")
 ap.add_argument("--tv", type=float, default=0.05, help="total-variation distance tail seat shares vs current slots that counts as 'mostly old-pool'")
 ap.add_argument("--no-enter", action="store_true"); ap.add_argument("--no-kick", action="store_true"); ap.add_argument("--no-topup", action="store_true")
@@ -237,9 +241,12 @@ def random_draw(seed):
 action = None; nnew = 0
 if slots and unplayed is not None:
     tv, redraw_diff = tv_distance()
+    want_sched = (lambda t: "base") if a.schedule == "plain" else (lambda t: "adaptive" if t["seed"] % 2 == 0 else "base")   # = make_netpool.py
+    wrong_sched = sum(1 for t in unplayed if t.get("sched") != want_sched(t))
     say(f"TOP-UP: unplayed {len(unplayed)} (threshold {a.min_unplayed}), seat-share TV distance tail vs current slots {tv:.3f} (replace at >= {a.tv}); "
         f"{100 * redraw_diff:.0f} % of the unplayed tables differ from a redraw under the current slots")
     if a.no_topup: say("TOP-UP: disabled (--no-topup)")
+    elif wrong_sched: action, nnew = "replace", max(a.replace_batch, 1500); say(f"TOP-UP: {wrong_sched} unplayed tables have a schedule other than --schedule {a.schedule} -> REPLACE the unplayed tail ({len(unplayed)} tables) with {nnew} fresh tables")
     elif tv >= a.tv and unplayed: action, nnew = "replace", max(a.replace_batch, 1500); say(f"TOP-UP: manifest changed / tail is old-pool -> REPLACE the unplayed tail ({len(unplayed)} tables) with {nnew} fresh tables")
     elif len(unplayed) < a.min_unplayed: action, nnew = "append", a.batch; say(f"TOP-UP: unplayed below {a.min_unplayed} -> APPEND {nnew} tables")
     else: say("TOP-UP: nothing to do (no new net, unplayed >= threshold): no restart")
@@ -285,7 +292,7 @@ def ensure_running():
 def apply(action, nnew):
     tdir = tempfile.mkdtemp(prefix="netpool-tick-", dir=NETS) if not DRY else "<tmp>"
     newf = f"{tdir}/new.jsonl"
-    cmd = [sys.executable, f"{HERE}/make_netpool.py", newf, str(nnew), "--after", a.tables, "--manifest", a.manifest]
+    cmd = [sys.executable, f"{HERE}/make_netpool.py", newf, str(nnew), "--after", a.tables, "--manifest", a.manifest] + (["--uniform"] if a.schedule == "plain" else [])
     if DRY: do("make the batch: " + " ".join(cmd));
     else:
         r = subprocess.run(cmd, capture_output=True, text=True)
