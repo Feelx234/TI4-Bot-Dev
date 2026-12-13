@@ -15,6 +15,7 @@ that does not belong to an alive scheduled run (its code version is unknown; --i
 """
 import argparse, datetime as dt, fcntl, glob, gzip, hashlib, io, json, multiprocessing as mp, os, shutil, sys, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -25,6 +26,7 @@ SHARDS = "/root/deploytmp/diversity/v5d/shards"
 SCHED_ROOT = "/root/deploytmp/scheduled-training"
 HELD_GROUPS = ["/root/deploytmp/strongdata-target/data/v5dnew-held"]      # strongdata/held_eval.py reads these game dirs at the end of every run
 LOADER = "pack1"
+BERLIN = ZoneInfo("Europe/Berlin")
 REQUIRED = ("sys", "sys_id", "adj", "seat", "seat_fac", "obj", "obj_id", "glob", "ask_kind", "opt", "opt_kind", "opt_ptr", "opt_mask", "opt_off",
             "pi", "z", "vp", "meta")
 BATCH = 200
@@ -202,7 +204,7 @@ def pack_one(job):
                 return name, "verify-failed", 0
             return name, "conflict", 0      # an older pack of this name with other content: both are kept
         line = json.dumps({"name": name, "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest(), "members": {n: len(b) for n, b in again.items()},
-                           "mtime_ns": st.st_mtime_ns, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds")}) + "\n"
+                           "mtime_ns": st.st_mtime_ns, "at": dt.datetime.now(BERLIN).isoformat(timespec="seconds")}) + "\n"
         fd = os.open(manifest, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             os.write(fd, line.encode())
@@ -242,7 +244,7 @@ def _lock(shards):
 
 
 def say(msg):
-    print(f"{dt.datetime.now().astimezone():%Y-%m-%d %H:%M:%S %Z} {msg}", flush=True)
+    print(f"{dt.datetime.now(BERLIN):%Y-%m-%d %H:%M:%S %Z} {msg}", flush=True)
 
 
 def manifest_path(shards):
