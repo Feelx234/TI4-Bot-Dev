@@ -15,6 +15,8 @@ def strip(r):
     r = {k: v for k, v in r.items() if k not in ("seconds", "cpu_s", "speed")}
     if r.get("greedy"):
         r["greedy"] = [None if g is None else g[:4] + g[5:] for g in r["greedy"]]
+    if r.get("fakeopp"):  # the fake-opponent diagnostics' timers (docs/MCTS_HUNG_GAMES.md)
+        r["fakeopp"] = [None if f is None else {k: v for k, v in f.items() if k not in ("engine_share", "eval_share", "ms_per_search", "sims_per_s")} for f in r["fakeopp"]]
     if r.get("goal"):  # the goal reports' own timer
         r["goal"] = [[{k: v for k, v in g.items() if k != "secs"} for g in seat] for seat in r["goal"]]
     return r

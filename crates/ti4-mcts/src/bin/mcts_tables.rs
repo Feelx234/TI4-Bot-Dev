@@ -106,12 +106,13 @@ fn main() {
     let next = AtomicUsize::new(0);
     let sink = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&out).unwrap_or_else(|e| fail(format!("{}: {e}", out.display()))));
     let finished = AtomicUsize::new(0);
+    let starts_lock = Mutex::new(());
     let started = Instant::now();
     std::thread::scope(|s| {
         for wid in 0..workers {
             let (tables, next, sink, finished, record, alog_sink) = (&tables, &next, &sink, &finished, &record, &alog_sink);
             let lead_log = args.iter().any(|a| a == "--lead-log");
-            let starts_log = &starts_log;
+            let (starts_log, starts_lock) = (&starts_log, &starts_lock);
             let trace_play = args.iter().any(|a| a == "--trace-play");
             let time_labels = args.iter().any(|a| a == "--time-labels");
             let time_gamma: f32 = get("--time-gamma").and_then(|v| v.parse().ok()).unwrap_or(0.0);
@@ -122,10 +123,14 @@ fn main() {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(t) = tables.get(i) else { break };
                         if let Some(p) = &starts_log {
-                            // the table this worker starts (a generator watchdog reads it: started minus finished = in flight)
+                            // the table this worker starts and the unix time (a generator watchdog reads it: started minus finished = in flight,
+                            // dropped after 1,500 s). One write_all of the whole line under a lock: lines of two workers never interleave.
+                            let id = t.line.get("id").and_then(Value::as_str).unwrap_or("");
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                            let rec = format!("{id} {now}\n");
+                            let _guard = starts_lock.lock();
                             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-                                let id = t.line.get("id").and_then(Value::as_str).unwrap_or("");
-                                let _ = writeln!(f, "{id}");
+                                let _ = f.write_all(rec.as_bytes());
                             }
                         }
                         let t0 = Instant::now();

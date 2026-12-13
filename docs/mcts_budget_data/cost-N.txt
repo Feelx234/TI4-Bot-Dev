@@ -1,0 +1,3 @@
+/root/deploytmp/budget-targets/gen/1x: 250 games, 4421 worker-s (17.7 per game), 23733 rows (94.9 per game), 0.186 worker-s per row
+/root/deploytmp/budget-targets/gen/2x: 250 games, 8884 worker-s (35.5 per game), 24092 rows (96.4 per game), 0.369 worker-s per row
+/root/deploytmp/budget-targets/gen/4x: 250 games, 16829 worker-s (67.3 per game), 24447 rows (97.8 per game), 0.688 worker-s per row

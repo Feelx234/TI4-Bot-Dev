@@ -1,0 +1,12 @@
+h2h-1x-N.jsonl                       n= 3840 net-seat win share  49.6 % +- 1.6   VP diff +0.06 +- 0.09
+h2h-1x-N-s1.jsonl                    n= 1920 net-seat win share  49.3 % +- 2.2   VP diff +0.04 +- 0.13
+h2h-2x-N.jsonl                       n= 3840 net-seat win share  40.7 % +- 1.6   VP diff -0.75 +- 0.09
+h2h-2x-N-s1.jsonl                    n= 1920 net-seat win share  40.3 % +- 2.2   VP diff -0.69 +- 0.13
+h2h-4x-N.jsonl                       n= 3840 net-seat win share  45.3 % +- 1.6   VP diff -0.44 +- 0.09
+h2h-4x-N-s1.jsonl                    n= 1920 net-seat win share  44.4 % +- 2.2   VP diff -0.49 +- 0.13
+h2h-1x-2N.jsonl                      n= 3840 net-seat win share  46.5 % +- 1.6   VP diff -0.22 +- 0.09
+h2h-1x-2N-s1.jsonl                   n= 1920 net-seat win share  46.6 % +- 2.2   VP diff -0.28 +- 0.13
+h2h-1x-4N.jsonl                      n= 3840 net-seat win share  46.7 % +- 1.6   VP diff -0.29 +- 0.09
+h2h-1x-4N-s1.jsonl                   n= 1920 net-seat win share  47.6 % +- 2.2   VP diff -0.25 +- 0.13
+h2h-1x-N-b.jsonl                     n= 1920 net-seat win share  46.4 % +- 2.2   VP diff -0.28 +- 0.13
+h2h-1x-N-c.jsonl                     n= 1920 net-seat win share  43.9 % +- 2.2   VP diff -0.39 +- 0.13
