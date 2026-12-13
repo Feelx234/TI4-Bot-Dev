@@ -9,6 +9,7 @@ NAME=$1; LR=$2; SEED=$3; SAMPLES=$4; TH=${5:-1}
 OUT=$ROOT/train/$NAME
 cd "$(dirname "$(readlink -f "$0")")/.." || exit 2
 mkdir -p $OUT
+while [ $(df --output=avail -BM /root | tail -1 | tr -dc 0-9) -lt 10752 ]; do sleep 600; done   # disk floor 10.5 GB: the generator needs the rest
 env TI4_FEATURE_VERSION=5 TI4_SD_SELECT=$RUN/select.spec.json TI4_SD_EXCLUDE=$RUN/th_recorded_games.txt TI4_SKIP_NEW_COUNT=1 OMP_NUM_THREADS=$TH MKL_NUM_THREADS=$TH \
   nice -n 10 /root/mcts-venv/bin/python -m ti4mcts.selfplay_train --init $INIT \
   --selfplay $RUN/views/strong-extra-1/v5dsnap $RUN/views/strong-extra-0/v5dsnap $RUN/data/v5dsnap-train --held-selfplay /root/deploytmp/reach/data/v5-held \
