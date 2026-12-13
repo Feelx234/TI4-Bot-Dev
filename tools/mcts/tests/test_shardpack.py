@@ -116,8 +116,21 @@ class Packed(unittest.TestCase):
     def test_new_loader_run_protects_nothing(self):
         self.assertEqual(self.pack(procs=self.old_run(NAMES, loader="pack1")), {"packed": 3})
 
+    def test_by_hand_trainer_protects_what_it_names(self):
+        group = self.tmp / "data" / "g1"
+        group.mkdir(parents=True)
+        (group / "group.json").write_text(json.dumps({"sources": [str(self.shards / NAMES[0])]}))
+        links = self.tmp / "sel"
+        links.mkdir()
+        os.symlink(self.shards / NAMES[1], links / NAMES[1])
+        hand = lambda: [(99, 1, ["/x/python", "-m", "ti4mcts.selfplay_train", "--selfplay", str(self.tmp / "data"), str(links), "--lr", "1"])]
+        self.assertEqual(self.pack(procs=hand), {"packed": 1})
+        self.assertEqual(sorted(os.listdir(self.shards)), [NAMES[0], NAMES[1], NAMES[2] + ".pack"])
+
     def test_unknown_reader_or_missing_snapshot_blocks(self):
-        stray = lambda: [(99, 1, ["/x/python", "-m", "ti4mcts.selfplay_train"])]
+        stray = lambda: [(99, 1, ["/x/python", "-m", "ti4mcts.selfplay_train", "--selfplay", str(self.shards)])]
+        self.assertEqual(self.pack(procs=stray), {})
+        stray = lambda: [(99, 1, ["/x/python", "train_arm.py"])]
         self.assertEqual(self.pack(procs=stray), {})
         procs = self.old_run(NAMES[:1])
         os.unlink(self.sched / "scratch-x" / "snapshot.json")

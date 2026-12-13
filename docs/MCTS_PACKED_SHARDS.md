@@ -20,8 +20,8 @@ Restore the directories first (below) or run such code from a checkout with this
 
 Hourly cron (marker `# ti4-pack-shards`) with `--min-age-hours 1`. Safety: verify byte for byte before a directory is removed, manifest
 `v5d/packed-manifest.jsonl`, stops below 8 GB free, and it protects the games of any alive scheduled run whose `snapshot.json` lacks
-`"loader": "pack1"` (nothing is packed at all while an unknown training process runs). Nothing needs doing when such a run ends: the next
-cron pass packs its games.
+`"loader": "pack1"`. A trainer started by hand protects the games its data arguments name; any other process that may read shards blocks
+packing. Nothing needs doing when such a run ends: the next cron pass packs its games. Protection only covers **running** processes.
 
 ## Rollback to a loader without packs
 

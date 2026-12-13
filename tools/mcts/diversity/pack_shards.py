@@ -10,8 +10,9 @@ with the files of the directory, append a manifest line, and only then remove th
 does not verify keeps its directory. Resumable; one instance per shard root (lock); nice 10; stops below --min-free-gb.
 
 Protected (never packed): the games of an alive scheduled run whose snapshot.json has no `"loader": "pack1"` (its train / bench lists and group
-dirs, plus the held-eval groups). Nothing at all is packed while such a run has no snapshot yet, or while a training / held-eval process runs
-that does not belong to an alive scheduled run (its code version is unknown; --ignore-pid overrides after checking by hand).
+dirs, plus the held-eval groups). A trainer started by hand (its code version is unknown) protects the games its data arguments name (and the
+held-eval groups); so does a by-hand held_eval. Nothing at all is packed while a scheduled run has no snapshot yet, or while another process
+that may read shards runs (--ignore-pid overrides after checking by hand).
 """
 import argparse, datetime as dt, fcntl, glob, gzip, hashlib, io, json, multiprocessing as mp, os, shutil, sys, time
 from pathlib import Path
@@ -88,7 +89,37 @@ def _names_of(files):
     return out
 
 
-def protected(sched_root, held_groups, ignore=(), procs=None):
+DATA_ARGS = ("--selfplay", "--held-selfplay", "--imitation", "--held-imitation")
+
+
+def trainer_reads(pid, argv, shards):
+    """Shard names a by-hand trainer's data arguments name. Raises Blocked when they name the whole shard root or cannot be listed."""
+    out, on = set(), False
+    real = os.path.realpath(shards)
+    for x in argv:
+        if x.startswith("--"):
+            on = x.split("=")[0] in DATA_ARGS
+            if on and "=" in x:
+                raise Blocked(f"pid {pid}: cannot parse {x}")
+            continue
+        if not on:
+            continue
+        p = x if os.path.isabs(x) else f"/proc/{pid}/cwd/{x}"
+        if os.path.realpath(p) == real:
+            raise Blocked(f"pid {pid} trains on the whole shard root")
+        try:
+            items = [p] if os.path.exists(f"{p}/schema.json") or os.path.exists(f"{p}/group.json") else [f"{p}/{n}" for n in os.listdir(p)]
+            for q in items:
+                if os.path.exists(f"{q}/group.json"):
+                    out |= _names_of([f"{q}/group.json"])
+                elif os.path.dirname(os.path.realpath(q)) == real:
+                    out.add(os.path.basename(os.path.realpath(q)))
+        except OSError as e:
+            raise Blocked(f"pid {pid}: cannot list {x}: {e}")
+    return out
+
+
+def protected(sched_root, held_groups, ignore=(), procs=None, shards=SHARDS):
     """-> (set of shard names that must stay directories, list of the old-loader run names). Raises Blocked when it cannot be decided."""
     procs = processes() if procs is None else procs
     argvs = {p: a for p, _, a in procs}
@@ -101,10 +132,18 @@ def protected(sched_root, held_groups, ignore=(), procs=None):
         a = argvs.get(d.get("runner"), [])
         if any(x.endswith("sched.py") for x in a) and "run" in a and d.get("name") in a:
             runners[d["runner"]] = d["name"]
+    names, by_hand = set(), False
     for pid, ppid, argv in procs:
-        if pid != os.getpid() and pid not in ignore and pid not in runners and ppid not in runners and reads_shards(argv):
+        if pid == os.getpid() or pid in ignore or pid in runners or ppid in runners or not reads_shards(argv):
+            continue
+        if "ti4mcts.selfplay_train" in argv:
+            names |= trainer_reads(pid, argv, shards)
+        elif not any(x.endswith("held_eval.py") for x in argv):
             raise Blocked(f"pid {pid} may read shards and is not a child of a scheduled run: {' '.join(argv)[:160]}")
-    names = set()
+        by_hand = True
+    if by_hand:
+        for d in held_groups:
+            names |= _names_of(glob.glob(f"{d}/*/group.json"))
     for name in runners.values():
         run = Path(sched_root) / name
         try:
@@ -276,7 +315,7 @@ def run(a, procs=None):
                 say(f"STOP: {free_gb(shards):.2f} GB free < {a.min_free_gb}")
                 break
             try:
-                keep, old = protected(a.sched_root, a.held_groups, a.ignore_pid, None if procs is None else procs())
+                keep, old = protected(a.sched_root, a.held_groups, a.ignore_pid, None if procs is None else procs(), shards)
             except Blocked as e:
                 say(f"STOP: {e}")
                 break
@@ -353,7 +392,7 @@ def status(a):
     say(f"{sum(e.startswith('s') and not e.endswith(shardpack.SUFFIX) for e in es)} game directories, "
         f"{sum(e.endswith(shardpack.SUFFIX) and not e.startswith('.') for e in es)} packed, {free_gb(a.shards):.2f} GB free")
     try:
-        keep, old = protected(a.sched_root, a.held_groups, a.ignore_pid)
+        keep, old = protected(a.sched_root, a.held_groups, a.ignore_pid, shards=a.shards)
         say(f"protected: {len(keep)} games (old-loader runs: {old or 'none'})")
     except Blocked as e:
         say(f"blocked: {e}")
