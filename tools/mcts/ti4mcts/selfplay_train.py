@@ -178,11 +178,31 @@ def save_ckpt(out: Path, state: dict) -> None:
     """Atomic training checkpoint (temp file, then rename); only the last two are kept."""
     path = out / f"ckpt-{state['step']}.pt"
     tmp = out / f"ckpt-{state['step']}.pt.tmp"
-    torch.save(state, tmp)
+    with open(tmp, "wb") as f:
+        torch.save(state, f)
+        f.flush()
+        os.fsync(f.fileno())     # a power cut must not leave a renamed but empty checkpoint
     os.replace(tmp, path)
+    fd = os.open(out, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     cks = sorted(out.glob("ckpt-*.pt"), key=lambda p: int(p.stem.split("-")[1]))
     for old in cks[:-2]:
         old.unlink()
+
+
+def load_ckpt(out: Path, log=print) -> tuple[Path | None, dict | None]:
+    """The newest checkpoint of `out` that loads (the one before it if the newest is damaged)."""
+    for tmp in out.glob("ckpt-*.pt.tmp"):
+        tmp.unlink()
+    for path in sorted(out.glob("ckpt-*.pt"), key=lambda p: int(p.stem.split("-")[1]), reverse=True):
+        try:
+            return path, torch.load(path, map_location="cpu", weights_only=False)
+        except Exception as e:     # noqa: BLE001
+            log(f"checkpoint {path.name} unreadable ({type(e).__name__}): trying the one before")
+    return None, None
 
 
 def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: list[str | Path], out: Path, samples: int = 200_000, ratio: float = 2.0,
@@ -245,8 +265,7 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
     else:
         net = load_net(init, schema)
     out.mkdir(parents=True, exist_ok=True)
-    ck = latest_ckpt(out) if resume else None
-    saved = torch.load(ck, map_location="cpu", weights_only=False) if ck else None
+    ck, saved = load_ckpt(out, log) if resume else (None, None)
     if saved:
         net.load_state_dict(saved["net"])
         before = saved["before"]
@@ -279,6 +298,9 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
         rng.bit_generator.state = saved["rng"]
         torch.set_rng_state(saved["torch_rng"])
         resume_order, resume_lo = saved["order"], saved["next_lo"]
+        if saved.get("train_shards", len(train_sp)) != len(train_sp):
+            log(f"the training shard list changed ({saved['train_shards']} -> {len(train_sp)}): a new pass order")
+            resume_order, resume_lo = None, 0
         saved = None
     while not stop:
         if resume_order is not None:
@@ -349,7 +371,7 @@ def train_generation(init: str | Path, gen_dirs: list[str | Path], imitation: li
             if ckpt_minutes > 0 and time.time() - last_ckpt >= ckpt_minutes * 60:
                 save_ckpt(out, {"net": net.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "step": step, "seen_sp": seen_sp, "seen_im": seen_im,
                                 "run": run, "elapsed": time.time() - started, "rng": rng.bit_generator.state, "torch_rng": torch.get_rng_state(), "order": order_idx,
-                                "next_lo": lo + pool, "before": before, "args": {"samples": total, "lr": lr, "seed": seed}})
+                                "next_lo": lo + pool, "before": before, "train_shards": len(train_sp), "args": {"samples": total, "lr": lr, "seed": seed}})
                 last_ckpt = time.time()
     after = held_report(net, held_sp, held_im, keep_kinds=keep_kinds)
     n = max(1, run["n"])
