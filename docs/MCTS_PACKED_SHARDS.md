@@ -28,3 +28,11 @@ packing. Nothing needs doing when such a run ends: the next cron pass packs its 
 1. Remove the `# ti4-pack-shards` cron line.
 2. `pack_shards.py unpack --all` (needs the space back, ~185 KB per game; stops below 8 GB free) or `unpack NAME...`.
 3. Restore the old scheduler cron line (saved in `/root/deploytmp/scheduled-training/crontab-before-packed-shards.txt`).
+
+## As rolled out (2026-12-13)
+
+Scheduler and packer cron lines run from `.claude/worktrees/packed-shard-format-1` (detached at this branch; only `tools/`, `docs/` and the
+top-level files are checked out, to save disk). The netpool cron lines are unchanged (they read no shards).
+
+Measured on 2,000 games (real trainer, 1 thread, same seed, loss identical in all four): directories 264.6 KB on disk per game, 1169
+records/s; uncompressed container of the `.gz` files 200.7 KB, 1188; zstd-19 80.5 KB, 1213; xz-6 80.9 KB, 1189.
