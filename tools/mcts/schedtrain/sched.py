@@ -25,10 +25,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from ti4mcts import shardpack
+
 HERE = Path(__file__).resolve().parent
 T = str(HERE.parent)                                   # tools/mcts (this worktree: sdselect + thexclude hook)
 sys.path.insert(0, str(HERE.parent / "strongdata")); sys.path.insert(0, T)
 ROOT = Path(os.environ.get("SCHED_ROOT", "/root/deploytmp/scheduled-training"))
+LOADER = "pack1"   # snapshot.json tag: this run reads packed shards (diversity/pack_shards.py protects the games of runs without it)
 PY = "/root/mcts-venv/bin/python"; BIN = str(ROOT / "bin/mcts_tables")
 D = "/root/deploytmp/diversity"; V = f"{D}/v5d"; R = "/root/deploytmp/reach"; F = "/root/deploytmp/features-v3"
 W5F = f"{R}/nets/reach-w5f/weights.t4w"; CK9 = f"{D}/nets/ck9/weights.t4w"
@@ -133,8 +137,7 @@ def run_child(lane, cmd, log, env=None, cwd=None):
 def shard_map(shards):
     out = {}
     if os.path.isdir(shards):
-        for x in sorted(os.listdir(shards)):
-            if x.startswith("s") and os.path.exists(f"{shards}/{x}/schema.json"): out.setdefault(int(x[1:].split("-")[0]), []).append(f"{shards}/{x}")
+        for x in shardpack.shard_dirs(shards): out.setdefault(int(x[1:].split("-")[0]), []).append(f"{shards}/{x}")
     return out
 
 
@@ -189,7 +192,7 @@ def pool_window(train, info, games=None, candidates=None, select_seed=None, mtim
     import numpy as np
     games = games or POOL_WINDOW["games"]; candidates = candidates or POOL_WINDOW["candidates"]
     select_seed = POOL_WINDOW["select_seed"] if select_seed is None else select_seed
-    mtime = mtime or (lambda p: os.stat(p).st_mtime)
+    mtime = mtime or shardpack.mtime
     src = {"pool": 0, "pre-pool-or-other-v5d": 0, "pool-unfinished": 0}
     pool = []
     for g in train:
@@ -221,8 +224,7 @@ def snapshot_games(max_lines=None):
     done_loop = set(json.load(open(f"{D}/data/v5dall-done.json")))
     by_id, dups, errors, lines, info = scan_results(max_lines)
     shard_dirs = {}
-    for x in sorted(os.listdir(f"{V}/shards")):
-        if not x.startswith("s") or not os.path.exists(f"{V}/shards/{x}/schema.json"): continue
+    for x in shardpack.shard_dirs(f"{V}/shards"):
         shard_dirs.setdefault(int(x[1:].split("-")[0]), []).append(f"{V}/shards/{x}")
     bench = lambda sd: 1_000_000 <= sd < 2_000_000 or 2_000_000 <= sd <= 2_000_959
     seen, train, held, stats = set(), [], [], dict(bench_seeds=0, in_loop_reshard=0, no_shard=0, seed_dup=0, multi_shard_seeds=0)
@@ -272,7 +274,7 @@ def snapshot(run, sources, smoke, exclude_th, threads, bench_data=True, current_
     if sources == "v5family" and not smoke: dirs = {"v5all": STATIC["v5all"], "v5call": STATIC["v5call"], "v5dall": STATIC["v5dall"], "v5dsnap": str(data), "U": STATIC["U"]}
     elif sources == "v5d-only" and not smoke: dirs = {"v5dall": STATIC["v5dall"], "v5dsnap": str(data)}
     if bgames: dirs["benchsnap"] = str(bdata)
-    snap = {"taken": now_berlin().isoformat(), "results_lines": lines, "result_ids": len(by_id), "duplicate_ids": sorted(set(dups)),
+    snap = {"loader": LOADER, "taken": now_berlin().isoformat(), "results_lines": lines, "result_ids": len(by_id), "duplicate_ids": sorted(set(dups)),
             "errors_skipped": errors, "train_games": len(train), "held_games_left_out": len(held), **stats, **({"pool_window": window} if window else {}),
             "bench_data": bstats, "seed_range": [train[0][0], train[-1][0]] if train else None, "sources": sources, "dirs": dirs, "th": th,
             "seconds": round(time.time() - t0, 1)}
@@ -288,7 +290,7 @@ def count_snapshot(run, snap, threads):
     sm = str(run / "seatmap.npz"); ex = thexclude.load(str(run / "th_recorded_games.txt")) if snap["th"]["exclude"] else None
 
     def one(p):
-        sch = json.load(open(os.path.join(p, "schema.json"))); mi = {k: i for i, k in enumerate(sch["meta"])}
+        sch = json.loads(shardpack.read_bytes(p, "schema.json")); mi = {k: i for i, k in enumerate(sch["meta"])}
         rd = lambda n: read_array(Path(p) / n)
         meta = rd("meta"); off = rd("opt_off").astype(np.int64); pi = rd("pi").astype(np.float64)
         cs = np.concatenate([[0.0], np.cumsum(pi)]); has = (cs[off[1:]] - cs[off[:-1]]) > 0.5

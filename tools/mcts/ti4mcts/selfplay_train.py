@@ -35,6 +35,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from . import shardpack
 from .data import Shard, make_batch, read_array, target_schema
 from .export import load_net, write_weights
 from .model import losses, masked_logits
@@ -60,8 +61,7 @@ def load_sp(path: Path, per_game: float) -> Shard:
     if "zo" in s.a:   # selected / grouped shard (docs/MCTS_STRONGDATA.md): the outcome rows travel with the selection
         s.zo = s.a["zo"]
         return s
-    zo = path / "zo.npy"
-    s.zo = read_array(path / "zo") if (zo.exists() or Path(str(zo) + ".gz").exists()) else None
+    s.zo = read_array(path / "zo") if shardpack.has_array(path / "zo") else None
     return s
 
 

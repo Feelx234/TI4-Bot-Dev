@@ -5,6 +5,10 @@ games that are in no existing reshard (v5d after the loop's last reshard, the v5
   groups.py OUT_DIR    -> OUT_DIR/{v5dnew,v5cnew}-{train,held}/g<seed>/group.json, OUT_DIR/groups.json (the snapshot: games per set)
 """
 import json, os, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ti4mcts import shardpack  # noqa: E402  (shard directory or packed shard)
 
 D = "/root/deploytmp/diversity"
 SETS = {"v5dnew": (f"{D}/v5d/shards", f"{D}/data/v5dall-done.json"), "v5cnew": (f"{D}/v5c/shards", f"{D}/data/v5call-done.json")}
@@ -12,8 +16,7 @@ out = sys.argv[1]; summary = {}
 for name, (src, done_f) in SETS.items():
     done = set(json.load(open(done_f)))
     by = {}
-    for x in sorted(os.listdir(src)):
-        if not os.path.exists(f"{src}/{x}/schema.json"): continue
+    for x in shardpack.shard_dirs(src):
         s = int(x[1:].split("-")[0])
         if s in done: continue
         by.setdefault(s, f"{src}/{x}")
