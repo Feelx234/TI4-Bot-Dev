@@ -18,7 +18,7 @@ Restore the directories first (below) or run such code from a checkout with this
     pack_shards.py status
     pack_shards.py run [--workers N] [--dry-run]
 
-Hourly cron (marker `# ti4-pack-shards`) with `--min-age-hours 2`. Safety: verify byte for byte before a directory is removed, manifest
+Hourly cron (marker `# ti4-pack-shards`) with `--min-age-hours 1`. Safety: verify byte for byte before a directory is removed, manifest
 `v5d/packed-manifest.jsonl`, stops below 8 GB free, and it protects the games of any alive scheduled run whose `snapshot.json` lacks
 `"loader": "pack1"` (nothing is packed at all while an unknown training process runs). Nothing needs doing when such a run ends: the next
 cron pass packs its games.
