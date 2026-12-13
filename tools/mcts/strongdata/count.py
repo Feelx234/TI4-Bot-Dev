@@ -7,18 +7,17 @@ from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import seatmap
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ti4mcts import shardpack  # noqa: E402  (shard directory or packed shard)
 
 SM = os.environ.get("TI4_SEATMAP", "/root/deploytmp/strongdata-target/seatmap.npz")
 
 
-def read(p, name):
-    plain = os.path.join(p, name + ".npy")
-    if os.path.exists(plain): return np.load(plain)
-    with gzip.open(plain + ".gz", "rb") as f: return np.lib.format.read_array(f)
+def read(p, name): return shardpack.read_array(os.path.join(p, name))
 
 
 def one_plain(p):
-    sch = json.load(open(os.path.join(p, "schema.json"))); mi = {k: i for i, k in enumerate(sch["meta"])}
+    sch = json.loads(shardpack.read_bytes(p, "schema.json")); mi = {k: i for i, k in enumerate(sch["meta"])}
     meta = read(p, "meta"); off = read(p, "opt_off").astype(np.int64); pi = read(p, "pi").astype(np.float64)
     cs = np.concatenate([[0.0], np.cumsum(pi)]); has = (cs[off[1:]] - cs[off[:-1]]) > 0.5
     tk = meta[:, mi["tree_kind"]]

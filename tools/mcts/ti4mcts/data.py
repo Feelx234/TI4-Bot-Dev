@@ -9,7 +9,6 @@ A batch pads the ragged option block to the largest option count of the batch: `
 
 from __future__ import annotations
 
-import gzip
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from . import shardpack
 from .schema import Schema
 
 ARRAYS = (
@@ -92,17 +92,12 @@ def _kept(x: np.ndarray, block: str) -> np.ndarray:
 
 
 def read_array(path_base: Path) -> np.ndarray:
-    """`name.npy` (memory-mapped) or `name.npy.gz`."""
-    plain = path_base.with_suffix(".npy")
-    if plain.exists():
-        return np.load(plain, mmap_mode="r")
-    packed = Path(str(plain) + ".gz")
-    with gzip.open(packed, "rb") as f:
-        return np.lib.format.read_array(f)
+    """`name.npy` (memory-mapped), `name.npy.gz`, or a member of the packed shard (`shardpack`)."""
+    return shardpack.read_array(path_base)
 
 
 class Shard:
-    """One shard directory."""
+    """One shard: a directory, or the packed file that stands for it (`shardpack`)."""
 
     def __init__(self, root: str | Path):
         self.root = Path(root)
@@ -114,8 +109,7 @@ class Shard:
             return
         self._load()
         if sdselect.spec() is not None:
-            zo = self.root / "zo.npy"
-            self.a["zo"] = read_array(self.root / "zo") if (zo.exists() or Path(str(zo) + ".gz").exists()) else None
+            self.a["zo"] = read_array(self.root / "zo") if shardpack.has_array(self.root / "zo") else None
             sdselect.apply(self)
 
     def _load(self) -> None:
@@ -257,11 +251,11 @@ def load_shards(paths: list[str | Path]) -> list[Shard]:
     found: list[Shard] = []
     for p in paths:
         p = Path(p)
-        if (p / "schema.json").exists():
+        if shardpack.schema_path_exists(p):
             found.append(Shard(p))
         else:
-            for q in sorted(p.iterdir()):
-                if (q / "schema.json").exists():
+            for q in (p / n for n in shardpack.entries(p)):
+                if shardpack.schema_path_exists(q):
                     found.append(Shard(q))
     if not found:
         raise FileNotFoundError(f"no shard under {paths}")

@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from . import shardpack
 from .data import Shard, make_batch
 from .export import write_fixtures, write_weights
 from .model import Config, Net, losses, parameter_count
@@ -37,10 +38,10 @@ def find_shards(paths: list[str | Path]) -> list[Path]:
     found: list[Path] = []
     for p in paths:
         p = Path(p)
-        if (p / "schema.json").exists() or (p / "group.json").exists():
+        if shardpack.is_shard(p):
             found.append(p)
         elif p.is_dir():
-            found.extend(q for q in sorted(p.iterdir()) if (q / "schema.json").exists() or (q / "group.json").exists())
+            found.extend(q for q in (p / n for n in shardpack.entries(p)) if shardpack.is_shard(q))
     if not found:
         raise FileNotFoundError(f"no shard under {paths}")
     return sorted(found)

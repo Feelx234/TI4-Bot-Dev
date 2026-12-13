@@ -13,6 +13,9 @@ Class of a record (acting seat = table seats[actor], the absolute seat; mcts_tab
 import gzip, json, os, re, sys, collections
 import numpy as np
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ti4mcts import shardpack  # noqa: E402  (shard directory or packed shard)
 
 DT = "/root/deploytmp"; D = f"{DT}/diversity"
 SOURCES = {  # source -> (shard dirs, table files)
@@ -62,15 +65,12 @@ def load_tables(files):
     return t
 
 
-def read(p, name):
-    plain = os.path.join(p, name + ".npy")
-    if os.path.exists(plain): return np.load(plain)
-    with gzip.open(plain + ".gz", "rb") as f: return np.lib.format.read_array(f)
+def read(p, name): return shardpack.read_array(os.path.join(p, name))
 
 
 def one(p):
     try:
-        sch = json.load(open(os.path.join(p, "schema.json")))
+        sch = json.loads(shardpack.read_bytes(p, "schema.json"))
         meta = read(p, "meta"); off = read(p, "opt_off").astype(np.int64); pi = read(p, "pi").astype(np.float32)
     except Exception as e:
         return p, None, str(e)
@@ -84,7 +84,7 @@ def survey(out, sample=None):
     res = {}
     for src, (dirs, tfiles) in SOURCES.items():
         tables = load_tables(tfiles)
-        paths = sorted(os.path.join(d, x) for d in dirs for x in os.listdir(d))
+        paths = sorted(os.path.join(d, x) for d in dirs for x in shardpack.entries(d))
         if sample: paths = paths[::max(1, len(paths) // sample)]
         seen = set(); C = collections.Counter(); S = collections.Counter(); K = collections.Counter(); games = collections.Counter(); miss = 0
         with ProcessPoolExecutor(2) as ex:

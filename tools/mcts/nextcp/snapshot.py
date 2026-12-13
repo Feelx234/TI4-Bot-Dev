@@ -15,6 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "strongdata"))
 import seatmap
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ti4mcts import shardpack  # noqa: E402  (shard directory or packed shard)
 
 O = "/root/deploytmp/nextcp-target"; D = "/root/deploytmp/diversity"
 n_tables = int(sys.argv[1])
@@ -28,8 +30,7 @@ all_train_seeds = {}
 for name, (src, done_f, allowed) in SETS.items():
     done = set(json.load(open(done_f)))
     by = {}
-    for x in sorted(os.listdir(src)):
-        if not os.path.exists(f"{src}/{x}/schema.json"): continue
+    for x in shardpack.shard_dirs(src):
         s = int(x[1:].split("-")[0])
         if s in done or (allowed is not None and s not in allowed): continue
         by.setdefault(s, f"{src}/{x}")

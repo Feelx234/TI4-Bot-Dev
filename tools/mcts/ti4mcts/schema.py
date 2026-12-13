@@ -9,6 +9,8 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import shardpack
+
 #: The feature version this trainer understands (`encode::FEATURE_VERSION` on the Rust side).
 FEATURE_VERSION = 3
 #: Older versions it still loads (the widths come from the schema; version 1 lacks the Xxcha kinds and the planet / agent option columns).
@@ -81,7 +83,7 @@ class Schema:
 
     @classmethod
     def load(cls, shard_dir: str | Path) -> "Schema":
-        s = cls.from_dict(json.loads((Path(shard_dir) / "schema.json").read_text()))
+        s = cls.from_dict(json.loads(shardpack.read_bytes(shard_dir, "schema.json")))
         s.check()
         return s
 

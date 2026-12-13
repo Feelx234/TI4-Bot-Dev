@@ -9,13 +9,12 @@ from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "strongdata"))
 import gzip, seatmap  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ti4mcts import shardpack  # noqa: E402  (shard directory or packed shard)
 SM = "/root/deploytmp/nextcp-target/seatmap.npz"
 
 
-def read(p, name):
-    plain = os.path.join(p, name + ".npy")
-    if os.path.exists(plain): return np.load(plain)
-    with gzip.open(plain + ".gz", "rb") as f: return np.lib.format.read_array(f)
+def read(p, name): return shardpack.read_array(os.path.join(p, name))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_arm import V5, SALT, FRACS, game_hash  # noqa: E402
@@ -24,7 +23,7 @@ S = seatmap.CLASS_NAMES.index("strong")
 
 
 def one_plain(p):
-    sch = json.load(open(os.path.join(p, "schema.json"))); mi = {k: i for i, k in enumerate(sch["meta"])}
+    sch = json.loads(shardpack.read_bytes(p, "schema.json")); mi = {k: i for i, k in enumerate(sch["meta"])}
     meta = read(p, "meta"); off = read(p, "opt_off").astype(np.int64); pi = read(p, "pi").astype(np.float64)
     cs = np.concatenate([[0.0], np.cumsum(pi)]); has = (cs[off[1:]] - cs[off[:-1]]) > 0.5
     tk = meta[:, mi["tree_kind"]]; seed = meta[:, mi["seed"]]
