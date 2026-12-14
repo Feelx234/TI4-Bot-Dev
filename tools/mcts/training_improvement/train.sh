@@ -15,4 +15,5 @@ env TI4_FEATURE_VERSION=5 TI4_SD_SELECT=$RUN/select.spec.json TI4_SD_EXCLUDE=$RU
   --selfplay $RUN/views/strong-extra-1/v5dsnap $RUN/views/strong-extra-0/v5dsnap $RUN/data/v5dsnap-train --held-selfplay /root/deploytmp/reach/data/v5-held \
   --imitation /root/deploytmp/features-v3/data/v7-train --held-imitation /root/deploytmp/features-v3/data/v7-held --out $OUT \
   --samples $SAMPLES --ratio 1000000000 --new-repeat 1 --lr $LR --threads $TH --imit-search-frac 0.03 --imit-keep-frac 0.02 --im-held-records 0 --im-held-shards 2 --seed $SEED --ckpt-minutes 12 --resume >> $OUT/train.log 2>&1
-echo "$(date -Is) $NAME rc=$?" >> $ROOT/logs/train-done.log
+rc=$?
+echo "$(date -Is) $NAME rc=$rc" >> $ROOT/logs/train-done.log
