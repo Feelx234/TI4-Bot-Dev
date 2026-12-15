@@ -242,7 +242,9 @@ action = None; nnew = 0
 if slots and unplayed is not None:
     tv, redraw_diff = tv_distance()
     want_sched = (lambda t: "base") if a.schedule == "plain" else (lambda t: "adaptive" if t["seed"] % 2 == 0 else "base")   # = make_netpool.py
-    wrong_sched = sum(1 for t in unplayed if t.get("sched") != want_sched(t))
+    # New tables carry qnorm=floor0.1 in every seat key (make_netpool.py, 2026-12); an unplayed table of the old key counts as a wrong schedule
+    # (replaced with the tail), so the live stream switches over at the first tick after the restart instead of mixing keys for weeks.
+    wrong_sched = sum(1 for t in unplayed if t.get("sched") != want_sched(t) or any("qnorm=floor0.1" not in x for x in t.get("seats") or []))
     say(f"TOP-UP: unplayed {len(unplayed)} (threshold {a.min_unplayed}), seat-share TV distance tail vs current slots {tv:.3f} (replace at >= {a.tv}); "
         f"{100 * redraw_diff:.0f} % of the unplayed tables differ from a redraw under the current slots")
     if a.no_topup: say("TOP-UP: disabled (--no-topup)")

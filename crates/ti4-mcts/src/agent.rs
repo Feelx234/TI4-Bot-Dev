@@ -332,7 +332,6 @@ impl MctsAgent {
         let kind = tree_kind_of(choice).ok_or("no tree kind")?;
         let decisions = pos.decisions() as u64;
         let per = self.cfg.kavg_budget(budget, k);
-        let knobs = noise_knobs();
         self.clear_tree();
         let cfg = Config { fakeopp: None, ..self.cfg.clone() };
         let mut results = Vec::with_capacity(k);
@@ -341,17 +340,7 @@ impl MctsAgent {
             let mut rng = SearchRng::at(seed, &[decisions, u64::from(actor), 0x726f_6f74]);
             // The place of the single search's `full` draw (the stream then goes on as there).
             let _ = crate::gumbel::uniform(&mut rng);
-            let mut root_pos = if knobs.oracle {
-                PerfectInformation.root(pos, choice.actor, &mut rng)
-            } else if knobs.split {
-                let mut det_rng = SearchRng::at(seed ^ knobs.det, &[decisions, u64::from(actor), 0x6465_7465]);
-                self.determinizer.root(pos, choice.actor, &mut det_rng)
-            } else {
-                self.determinizer.root(pos, choice.actor, &mut rng)
-            };
-            if knobs.split {
-                rng = SearchRng::at(seed ^ knobs.gumbel, &[decisions, u64::from(actor), 0x6775_6d62]);
-            }
+            let mut root_pos = self.determinizer.root(pos, choice.actor, &mut rng);
             let refused = matches!(kind, TreeKind::Score | TreeKind::Imperial)
                 && cands.iter().any(|c| choice.pick(*c).is_none_or(|p| root_pos.fork_search().answer(p).is_err()));
             if refused || root_pos.choice() != Some(choice) {
@@ -363,7 +352,7 @@ impl MctsAgent {
             }
             root_pos.trim_ledger();
             let mut stats = Stats::default();
-            let key = child_key(seed ^ if knobs.split { knobs.chance } else { 0 } ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
+            let key = child_key(seed ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
             let tree = new_root(root_pos, cands.to_vec(), lm, key, self.eval.as_mut(), &mut stats)?;
             let b = match tree.node(tree.root).dec() {
                 Some(d) if cfg.ptop > 0.0 && crate::gumbel::softmax(&d.logits).iter().copied().fold(0.0f32, f32::max) >= cfg.ptop => per.min(cfg.ptopn),
