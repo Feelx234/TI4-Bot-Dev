@@ -129,20 +129,41 @@ impl Enforce {
         n
     }
 
-    /// The removal led by one unit of key `first`, then one unit at a time of the key the question would offer first, until the excess is gone.
-    fn lead_set(&self, core: &CoreState, k: &Kernel, over: Over, keys: &[(Unit, bool)], first: usize) -> Option<u64> {
-        let mut counts = crate::choice::cards::with_discard_count(0, first, 1);
+    /// Remove the first candidate of `key`; whether there was one.
+    fn remove_key(&self, core: &mut CoreState, over: Over, key: (Unit, bool)) -> bool {
+        let Some(doomed) = self.candidates(core, over).into_iter().find(|p| (p.kind(), p.sustained()) == key) else { return false };
+        fx_move::destroy_ship(core, self.system, doomed);
+        true
+    }
+
+    /// The removal led by one unit of key `first`, then one unit at a time of the key the question would offer first, until the excess is
+    /// gone: the key of each removal, in order (the string's answers one by one). `None` when nothing can be removed.
+    fn lead_walk(&self, core: &CoreState, k: &Kernel, over: Over, keys: &[(Unit, bool)], first: usize) -> Option<Vec<usize>> {
+        let mut walk = vec![first];
         let mut scratch = core.clone();
-        if self.remove(&mut scratch, over, keys, counts) == 0 {
+        if !self.remove_key(&mut scratch, over, *keys.get(first)?) {
             return None;
         }
         while !self.ended(&scratch, k, over) {
             // The first option the question would offer now (the string's first option after each removal).
             let now = *self.keys(&scratch, over).first()?;
             let next = keys.iter().position(|key| *key == now)?;
-            let c = crate::choice::cards::discard_count(counts, next);
-            counts = crate::choice::cards::with_discard_count(counts, next, c.checked_add(1)?);
-            self.remove(&mut scratch, over, keys, crate::choice::cards::with_discard_count(0, next, 1));
+            walk.push(next);
+            self.remove_key(&mut scratch, over, now);
+        }
+        Some(walk)
+    }
+
+    /// `walk` as a set of counts (four bits per key, at most 15 of a kind): `None` when a count or a key does not fit in one (a stage
+    /// with 16 or more units of one kind to remove, e.g. 17 fighters and no carrier left), which the walk then removes unit by unit.
+    fn walk_counts(walk: &[usize]) -> Option<u64> {
+        let mut counts = 0;
+        for &key in walk {
+            let c = crate::choice::cards::discard_count(counts, key);
+            if key >= 12 || c >= 15 {
+                return None;
+            }
+            counts = crate::choice::cards::with_discard_count(counts, key, c + 1);
         }
         Some(counts)
     }
@@ -253,7 +274,17 @@ impl Window for Enforce {
                     return Err(Illegal);
                 }
                 let first = keys.iter().position(|k| *k == (lead.kind(), lead.sustained())).ok_or(Illegal)?;
-                self.lead_set(sx.state, sx.kernel, over, &keys, first).ok_or(Illegal)?
+                let walk = self.lead_walk(sx.state, sx.kernel, over, &keys, first).ok_or(Illegal)?;
+                let Some(counts) = Self::walk_counts(&walk) else {
+                    // More units of a kind than a set can name: remove them one at a time, as the string's loop did (the walk is
+                    // a valid ending by construction: each removal was one the question offered and it stops when the stage ends).
+                    for &key in &walk {
+                        self.removed += u32::from(self.remove_key(sx.state, over, keys[key]));
+                    }
+                    self.settle(sx.state, sx.kernel);
+                    return Ok(());
+                };
+                counts
             }
             _ => return Err(Illegal),
         };
