@@ -191,3 +191,19 @@ fn the_one_removal_answer_reaches_exactly_what_the_unit_by_unit_loop_reached() {
         assert_eq!(new, old, "{units:?} supply {limit}");
     }
 }
+
+/// Regression (stronger-teacher run, table tinp-hi-14000989, seat 1 at Mecatol Rex: 17 capacity units and no ship left to carry them): the
+/// option alone answered "the answer is no option of the question". The lead removal was built as a [`Counts`](ti4_engine_core::choice::cards::Counts)
+/// set, four bits per kind (at most 15), so 16 or more units of one kind were clipped and the set was refused. The option alone must remove
+/// as many units as the excess calls for, whatever the number.
+#[test]
+fn the_option_alone_removes_more_than_fifteen_units_of_one_kind() {
+    covers!("rules::tactical::fleet::Enforce");
+    let (mut rig, system) = rig(&[(Unit::FighterI, 17)], 8);
+    rig.run();
+    assert!(matches!(rig.asked().ask, Ask::Tactical(TAsk::Remove { over: Over::Capacity, .. })), "{:?}", rig.asked().ask);
+    rig.pick(0);
+    assert!(rig.is_done(), "{}", rig.transcript());
+    assert_eq!(count(&rig, system, Unit::FighterI), 0, "nothing carries them");
+    assert_eq!(rig.driver.window.removed, 17);
+}
