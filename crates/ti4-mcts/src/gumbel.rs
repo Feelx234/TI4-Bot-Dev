@@ -38,6 +38,13 @@ pub fn sigma(q: f32, max_n: u32, c_visit: f32, c_scale: f32) -> f32 {
 /// by its min and max (as `mctx` does), so `sigma` sees the spread of the values, not their level.
 #[must_use]
 pub fn completed_q(prior: &[f32], n: &[u32], q: &[f32], v_hat: f32, rescale: bool) -> Vec<f32> {
+    completed_q_floor(prior, n, q, v_hat, rescale, 0.0)
+}
+
+/// [`completed_q`] whose rescale divides by `max(max - min, floor)` (seat key `qnorm=floorEPS`): a spread below `floor` (Q units: win
+/// probability) is NOT blown up to the full `[0, 1]`. `floor = 0`: [`completed_q`] exactly.
+#[must_use]
+pub fn completed_q_floor(prior: &[f32], n: &[u32], q: &[f32], v_hat: f32, rescale: bool, floor: f32) -> Vec<f32> {
     let sum_n: u32 = n.iter().sum();
     let (mut pq, mut pv) = (0.0f64, 0.0f64);
     for i in 0..n.len() {
@@ -52,7 +59,7 @@ pub fn completed_q(prior: &[f32], n: &[u32], q: &[f32], v_hat: f32, rescale: boo
     if rescale && !c.is_empty() {
         let lo = c.iter().copied().fold(f32::INFINITY, f32::min);
         let hi = c.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let span = (hi - lo).max(1e-6);
+        let span = (hi - lo).max(1e-6).max(floor);
         for v in &mut c {
             *v = (*v - lo) / span;
         }
@@ -120,5 +127,10 @@ mod tests {
         let p = improved_policy(&[0.0, 0.0, 0.0], &[1.0, 0.0, 0.5], 4, 50.0, 1.0);
         assert!(p[0] > p[2] && p[2] > p[1]);
         assert!((p.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        // The floor: a spread of 0.01 under a floor of 0.05 maps to [0, 0.2], not [0, 1]; floor 0 is the plain rescale bit for bit.
+        let f = completed_q_floor(&prior, &[2, 1, 0], &[0.51, 0.50, 0.0], 0.5, true, 0.05);
+        assert!((f[0] - 0.2).abs() < 1e-4 && f[1].abs() < 1e-6, "{f:?}");
+        let a = completed_q_floor(&prior, &[2, 1, 0], &[0.8, 0.4, 0.0], 0.2, true, 0.0);
+        assert!(a.iter().zip(&r).all(|(x, y)| x.to_bits() == y.to_bits()));
     }
 }

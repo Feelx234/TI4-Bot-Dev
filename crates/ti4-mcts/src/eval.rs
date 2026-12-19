@@ -784,3 +784,81 @@ mod tests {
         assert_eq!(one_hot_logits(1, Some(0), 0.6), vec![0.0]);
     }
 }
+
+/// The net ensemble (seat key `ens=PATH+PATH+..`, docs/MCTS_GENERATION_TEACHER_KNOBS.md): the seat's net and the listed nets evaluated
+/// at every node; the prior is the mean of their probabilities (`ln` of the mean softmax over the candidates: a probability average,
+/// not a logit average), the value the mean of their win probabilities. Every member has the seat net's input layout ([`Ensemble::new`]
+/// refuses others).
+pub struct Ensemble {
+    pub members: Vec<NetEvaluator>,
+}
+
+impl Ensemble {
+    /// # Errors
+    /// No member, or a member whose input dimensions (feature version, kinds, widths) are not the first's.
+    pub fn new(nets: Vec<Arc<Net>>) -> Result<Self, String> {
+        let first = nets.first().ok_or("ens: no net")?.dims;
+        for (i, n) in nets.iter().enumerate() {
+            if n.dims != first {
+                return Err(format!("ens: net {i} has the input dimensions {:?}, the seat's net {first:?}: an ensemble needs one layout", n.dims));
+            }
+        }
+        Ok(Self { members: nets.into_iter().map(NetEvaluator::new).collect() })
+    }
+
+    /// The mean probabilities (as logits) and the mean value of the members' evaluations.
+    ///
+    /// # Errors
+    /// Members with different numbers of logits.
+    pub fn combine(es: &[Evaluation]) -> Result<Evaluation, String> {
+        let n = es.len() as f32;
+        let k = es.first().map_or(0, |e| e.logits.len());
+        if es.iter().any(|e| e.logits.len() != k) {
+            return Err("ens: the members gave different numbers of logits".to_owned());
+        }
+        let mut p = vec![0.0f32; k];
+        let mut value = [0.0f32; SEATS];
+        for e in es {
+            for (a, q) in crate::gumbel::softmax(&e.logits).iter().enumerate() {
+                p[a] += q / n;
+            }
+            for (s, v) in value.iter_mut().enumerate() {
+                *v += e.value[s] / n;
+            }
+        }
+        Ok(Evaluation { logits: p.iter().map(|x| x.max(1e-30).ln()).collect(), value })
+    }
+}
+
+impl Evaluator for Ensemble {
+    fn evaluate(&mut self, pos: &Position, choice: &Choice, candidates: &[usize], key: u64) -> Result<Evaluation, String> {
+        let es = self.members.iter_mut().map(|m| m.evaluate(pos, choice, candidates, key)).collect::<Result<Vec<_>, _>>()?;
+        Self::combine(&es)
+    }
+
+    fn evaluate_fused(&mut self, pos: &Position, choice: &Choice, fused: &crate::fuse::Fused, key: u64) -> Result<Evaluation, String> {
+        let es = self.members.iter_mut().map(|m| m.evaluate_fused(pos, choice, fused, key)).collect::<Result<Vec<_>, _>>()?;
+        Self::combine(&es)
+    }
+
+    fn name(&self) -> String {
+        format!("ensemble of {}", self.members.len())
+    }
+}
+
+#[cfg(test)]
+mod ensemble_tests {
+    use super::*;
+
+    #[test]
+    fn the_ensemble_averages_probabilities_and_values() {
+        let a = Evaluation { logits: vec![0.0, 0.0], value: [0.4, 0.2, 0.2, 0.2] };
+        let b = Evaluation { logits: vec![3.0f32.ln(), 0.0], value: [0.2, 0.4, 0.2, 0.2] };
+        let e = Ensemble::combine(&[a, b]).unwrap();
+        let p = crate::gumbel::softmax(&e.logits);
+        // (0.5 + 0.75) / 2, (0.5 + 0.25) / 2
+        assert!((p[0] - 0.625).abs() < 1e-6 && (p[1] - 0.375).abs() < 1e-6, "{p:?}");
+        assert!((e.value[0] - 0.3).abs() < 1e-6 && (e.value[1] - 0.3).abs() < 1e-6);
+        assert!(Ensemble::combine(&[Evaluation { logits: vec![0.0], value: UNIFORM }, Evaluation { logits: vec![0.0, 1.0], value: UNIFORM }]).is_err());
+    }
+}

@@ -37,6 +37,8 @@ pub const MAP: &str = "4pLearnToPlayPoK";
 
 /// Wall-clock cap of one search. A search that reaches it stops with the simulations it has (the answer is the root's best so far).
 pub const MAX_SEARCH: Duration = Duration::from_secs(8);
+/// The completed-Q rescale floor of the lobby bot (seat key `qnorm=floor0.1` of the generator).
+pub const QNORM_FLOOR: f32 = 0.1;
 
 /// How strong the seat searches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +181,8 @@ impl MctsSeat {
                 sims_full: full,
                 sims_fast: fast,
                 max_time: Some(MAX_SEARCH),
+                // Completed-Q rescale floor 0.1 (bench 2026-12: 52.5% +-2.2 over 1,920 fresh games at 0.98x cost; docs/MCTS_GENERATION_TEACHER_KNOBS.md).
+                qfloor: QNORM_FLOOR,
                 seed: Config::default().seed ^ game_seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (u64::from(u8::try_from(player.len()).unwrap_or(0)) << 56) ^ player.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))),
                 ..Config::default()
             };

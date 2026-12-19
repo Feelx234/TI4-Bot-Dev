@@ -107,6 +107,9 @@ pub struct Counts {
     pub fused_missed: u64,
     /// The follow-ups answered from a chosen pair, per class (`crate::fuse::FOLLOW_CLASSES`).
     pub fused_second_by: [u64; crate::fuse::FOLLOW_CLASSES.len()],
+    /// K-averaged decisions (`kavg=`), and those whose searches disagreed on the root candidates (a fused root: the first search played).
+    pub kavg: u64,
+    pub kavg_mismatch: u64,
 }
 
 /// The search seat.
@@ -218,6 +221,13 @@ impl MctsAgent {
         let round_now = pos.round();
         let max_vp = pos.vp().iter().copied().max().unwrap_or(0);
         let budget = self.cfg.budget_at(kind, full, round_now, max_vp >= 7);
+        // K-averaged search (`kavg=K`; default off): the default search only (no round mode, no fake-opponent root).
+        if let Some(k) = self.cfg.kavg_for(kind)
+            && self.cfg.round.is_none()
+            && !(self.cfg.fakeopp.is_some() && pos.phase_ix() == 1)
+        {
+            return self.search_averaged(pos, choice, &cands, lm, full, budget, k);
+        }
         let knobs = noise_knobs();
         let mut root_pos = if knobs.oracle {
             PerfectInformation.root(pos, choice.actor, &mut rng)
@@ -337,6 +347,72 @@ impl MctsAgent {
             self.cursor = Some(tree.root);
             self.tree = Some(tree);
         }
+        if self.record {
+            self.records.push(result.clone());
+        }
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.note(pos, choice, &result);
+        }
+        self.last = Some(result.clone());
+        Ok(result)
+    }
+}
+
+impl MctsAgent {
+    /// The K-averaged search of a decision (`kavg=K`, [`crate::kavg`]): K fresh-tree searches, search `j` seeded by
+    /// `kavg::sub_seed(cfg.seed, j)` (its determinisation, Gumbel and chance streams derived from it exactly as the single search derives
+    /// them from `cfg.seed`; the `full` draw and the budget are the single search's), each with `Config::kavg_budget(budget, K)`
+    /// simulations; their results averaged. No tree is kept (every search is independent; the next decision starts fresh).
+    #[allow(clippy::too_many_arguments)]
+    fn search_averaged(&mut self, pos: &Position, choice: &Choice, cands: &[usize], lm: Option<(u8, MoveKey)>, full: bool, budget: usize, k: usize) -> Result<SearchResult, String> {
+        let actor = choice.actor.0;
+        let kind = tree_kind_of(choice).ok_or("no tree kind")?;
+        let decisions = pos.decisions() as u64;
+        let per = self.cfg.kavg_budget(budget, k);
+        self.clear_tree();
+        let cfg = Config { fakeopp: None, ..self.cfg.clone() };
+        let mut results = Vec::with_capacity(k);
+        for j in 0..k {
+            let seed = crate::kavg::sub_seed(self.cfg.seed, j);
+            let mut rng = SearchRng::at(seed, &[decisions, u64::from(actor), 0x726f_6f74]);
+            // The place of the single search's `full` draw (the stream then goes on as there).
+            let _ = crate::gumbel::uniform(&mut rng);
+            let mut root_pos = self.determinizer.root(pos, choice.actor, &mut rng);
+            let refused = matches!(kind, TreeKind::Score | TreeKind::Imperial)
+                && cands.iter().any(|c| choice.pick(*c).is_none_or(|p| root_pos.fork_search().answer(p).is_err()));
+            if refused || root_pos.choice() != Some(choice) {
+                self.counts.undetermined += 1;
+                if self.error_samples.len() < 4 {
+                    self.error_samples.push(format!("decision {decisions} seat {actor}: kavg search {j}: the determinised root asks another question or refuses a candidate ({kind:?})"));
+                }
+                root_pos = pos.fork_search();
+            }
+            root_pos.trim_ledger();
+            let mut stats = Stats::default();
+            let key = child_key(seed ^ decisions.wrapping_mul(0x2545_f491_4f6c_dd1d), usize::from(actor), 3);
+            let tree = new_root(root_pos, cands.to_vec(), lm, key, self.eval.as_mut(), &mut stats)?;
+            let b = match tree.node(tree.root).dec() {
+                Some(d) if cfg.ptop > 0.0 && crate::gumbel::softmax(&d.logits).iter().copied().fold(0.0f32, f32::max) >= cfg.ptop => per.min(cfg.ptopn),
+                _ => per,
+            };
+            let mut s = Searcher::new(&cfg, self.eval.as_mut(), tree);
+            s.stats = stats;
+            let r = s.run(b, &mut rng, full)?;
+            if let Some(e) = s.first_error.take()
+                && self.error_samples.len() < 4
+            {
+                self.error_samples.push(format!("decision {decisions} seat {actor}: {e}"));
+            }
+            results.push(r);
+        }
+        let mut pick_rng = SearchRng::at(self.cfg.seed, &[decisions, u64::from(actor), 0x6b61_7667]);
+        let (result, mismatch) = crate::kavg::average(results, choice, &mut pick_rng, self.cfg.gumbel_scale, self.cfg.kavg_argmax)?;
+        self.counts.kavg += 1;
+        self.counts.kavg_mismatch += u64::from(mismatch);
+        self.stats.add(&result.stats);
+        self.counts.searched += 1;
+        self.counts.by_kind[kind.index()] += 1;
+        self.counts.full += u64::from(full);
         if self.record {
             self.records.push(result.clone());
         }

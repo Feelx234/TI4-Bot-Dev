@@ -35,6 +35,7 @@ pub mod greedy;
 pub mod greedy_data;
 pub mod goals;
 pub mod gumbel;
+pub mod kavg;
 pub mod play;
 pub mod prodplan;
 pub mod round;
