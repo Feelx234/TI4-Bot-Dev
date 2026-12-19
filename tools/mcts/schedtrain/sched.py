@@ -5,6 +5,7 @@
     sched.py launch LANE [--smoke] [--name N] [--no-th-exclude] [--sources v5family|v5d-only] [--no-bench-data] [--four-net N]
                                         start one run detached (skipped and logged if the lane is still running)
     sched.py run LANE NAME [opts]       the run itself (what launch starts)
+    sched.py abandon NAME               end one run for good (a killed run is otherwise resumed from its checkpoint by the next tick)
     sched.py enable | stop | status     install the cron line | cancel the schedule and kill only these jobs (exact PIDs) | show
 
 Lanes:
@@ -69,6 +70,12 @@ FOUR_NET_GAMES = 240                # multiple of 24 (every net in every seat eq
 REC_ENV = dict(MCTS_RECORD_FEATURES="5", MCTS_RECORD_KINDS="22")
 KEEP_PER_LANE = 3
 DISK_MIN_GB = 8
+# Checkpoints and resume (user 2026-12-13): the trainer saves a resumable checkpoint every CKPT_MINUTES (~2 MB, the last two) and deletes them when its
+# net is written. A run is "in flight" from its start until it ends ok: ROOT/inflight/<name>.json (+ <name>.lock, flock held by the runner and its children).
+# The hourly tick resumes an in-flight run that nothing holds (process death, crash, reboot). `sched.py abandon NAME` ends one for good.
+CKPT_MINUTES = float(os.environ.get("SCHED_CKPT_MINUTES", "10"))     # the env override is for tests
+MAX_RESUMES = 3           # resumes in a row without progress, then give up (the checkpoints stay)
+MAX_RESUMES_TOTAL = 12
 
 
 def now_berlin(): return dt.datetime.now(BERLIN)
@@ -125,10 +132,36 @@ def set_child(lane, pid, cmd):
     p = pidfile(lane, RUN_NAME); d = json.load(open(p)); d["child"] = pid; d["child_marker"] = cmd; json.dump(d, open(p, "w"))
 
 
+LOCK_FD = None          # this run's lock; inherited by its children, so an orphaned trainer still holds it
+
+
+def inflight_path(name, ext="json"): return ROOT / "inflight" / f"{name}.{ext}"
+
+
+def lock_run(name):
+    """The run's flock, or None while another process (runner or child of it) holds it."""
+    (ROOT / "inflight").mkdir(parents=True, exist_ok=True)
+    fd = os.open(inflight_path(name, "lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: os.close(fd); return None
+    return fd
+
+
+def write_json(path, d):
+    tmp = Path(f"{path}.tmp")
+    with open(tmp, "w") as f: json.dump(d, f); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    try: return json.load(open(path))
+    except Exception: return None
+
+
 def run_child(lane, cmd, log, env=None, cwd=None):
     """Run one step as a child whose exact PID is recorded for `stop`."""
     with open(log, "a") as lf:
-        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT, pass_fds=() if LOCK_FD is None else (LOCK_FD,))
         set_child(lane, p.pid, Path(cmd[3] if cmd[0] == "nice" else cmd[0]).name)
         return p.wait()
 
@@ -346,11 +379,12 @@ def train(lane, run, snap, counts, opts):
     cmd = ["nice", "-n", "10", PY, "-m", "ti4mcts.selfplay_train", "--init", init, "--selfplay", *sp, "--held-selfplay", f"{R}/data/v5-held",
            "--imitation", f"{F}/data/v7-train", "--held-imitation", f"{F}/data/v7-held", "--out", str(out), "--samples", str(samples),
            "--ratio", "1000000000", "--new-repeat", "1", "--lr", "3e-4", "--threads", th, "--imit-search-frac", str(L["imit"][0]),
-           "--imit-keep-frac", str(L["imit"][1]), "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0", "--ckpt-minutes", "0",
+           "--imit-keep-frac", str(L["imit"][1]), "--im-held-records", "0", "--im-held-shards", "2", "--seed", "0", "--ckpt-minutes", str(CKPT_MINUTES), "--resume",
            "--max-minutes", str(opts["max_minutes"])]
     open(run / "train.cmd", "w").write(f"TI4_SD_SELECT={spec} TI4_SD_EXCLUDE={env.get('TI4_SD_EXCLUDE', '')} TI4_SKIP_NEW_COUNT={env.get('TI4_SKIP_NEW_COUNT', '')} " + " ".join(cmd) + "\n")
-    rc = run_child(lane, cmd, run / "train.log", env=env, cwd=T)
-    if rc != 0 or not (out / "weights.t4w").exists(): raise RuntimeError(f"trainer rc={rc}")
+    if not ((out / "train.json").exists() and (out / "weights.t4w").exists()):      # a resumed run may be past training already
+        rc = run_child(lane, cmd, run / "train.log", env=env, cwd=T)
+        if rc != 0 or not (out / "weights.t4w").exists(): raise RuntimeError(f"trainer rc={rc}")
     return {"init": init, "samples_budget": samples, "strong_share_per_pass": round(share, 4), "dirs": len(sp), **{k: v for k, v in json.load(open(out / "train.json")).items()
             if k in ("steps", "selfplay_samples", "imitation_samples", "seconds", "train_loss", "train_policy", "train_value")}}
 
@@ -721,53 +755,153 @@ def _on_term(sig, frame): raise Stopped("SIGTERM (sched.py stop)")
 
 
 def do_run(lane, name, a):
-    global RUN_NAME
+    global RUN_NAME, LOCK_FD
     RUN_NAME = name; a.sources = a.sources or LANES[lane]["sources"]
     signal.signal(signal.SIGTERM, _on_term)
     run = ROOT / name; run.mkdir(parents=True, exist_ok=True)
+    LOCK_FD = lock_run(name)
+    if LOCK_FD is None: slog(f"{name}: already running (lock held): not started twice"); return
+    marker = inflight_path(name)
+    if not a.resume_run:
+        write_json(marker, {"lane": lane, "name": name, "args": run_args(a), "failures": 0, "resumes": 0, "progress": None})
+    state = (read_json(run / "state.json") or {}) if a.resume_run else {}
     t0 = time.time()
-    rec = {"name": name, "lane": lane, "out": str(run), "smoke": a.smoke, "started": now_berlin().isoformat(timespec="seconds"), "load_start": load1(), "free_gb_start": round(free_gb(), 1)}
+    rec = state.get("rec") or {"name": name, "lane": lane, "out": str(run), "smoke": a.smoke, "started": now_berlin().isoformat(timespec="seconds"), "load_start": load1(), "free_gb_start": round(free_gb(), 1)}
+    opts = state.get("opts") or {"samples": 0, "max_minutes": 300}
+    block = state.get("block")
+
+    def keep(): write_json(run / "state.json", {"rec": rec, "opts": opts, "block": block})
+
     try:
         L = LANES[lane]
-        opts = {"samples": 0, "max_minutes": 300}
-        if lane == "scratch":
-            if a.scratch_init == "continue": init, why = scratch_parent()
-            else: init, why = f"scratch:{CK9}", "random init (true from-scratch net; user 2026-11-22)"
-            s, rate, stop_min = scratch_budget()
-            opts.update(scratch_init=init, samples=s, max_minutes=stop_min)
-            parent, lineage = scratch_lineage(name, init)
-            rec.update(init=init, init_reason=why, init_kind="random" if init.startswith("scratch:") else "continue", parent=parent, lineage=lineage,
-                       budget_estimate=f"{(a.samples or s) / 1e6:.0f}M samples at {rate / 1e6:.2f}M samples/h -> {(a.samples or s) / rate:.1f} h training on 1 thread, safety stop {stop_min / 60:.1f} h")
-        if lane == "warm-start":
-            lin, wi = choose_warm_init(); opts["warm_init"] = wi
-            rec.update(lineage=lin, init=wi["init"], init_net=wi["net"], init_reason=wi["reason"], init_league=wi["league"], init_previous=wi["previous"], init_hysteresis_kept=wi["hysteresis_kept"])
-        if a.smoke: opts.update(samples=40_000 if lane == "warm-start" else 20_000, max_minutes=20)
-        if a.samples:
-            opts["samples"] = a.samples
-            if lane == "scratch" and not a.smoke: opts["max_minutes"] = int(a.samples / rate * 60 * SCRATCH_SAFETY_FACTOR)
-        slog(f"{name}: start {lane} smoke={a.smoke} th_exclude={not a.no_th_exclude} sources={a.sources} {rec.get('budget_estimate', '')} {rec.get('init_reason', '')}")
-        block = alloc_block(name, a.smoke); rec["bench_block"] = block["name"]; rec["bench_seeds"] = block["seed_layout"]
-        four = a.four_net or 0
-        slog(f"{name}: bench block {block['name']} seeds {block['base']}..{block['base'] + BLOCK_SIZE - 1}, four-net games {four}")
-        rec["snapshot"] = snapshot(run, a.sources, a.smoke, not a.no_th_exclude, L["threads"], bench_data=not a.no_bench_data, current_block=block["name"])
-        slog(f"{name}: snapshot {rec['snapshot']['train_games']} train games, {len(rec['snapshot']['duplicate_ids'])} dup ids, th listed {rec['snapshot']['th'].get('listed')}")
-        rec["counts"] = count_snapshot(run, rec["snapshot"], L["threads"])
-        slog(f"{name}: counts all {rec['counts']['total']['all']} strong {rec['counts']['total']['strong']}")
+        if not block:
+            if lane == "scratch":
+                if a.scratch_init == "continue": init, why = scratch_parent()
+                else: init, why = f"scratch:{CK9}", "random init (true from-scratch net; user 2026-11-22)"
+                s, rate, stop_min = scratch_budget()
+                opts.update(scratch_init=init, samples=s, max_minutes=stop_min)
+                parent, lineage = scratch_lineage(name, init)
+                rec.update(init=init, init_reason=why, init_kind="random" if init.startswith("scratch:") else "continue", parent=parent, lineage=lineage,
+                           budget_estimate=f"{(a.samples or s) / 1e6:.0f}M samples at {rate / 1e6:.2f}M samples/h -> {(a.samples or s) / rate:.1f} h training on 1 thread, safety stop {stop_min / 60:.1f} h")
+            if lane == "warm-start":
+                lin, wi = choose_warm_init(); opts["warm_init"] = wi
+                rec.update(lineage=lin, init=wi["init"], init_net=wi["net"], init_reason=wi["reason"], init_league=wi["league"], init_previous=wi["previous"], init_hysteresis_kept=wi["hysteresis_kept"])
+            if a.smoke: opts.update(samples=40_000 if lane == "warm-start" else 20_000, max_minutes=20)
+            if a.samples:
+                opts["samples"] = a.samples
+                if lane == "scratch" and not a.smoke: opts["max_minutes"] = int(a.samples / rate * 60 * SCRATCH_SAFETY_FACTOR)
+            slog(f"{name}: start {lane} smoke={a.smoke} th_exclude={not a.no_th_exclude} sources={a.sources} {rec.get('budget_estimate', '')} {rec.get('init_reason', '')}")
+            block = alloc_block(name, a.smoke); rec["bench_block"] = block["name"]; rec["bench_seeds"] = block["seed_layout"]
+            slog(f"{name}: bench block {block['name']} seeds {block['base']}..{block['base'] + BLOCK_SIZE - 1}, four-net games {a.four_net or 0}")
+            keep()
+        else:
+            slog(f"{name}: resumed ({'snapshot kept' if rec.get('snapshot') else 'no snapshot yet'})")
+            set_block(block, status="running")
+        if not (rec.get("snapshot") and (run / "snapshot.json").exists()):
+            shutil.rmtree(run / "data", ignore_errors=True)        # group dirs of an unfinished snapshot
+            rec["snapshot"] = snapshot(run, a.sources, a.smoke, not a.no_th_exclude, L["threads"], bench_data=not a.no_bench_data, current_block=block["name"])
+            keep()
+            slog(f"{name}: snapshot {rec['snapshot']['train_games']} train games, {len(rec['snapshot']['duplicate_ids'])} dup ids, th listed {rec['snapshot']['th'].get('listed')}")
+        if not rec.get("counts"):
+            rec["counts"] = count_snapshot(run, rec["snapshot"], L["threads"])
+            keep()
+            slog(f"{name}: counts all {rec['counts']['total']['all']} strong {rec['counts']['total']['strong']}")
         rec["train"] = train(lane, run, rec["snapshot"], rec["counts"], opts)
+        keep()
         slog(f"{name}: trained {rec['train']['steps']} steps in {rec['train']['seconds']} s")
-        rec["eval"] = evaluate(lane, run, a.smoke, block, four)
+        if (run / "held.json").exists() and read_json(run / "held.json") is None: (run / "held.json").unlink()      # cut off mid write
+        rec["eval"] = evaluate(lane, run, a.smoke, block, a.four_net or 0)
         finish_block(block, True)
-        rec["status"] = "ok"
+        rec["status"] = "ok"; rec.pop("error", None)
     except Exception as e:
         import traceback
-        rec["status"] = "failed"; rec["error"] = f"{type(e).__name__}: {e}"; open(run / "error.txt", "w").write(traceback.format_exc())
-    if rec["status"] == "failed" and rec.get("bench_block") and (BENCHDATA / rec["bench_block"] / "block.json").exists(): finish_block(block, False)
+        rec["status"] = "interrupted" if isinstance(e, Stopped) else "failed"; rec["error"] = f"{type(e).__name__}: {e}"; open(run / "error.txt", "w").write(traceback.format_exc())
+    resumable = rec["status"] != "ok" and marker.exists()      # abandon / stop remove the marker first
+    if rec["status"] != "ok" and not resumable and block and (BENCHDATA / block["name"] / "block.json").exists(): finish_block(block, False)
     rec.update(ended=now_berlin().isoformat(timespec="seconds"), wall_minutes=round((time.time() - t0) / 60, 1), load_end=load1(), free_gb_end=round(free_gb(), 1))
     report(run, rec)
-    append_runs({k: v for k, v in rec.items() if k != "counts"} | {"counts_total": rec.get("counts", {}).get("total")})
-    slog(f"{name}: {rec['status']} in {rec['wall_minutes']} min {rec.get('error', '')}")
-    if not a.smoke: prune(lane)
+    append_runs({k: v for k, v in rec.items() if k != "counts"} | {"counts_total": (rec.get("counts") or {}).get("total")})
+    slog(f"{name}: {rec['status']} in {rec['wall_minutes']} min {rec.get('error', '')}{' (will be resumed by a later tick)' if resumable else ''}")
+    if rec["status"] == "ok":
+        for f in (run / "net").glob("ckpt-*"): f.unlink()
+        marker.unlink(missing_ok=True); inflight_path(name, "lock").unlink(missing_ok=True)
+        if not a.smoke: prune(lane)
     prune_benchdata()
+
+
+# ---------------------------------------------------------------- resume
+def run_args(a):
+    return {"sources": a.sources, "smoke": a.smoke, "no_th_exclude": a.no_th_exclude, "samples": a.samples, "no_bench_data": a.no_bench_data,
+            "scratch_init": a.scratch_init, "four_net": a.four_net}
+
+
+def run_argv(lane, name, d):
+    """The `sched.py run` command line of a run with options d (see run_args)."""
+    return [sys.executable, str(HERE / "sched.py"), "run", lane, name, "--sources", d.get("sources") or LANES[lane]["sources"]] + (["--smoke"] if d.get("smoke") else []) + \
+           (["--no-th-exclude"] if d.get("no_th_exclude") else []) + (["--samples", str(d["samples"])] if d.get("samples") else []) + \
+           (["--no-bench-data"] if d.get("no_bench_data") else []) + (["--scratch-init", d["scratch_init"]] if d.get("scratch_init", "random") != "random" else []) + \
+           (["--four-net", str(d["four_net"])] if d.get("four_net") is not None else [])
+
+
+def spawn(lane, name, argv):
+    with open(ROOT / name / "run.out", "a") as out:
+        p = subprocess.Popen(argv, cwd=T, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    (ROOT / "pids").mkdir(exist_ok=True)
+    json.dump({"runner": p.pid, "name": name, "lane": lane}, open(pidfile(lane, name), "w"))
+    return p
+
+
+def progress_of(name):
+    """What a run has on disk: it advancing between two resumes resets the failure count."""
+    run = ROOT / name
+    steps = [int(p.stem.split("-")[1]) for p in (run / "net").glob("ckpt-*.pt")]
+    st = read_json(run / "state.json") or {}
+    block = (st.get("block") or {}).get("name")
+    bench = sum(p.stat().st_size for p in (BENCHDATA / block).glob("*/results.jsonl")) if block else 0
+    return [max(steps, default=0), bool((st.get("rec") or {}).get("counts")), (run / "net/train.json").exists(), bench]
+
+
+def resume_interrupted():
+    """Start again every in-flight run that no process holds (process death, crash, reboot)."""
+    for m in sorted((ROOT / "inflight").glob("*.json")):
+        d = read_json(m)
+        if not d: continue
+        lane, name = d["lane"], d["name"]
+        fd = lock_run(name)
+        if fd is None: continue                                   # alive
+        os.close(fd)
+        alive = lane_runs(lane)
+        if any(r["name"] == name for r in alive) or len(alive) >= (SCRATCH_MAX_CONCURRENT if lane == "scratch" else 1): continue
+        if free_gb() < DISK_MIN_GB: slog(f"RESUME {name} waits: disk {free_gb():.1f} GB free"); continue
+        now = progress_of(name)
+        if d.get("progress") is not None and now != d["progress"]: d["failures"] = 0
+        if d["failures"] >= MAX_RESUMES or d["resumes"] >= MAX_RESUMES_TOTAL:
+            slog(f"GIVE UP on {name}: {d['failures']} resumes without progress, {d['resumes']} in all; its checkpoints stay in {ROOT / name / 'net'}")
+            forget(name, "gave-up"); continue
+        d.update(failures=d["failures"] + 1, resumes=d["resumes"] + 1, progress=now)
+        write_json(m, d)
+        p = spawn(lane, name, run_argv(lane, name, d["args"]) + ["--resume-run"])
+        slog(f"RESUME {lane} {name} pid {p.pid} (resume {d['resumes']}, checkpoint step {now[0]})")
+
+
+def forget(name, why):
+    """Take a run out of flight: it is not resumed, its bench block is closed."""
+    m = inflight_path(name)
+    if m.exists(): os.replace(m, inflight_path(name, why))
+    block = (read_json(ROOT / name / "state.json") or {}).get("block")
+    if block and (BENCHDATA / block["name"] / "block.json").exists(): finish_block(block, False)
+
+
+def abandon(name):
+    """End a run for good: not resumed, its own processes stopped."""
+    forget(name, "abandoned")
+    for p in sorted((ROOT / "pids").glob("*.json")):
+        d = read_json(p)
+        if not d or d.get("name") != name: continue
+        for role, marker in (("child", d.get("child_marker", "\0")), ("runner", f" {name} ")):
+            pid = d.get(role)
+            if pid and marker in cmdline(pid): os.kill(pid, signal.SIGTERM); slog(f"ABANDON {name}: killed {role} pid {pid}")
+    slog(f"ABANDON {name}")
 
 
 # ---------------------------------------------------------------- launch / tick / stop
@@ -795,11 +929,7 @@ def launch(lane, a, reason="manual"):
         try: d = json.load(open(old))
         except Exception: continue
         if d.get("name") not in [r["name"] for r in lane_runs(d.get("lane"))]: old.unlink(missing_ok=True)
-    args = [sys.executable, str(HERE / "sched.py"), "run", lane, name, "--sources", a.sources or LANES[lane]["sources"]] + (["--smoke"] if a.smoke else []) + \
-           (["--no-th-exclude"] if a.no_th_exclude else []) + (["--samples", str(a.samples)] if a.samples else []) + \
-           (["--no-bench-data"] if a.no_bench_data else []) + (["--scratch-init", a.scratch_init] if a.scratch_init != "random" else []) + (["--four-net", str(a.four_net)] if a.four_net is not None else [])
-    p = subprocess.Popen(args, cwd=T, stdin=subprocess.DEVNULL, stdout=open(ROOT / name / "run.out", "a"), stderr=subprocess.STDOUT, start_new_session=True)
-    json.dump({"runner": p.pid, "name": name, "lane": lane}, open(pidfile(lane, name), "w"))
+    p = spawn(lane, name, run_argv(lane, name, run_args(a)))
     slog(f"LAUNCH {lane} {name} pid {p.pid} ({reason})")
 
 
@@ -809,6 +939,7 @@ def tick(a):
     if a.check: return tick_check(a)
     if (ROOT / "DISABLED").exists(): return
     t = now_berlin()
+    resume_interrupted()                     # first: a resumed run counts against its lane's limit
     for lane, L in LANES.items():
         if t.hour in L["hours"] and t.minute < 30: launch(lane, a, reason=f"timer {t:%H:%M}")
 
@@ -845,6 +976,8 @@ def stop():
     subprocess.run(["crontab", "-"], input=new, text=True, check=True)
     (ROOT / "DISABLED").write_text(now_berlin().isoformat() + "\n")
     slog("STOP: cron line removed, DISABLED written")
+    for m in sorted((ROOT / "inflight").glob("*.json")):
+        forget(m.stem, "stopped")          # a deliberate stop: never resumed
     for p in sorted((ROOT / "pids").glob("*.json")):
         d = json.load(open(p))
         for role, marker in (("child", d.get("child_marker", "\0")), ("runner", "sched.py run")):
@@ -874,8 +1007,9 @@ def status():
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["tick", "launch", "run", "stop", "enable", "status", "warm-init", "pool-window-check"])
-    ap.add_argument("lane", nargs="?", choices=list(LANES)); ap.add_argument("name", nargs="?")
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["tick", "launch", "run", "stop", "enable", "status", "warm-init", "pool-window-check", "abandon"])
+    ap.add_argument("lane", nargs="?", help=f"{' | '.join(LANES)} (abandon: the run name)"); ap.add_argument("name", nargs="?")
+    ap.add_argument("--resume-run", action="store_true", help="run only: continue an interrupted run (set by the tick)")
     ap.add_argument("--smoke", action="store_true"); ap.add_argument("--no-th-exclude", action="store_true")
     ap.add_argument("--sources", choices=["v5family", "v5d-only", "pool-window"], default=None, help="default per lane: warm-start pool-window, scratch v5family")
     ap.add_argument("--max-lines", type=int, default=None, help="pool-window-check: read only the first N results lines (e.g. 333764 = the paused state)")
@@ -886,7 +1020,10 @@ if __name__ == "__main__":
     ap.add_argument("--scratch-init", choices=["random", "continue"], default="random", help="scratch lane: random init (default) or continue the previous scratch net (old behaviour)")
     ap.add_argument("--four-net", type=int, default=None, help="games of the optional 4-net table (64/16 stage); default 0 (off)")
     a = ap.parse_args()
+    if a.cmd in ("launch", "run") and a.lane not in LANES: ap.error(f"lane must be one of {list(LANES)}")
+    if a.cmd == "abandon" and not a.lane: ap.error("abandon NAME")
     if a.cmd == "tick": tick(a)
+    elif a.cmd == "abandon": abandon(a.lane)
     elif a.cmd == "launch": launch(a.lane, a)
     elif a.cmd == "run": do_run(a.lane, a.name, a)
     elif a.cmd == "warm-init": print(json.dumps(dict(zip(("lineage", "init"), choose_warm_init())), indent=1))   # read-only dry run: which lineage + init the next warm run would get

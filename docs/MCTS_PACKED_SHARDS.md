@@ -36,3 +36,11 @@ top-level files are checked out, to save disk). The netpool cron lines are uncha
 
 Measured on 2,000 games (real trainer, 1 thread, same seed, loss identical in all four): directories 264.6 KB on disk per game, 1169
 records/s; uncompressed container of the `.gz` files 200.7 KB, 1188; zstd-19 80.5 KB, 1213; xz-6 80.9 KB, 1189.
+
+## Checkpoints and resume of scheduled runs (2026-12-13)
+
+The scheduler trains with `--ckpt-minutes 10 --resume`: a checkpoint (~2 MB, the last two, fsynced) in `<run>/net/`, deleted when the net is
+written. A run is in flight from its start until it ends ok (`scheduled-training/inflight/<name>.json`, plus a flock that the runner and its
+children hold). The hourly tick resumes an in-flight run nobody holds (kill, crash, reboot): same snapshot, counts, bench block and init,
+training from the newest readable checkpoint; a finished stage is not repeated. After 3 resumes in a row without progress (12 in all) it gives
+up and keeps the checkpoints. A plain `kill` is therefore **not** a stop: use `sched.py abandon NAME` (one run) or `sched.py stop` (all).
